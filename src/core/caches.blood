@@ -1,0 +1,188 @@
+/// The few folders that grow to tens of gigabytes and come back by themselves.
+namespace drainula
+
+pub struct Cache {
+    /// As in `keep.caches` and in its id.
+    pub name: str
+    pub title: str
+    /// Under the home folder, each a find of its own. Exactly these: next to some of them are
+    /// passwords, sign-ins and programs.
+    pub folders: Vec<str> = []
+    pub verdict: Verdict = .Goes
+    /// Builds read and write it.
+    pub by_builds: bool = false
+    /// While one of these is open it's in use.
+    pub apps: Vec<str> = []
+    /// While a command line contains one of these it's in use.
+    pub signs: Vec<str> = []
+    /// Asking about it may make macOS ask the owner, and wait: it belongs to another app.
+    pub guarded: bool = false
+}
+
+pub fn plain_caches() -> Vec<Cache> {
+    [
+        Cache { name: "derived-data", title: "Xcode build data", folders: ["Library/Developer/Xcode/DerivedData"], by_builds: true, apps: ["Xcode"] },
+        Cache { name: "gradle", title: "Gradle", folders: [".gradle/caches", ".gradle/wrapper/dists"], by_builds: true, apps: ["Android Studio"] },
+        Cache { name: "coredevice", title: "Installs on iPhone and iPad", folders: ["Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas"], by_builds: true, apps: ["Xcode"], guarded: true },
+        Cache { name: "dart-server", title: "Dart analysis", folders: [".dartServer"], signs: ["dart language-server", "analysis_server"] },
+        Cache { name: "npm", title: "npm downloads", folders: [".npm/_cacache"], by_builds: true },
+        Cache { name: "cocoapods", title: "CocoaPods", folders: ["Library/Caches/CocoaPods"], by_builds: true },
+        Cache { name: "swiftpm", title: "Swift packages", folders: ["Library/Caches/org.swift.swiftpm"], by_builds: true, apps: ["Xcode"] },
+        Cache { name: "homebrew", title: "Homebrew downloads", folders: ["Library/Caches/Homebrew"], signs: ["/Homebrew/brew.sh", "/Homebrew/brew.rb"] },
+        Cache { name: "playwright", title: "Playwright browsers", folders: ["Library/Caches/ms-playwright"] },
+        Cache { name: "chrome-model", title: "Chrome's AI model", folders: ["Library/Application Support/Google/Chrome/OptGuideOnDeviceModel"], apps: ["Google Chrome"] },
+        Cache { name: "pnpm", title: "pnpm store", folders: ["Library/pnpm/store"], verdict: .Look, by_builds: true },
+        Cache { name: "uv", title: "uv packages", folders: [".cache/uv"], verdict: .Look, by_builds: true },
+        Cache { name: "huggingface", title: "Hugging Face models", folders: [".cache/huggingface/hub"], verdict: .Look },
+    ]
+}
+
+/// Tools that leave their old versions behind.
+pub struct Versions {
+    pub name: str
+    pub title: str
+    pub folder: str
+    /// A link to the version in use, or "".
+    pub current: str = ""
+    pub apps: Vec<str> = []
+    /// The name starts with a device model, and the newest is kept for each.
+    pub by_model: bool = false
+}
+
+pub fn versioned_caches() -> Vec<Versions> {
+    [
+        Versions { name: "device-support", title: "Symbols of", folder: "Library/Developer/Xcode/iOS DeviceSupport", apps: ["Xcode"], by_model: true },
+        Versions { name: "claude-versions", title: "Claude Code", folder: ".local/share/claude/versions", current: ".local/bin/claude" },
+        Versions { name: "codex-versions", title: "Codex", folder: ".codex/packages/standalone/releases", current: ".codex/packages/standalone/current" },
+    ]
+}
+
+pub const PROJECT_BUILDS: str = "project-builds"
+/// Smaller ones aren't worth a line.
+pub const PROJECT_FLOOR: u64 = 50000000
+
+pub fn cache_names() -> Vec<str> {
+    let all: Vec<str> = []
+    for c in plain_caches() { all.push(c.name.clone()) }
+    for v in versioned_caches() { all.push(v.name.clone()) }
+    all.push(PROJECT_BUILDS.clone())
+    all
+}
+
+priv fn numbers(s: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let run = ""
+    for i in 0..s.len() + 1 {
+        let c: u8 = if i < s.len() { s.byte(i) } else { ' ' }
+        if c >= '0' && c <= '9' { run.push_byte(c) }
+        else if !run.is_empty() {
+            all.push(number(run) ?? std.u64.MAX)
+            run = ""
+        }
+    }
+    all
+}
+
+/// Whether version `a` is older than `b`, number by number: 2.9 is older than 2.10.
+pub fn is_older(a: str, b: str) -> bool {
+    let x = numbers(a)
+    let y = numbers(b)
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return x[i] < y[i] } }
+    x.len() < y.len()
+}
+
+/// `iPhone16,1` in `iPhone16,1 27.2.1 (24B156)`, and the rest. Xcode used to leave the model out.
+priv fn model_and_version(name: str) -> (str, str) {
+    let first = name.split(" ")[0].clone()
+    if first.contains(",") && first.len() < name.len() { (first.clone(), name[first.len() + 1..].clone()) } else { ("", name.clone()) }
+}
+
+/// An old version, and whether it's one that surely has a newer one.
+@derive(Eq, Show)
+pub struct Old { pub name: str, pub sure: bool }
+
+/// Those of `names` that a newer one replaces. What doesn't look like a version isn't touched.
+/// Symbols without a device model can't be told apart, so somebody has to look at each.
+pub fn superseded(names: Vec<str>, by_model: bool) -> Vec<Old> {
+    let old: Vec<Old> = []
+    for a in names {
+        let (model, version) = if by_model { model_and_version(a) } else { ("", a.clone()) }
+        if !is_version(version) { continue }
+        if by_model && model.is_empty() {
+            old.push(Old { name: a.clone(), sure: false })
+            continue
+        }
+        let replaced = false
+        for b in names {
+            let (other, newer) = if by_model { model_and_version(b) } else { ("", b.clone()) }
+            if other == model && is_version(newer) && is_older(version, newer) { replaced = true }
+        }
+        if replaced { old.push(Old { name: a.clone(), sure: true }) }
+    }
+    old
+}
+
+priv fn is_version(s: str) -> bool { !s.is_empty() && s.byte(0) >= '0' && s.byte(0) <= '9' }
+
+/// Whether emptying `real`, where a cache's link leads, would take more than a cache: the home, a
+/// whole disk, or a folder with projects.
+pub fn is_too_wide(real: str, home: str, projects: Vec<str>) -> bool {
+    if real == "/" || is_inside(home, real) || fold(folder_of(real)) == "/volumes" { return true }
+    for p in projects { if is_inside(p, real) { return true } }
+    false
+}
+
+pub struct CacheFacts {
+    pub kept: bool = false
+    /// It's a link that leads to more than a cache.
+    pub too_wide: bool = false
+    /// The app that owns it and is open, or "".
+    pub open_app: str = ""
+    /// A program runs from inside it or works there.
+    pub in_use: bool = false
+    pub building: bool = false
+    /// Whether `ps` and `lsof` could say what is running, and where.
+    pub known: bool = true
+}
+
+pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgement {
+    if f.kept { return stays("Your configuration keeps it") }
+    if f.too_wide { return stays("It's a link to a folder that holds more than a cache") }
+    if !f.open_app.is_empty() { return stays("${f.open_app} is open") }
+    if f.in_use { return stays("A program is using it") }
+    if by_builds && f.building { return stays("A build is running") }
+    if !f.known { return look("The Mac couldn't say whether it's in use") }
+    match verdict {
+        .Goes => goes("It comes back by itself when it's needed")
+        .Look => look("It comes back, but it may take long, or not be needed at all")
+        .Stays => stays("")
+    }
+}
+
+/// The folders a build fills in a project with this file in it.
+pub fn build_folders(marker: str) -> Vec<str> {
+    if marker == "pubspec.yaml" { return ["build", ".dart_tool"] }
+    if marker.starts_with("next.config.") { return [".next"] }
+    if marker == "Cargo.toml" || marker == "pom.xml" { return ["target"] }
+    if is_one_of(marker, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) { return ["build"] }
+    []
+}
+
+/// The bytes in what `du -sk` printed.
+pub fn read_du(text: str) -> Option<u64> {
+    if text.trim().is_empty() { return .None }
+    if number(text.split("\t")[0].trim()) is .Some(k) { .Some(k * 1024) } else { .None }
+}
+
+/// The bytes free and in all, in what `df -kP` printed. The name of a disk may hold spaces, so the
+/// columns are found by the percentage.
+pub fn read_df(text: str) -> Option<(u64, u64)> {
+    let lines = text.lines()
+    if lines.len() < 2 { return .None }
+    let words: Vec<str> = []
+    for w in lines[1].split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    for i in 4..std.num.max(words.len(), 4) {
+        if words[i].ends_with("%") && number(words[i - 1]) is .Some(free) && number(words[i - 3]) is .Some(total) { return .Some((free * 1024, total * 1024)) }
+    }
+    .None
+}

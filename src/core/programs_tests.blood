@@ -1,0 +1,111 @@
+namespace drainula
+
+priv fn kind(command: str) -> Option<ProgramKind> { if known_program(command) is .Some(k) { .Some(k.kind) } else { .None } }
+
+test "ps" {
+    let all = read_programs("    1     0     1     0  13952 Mon Dec 28 16:05:37 2026     /sbin/launchd\n  703     1   703   501   1040 Thu Jan  1 00:00:05 1970     /a b/node  x --y\nnonsense\n")
+    assert all.len() == 2
+    assert all[0].start == 1798473937 && all[0].bytes == 13952 * 1024 && all[0].command == "/sbin/launchd"
+    assert all[1] == Program { pid: 703, parent: 1, group: 703, user: 501, bytes: 1040 * 1024, start: 5, command: "/a b/node  x --y" }
+}
+
+test "lsof, with names it couldn't print" {
+    assert read_open_paths("p7\nfcwd\nn/a/caff\\xc3\\xa8 x\nftxt\nn/bin/x\np8\nfcwd\nn/b\\\\c\n") == [
+        OpenPath { pid: 7, path: "/a/caffè x", is_folder: true }, OpenPath { pid: 7, path: "/bin/x", is_folder: false },
+        OpenPath { pid: 8, path: "/b\\c", is_folder: true },
+    ]
+}
+
+test "who talks to whom" {
+    let all = read_connections("p7\nf3\nn127.0.0.1:80->127.0.0.1:5123\np8\nf4\nn127.0.0.1:5123->127.0.0.1:80\np9\nf1\nn[::1]:9->[::1]:10\nn*:80\n")
+    assert all.len() == 3 && all[0] == Connection { pid: 7, here: "127.0.0.1:80", there: "127.0.0.1:5123" }
+    let family: Set<u64> = Set.new<u64>()
+    family.insert(7)
+    assert talks_outside(all, family)
+    family.insert(8)
+    assert !talks_outside(all, family)
+    family.insert(9)
+    assert talks_outside(all, family) && !talks_outside([], family)
+}
+
+test "launchctl" { assert read_jobs("PID\tStatus\tLabel\n-\t0\tcom.a\n73\t-9\tcom.b\n") == [73u64] }
+
+test "known kinds" {
+    assert kind("/sdk/bin/cache/dart-sdk/bin/dart --packages=/p /sdk/bin/cache/flutter_tools.snapshot run -d 3") == .Some(.FlutterRun)
+    assert kind("/sdk/bin/dart /sdk/bin/cache/flutter_tools.snapshot daemon") is .None
+    assert kind("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --port=1") == .Some(.Browser)
+    assert kind("/c/ms-playwright/chromium-1/chrome-mac/headless_shell --no-sandbox") == .Some(.Browser)
+    assert kind("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") is .None
+    assert kind("npm exec @playwright/mcp@latest") == .Some(.Mcp)
+    assert kind("node /h/.npm/_npx/1/node_modules/@modelcontextprotocol/server-git/dist/index.js") == .Some(.Mcp)
+    assert kind("uv run mcp-server-git") == .Some(.Mcp) && kind("/opt/bin/github-mcp-server stdio") == .Some(.Mcp)
+    assert kind("claude mcp serve") == .Some(.Mcp) && kind("codex mcp-server") == .Some(.Mcp)
+    assert kind("node /p/node_modules/typescript/lib/tsserver.js --x") == .Some(.Helper)
+    assert kind("/p/node_modules/@esbuild/darwin-arm64/bin/esbuild --service=0.2 --ping") == .Some(.Helper)
+    assert kind("/sdk/bin/dart language-server --protocol=lsp") == .Some(.Helper)
+    assert kind("/usr/bin/log stream --predicate x") == .Some(.LogStream)
+    assert kind("next-server (v16.1.0)") == .Some(.DevServer) && kind("node /p/node_modules/.bin/next dev -p 1") == .Some(.DevServer)
+    assert kind("node /p/node_modules/.bin/vite") == .Some(.DevServer) && kind("node /p/node_modules/.bin/vite build") is .None
+    assert kind("/o/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python -m http.server 80") == .Some(.DevServer)
+    assert kind("claude --mcp-config /a/mcp.json") == .Some(.Agent) && kind("node /o/bin/gemini") == .Some(.Agent)
+    assert kind("claude -p mcp serve") == .Some(.Agent) && kind("codex exec look at codex mcp-server") == .Some(.Agent)
+    assert kind("/h/.local/share/claude/versions/2.1.0 --resume") == .Some(.Agent)
+}
+
+test "Android Studio's Java runs daemons that aren't the app's" {
+    assert kind("/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java -Xmx1g -cp /g.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.9") == .Some(.Daemon)
+    assert kind("/Applications/Cursor.app/Contents/MacOS/Cursor /Applications/Cursor.app/x/tsserver.js") is .None
+}
+
+test "what only looks like one is left alone" {
+    for c in ["", "vim /a/mcp.md", "tail -f /l/claude.log", "node /p/mcp-site/server.js", "node /p/mcp/node_modules/.bin/eslint", "/bin/zsh -l", "git clone x/mcp", "log show", "rg mcp", "/usr/bin/ssh-agent -l"] { assert kind(c) is .None }
+}
+
+test "builds" {
+    for c in ["/usr/bin/xcodebuild -scheme A", "dart /f/flutter_tools.snapshot build ios", "java -cp x org.gradle.wrapper.GradleWrapperMain assembleDebug", "node /p/node_modules/.bin/next build", "npm install", "node /o/bin/pnpm install --frozen-lockfile", "cargo build"] { assert is_build(c) }
+    for c in ["dart /f/flutter_tools.snapshot daemon", "npm run dev", "npm exec foo-mcp", "node /p/node_modules/.bin/next dev", "java org.gradle.launcher.daemon.bootstrap.GradleDaemon", "vim cargo.md"] { assert !is_build(c) }
+}
+
+priv fn program(pid: u64, parent: u64, bytes: u64) -> Program { Program { pid, parent, group: pid, user: 501, bytes, start: 0, command: "x" } }
+
+test "memory counts the whole family, whatever the order" {
+    let all: Vec<Program> = [program(30, 20, 4), program(20, 10, 2), program(10, 1, 1), program(11, 1, 100)]
+    assert memory_of(all, family_of(all, 10)) == 7
+}
+
+test "somebody's programs aren't left behind" {
+    let p = program(10, 1, 1)
+    assert is_left_behind(p, 501, [])
+    assert !is_left_behind(p, 501, [10]) && !is_left_behind(p, 502, []) && !is_left_behind(program(10, 5, 1), 501, [])
+    assert !is_left_behind(Program { group: 9, ..program(10, 1, 1) }, 501, [9])
+}
+
+test "verdicts on programs" {
+    let old = ProgramFacts { hours: 6, wait_hours: 6 }
+    for k in [ProgramKind.FlutterRun, ProgramKind.Browser, ProgramKind.Mcp, ProgramKind.Helper, ProgramKind.LogStream, ProgramKind.Daemon] {
+        assert judge_program(k, old).verdict == .Goes
+        assert judge_program(k, ProgramFacts { folder_gone: true, ..old }).verdict == .Goes
+        assert judge_program(k, ProgramFacts { hours: 5, folder_gone: true, ..old }).verdict == .Stays
+        assert judge_program(k, ProgramFacts { kept: true, ..old }).verdict == .Stays
+        assert judge_program(k, ProgramFacts { jobs_known: false, ..old }).verdict == .Look
+        assert judge_program(k, ProgramFacts { talking: .Some(true), ..old }).verdict == .Look
+        assert judge_program(k, ProgramFacts { talking: .None, ..old }).verdict == .Look
+    }
+    for k in [ProgramKind.DevServer, ProgramKind.Agent] {
+        assert judge_program(k, old).verdict == .Look && judge_program(k, ProgramFacts { folder_gone: true, ..old }).verdict == .Look
+    }
+    assert judge_program(.Daemon, ProgramFacts { building: true, ..old }).verdict == .Stays
+    assert judge_program(.Daemon, ProgramFacts { studio_open: true, ..old }).verdict == .Stays
+    assert judge_program(.Mcp, ProgramFacts { building: true, studio_open: true, ..old }).verdict == .Goes
+}
+
+test "a kept word is looked for in any case" { assert keeps_program(["Playwright"], "node x/playwright") && !keeps_program([], "x") }
+
+test "simulators" {
+    let some = read_simulators("{\"devices\":{\"iOS-27-0\":[{\"udid\":\"AB-1\",\"state\":\"Booted\",\"name\":\"iPhone\"},{\"udid\":\"C\",\"state\":\"Shutdown\",\"name\":\"X\"}],\"empty\":[]}}")
+    assert some == .Some([Simulator { udid: "AB-1", name: "iPhone" }])
+    assert read_simulators("") is .None && read_simulators("{}") is .None
+    let root = Program { command: "launchd_sim /d/AB-1/data/x.plist", ..program(1, 1, 1) }
+    assert runs_simulator(root, "AB-1") && !runs_simulator(root, "C") && !runs_simulator(root, "")
+    assert judge_simulator(false).verdict == .Look && judge_simulator(true).verdict == .Stays
+}

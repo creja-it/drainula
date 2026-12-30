@@ -1,0 +1,41 @@
+/// Booted iOS simulators.
+namespace drainula
+
+@derive(Eq, Show)
+pub struct Simulator { pub udid: str, pub name: str }
+
+/// Reads what `xcrun simctl list devices booted -j` printed; `.None` if it isn't that.
+pub fn read_simulators(json: str) -> Option<Vec<Simulator>> {
+    let doc = try { std.json.decode<std.json.Value>(json)? } catch { std.json.Bad { .. } => return .None }
+    let .Some(devices) = member(doc, "devices") else { return .None }
+    let .Object { values, .. } = devices else { return .None }
+    let all: Vec<Simulator> = []
+    for i in 0..values.len() {
+        let .List { items } = values[i] else { return .None }
+        for k in 0..items.len() {
+            if text_member(items[k], "state") == "Booted" { all.push(Simulator { udid: text_member(items[k], "udid"), name: text_member(items[k], "name") }) }
+        }
+    }
+    .Some(all)
+}
+
+pub fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = v else { return .None }
+    for i in 0..keys.len() { if keys[i] == key { return .Some(values[i].clone()) } }
+    .None
+}
+
+pub fn text_member(v: std.json.Value, key: str) -> str {
+    if member(v, key) is .Some(x) && x is .Str { value } { value.clone() } else { "" }
+}
+
+/// The process every program of a booted simulator descends from.
+pub fn is_simulator_root(p: Program) -> bool { last_name(plain_first(p.command)) == "launchd_sim" }
+pub fn runs_simulator(p: Program, udid: str) -> bool { is_simulator_root(p) && !udid.is_empty() && p.command.contains(udid) }
+
+priv fn plain_first(command: str) -> str { command.split(" ")[0].clone() }
+
+pub fn judge_simulator(building: bool) -> Judgement {
+    if building { return stays("A build is running, or an app is being tried on a simulator") }
+    look("It's on; you may be using it")
+}

@@ -11,6 +11,7 @@ blood pkg fetch
 blood check && blood test && blood lint
 blood build drainula.main -o dist/drainula
 scripts/try-scan.sh   # the real thing in a made-up home, on a Mac
+scripts/try-clean.sh  # the same for clean, history and restore
 ```
 
 `blood guide`, `blood guide std`, `blood guide traps` and `blood show NAME` answer questions about the language.

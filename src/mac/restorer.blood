@@ -1,0 +1,68 @@
+/// Makes a worktree again from what the history says about it.
+namespace drainula
+
+pub struct RestoreError { pub msg: str }
+
+pub struct Restored {
+    /// "" when it's at its commit and on no branch.
+    pub branch: str
+    /// Why it isn't on its branch, or "".
+    pub why: str
+}
+
+priv fn refuse(msg: str) -> Restored fails { RestoreError } { fail RestoreError { msg: msg.clone() } }
+
+/// Hooks stay off: they're somebody's programs, and one that fails would look like a worktree that
+/// couldn't be made.
+priv const NO_HOOKS: [str; 2] = ["-c", "core.hooksPath=/dev/null"]
+
+priv fn add_worktree(env: Vec<str>, repository: str, args: [str]) -> Answer needs { std.sys.Process } {
+    let all: Vec<str> = []
+    for x in NO_HOOKS { all.push(x.clone()) }
+    all.push("worktree")
+    all.push("add")
+    for x in args { all.push(x.clone()) }
+    ask(env, repository, "git", all, 1800)
+}
+
+pub fn restore_worktree(env: Vec<str>, r: Record) -> Restored needs { std.sys.Process, std.sys.Fs } fails { RestoreError } {
+    if r.kind != WORKTREE { return refuse("${r.n} isn't a worktree: only those can be made again")? }
+    if !r.trash.is_empty() { return refuse("its repository was gone: it's in the Trash, as ${last_name(r.trash)}")? }
+    if r.commit.is_empty() || !r.place.starts_with("/") { return refuse("the history doesn't say at which commit it was")? }
+    let there = is_there(r.place)
+    if !(there is .Some(yes) && !yes) { return refuse("there's already something at ${r.place}")? }
+    // Making the folders again would put it on the wrong disk, or behind a link that wasn't there.
+    for path in [r.place.clone(), r.repository.clone()] {
+        let disk = volume_of(path)
+        if !disk.is_empty() && !(is_there(disk) is .Some(yes) && yes) { return refuse("$disk isn't connected")? }
+    }
+    let above = folder_of(r.place)
+    while above.len() > 1 && is_there(above) is .Some(yes) && !yes { above = folder_of(above) }
+    if real_path(env, above) != above { return refuse("$above leads somewhere else now")? }
+
+    if !(is_there(r.repository) is .Some(yes) && yes) { return refuse("its repository, ${r.repository}, is gone")? }
+    if !ask_git(env, r.repository, ["cat-file", "-e", "${r.commit}^{commit}"], 20).ok { return refuse("its repository doesn't have the commit ${r.commit} any more")? }
+
+    let done = Restored { branch: "", why: "" }
+    if !r.branch.is_empty() {
+        let tip = ask_git(env, r.repository, ["rev-parse", "--verify", "--quiet", "refs/heads/${r.branch}"], 20)
+        let list = ask_git(env, r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
+        done.why = if !tip.ok { "Its branch, ${r.branch}, is gone" }
+            else if tip.out.trim() != r.commit { "Its branch, ${r.branch}, has moved since" }
+            else if !list.ok || is_checked_out(list.out, r.branch) { "Its branch, ${r.branch}, is checked out somewhere else" }
+            else { "" }
+        if done.why.is_empty() {
+            if add_worktree(env, r.repository, ["--", r.place.clone(), r.branch.clone()]).ok { done.branch = r.branch.clone() }
+            // Another worktree may be rebasing it, which the list doesn't say.
+            else if is_there(r.place) is .Some(yes) && !yes { done.why = "Git didn't give its branch, ${r.branch}" }
+            else { return refuse("git stopped halfway: look at ${r.place}")? }
+        }
+    }
+    if done.branch.is_empty() && !add_worktree(env, r.repository, ["--detach", "--", r.place.clone(), r.commit.clone()]).ok {
+        return refuse(if is_there(r.place) is .Some(yes) && !yes { "git couldn't make it again" } else { "git stopped halfway: look at ${r.place}" })?
+    }
+    if ask_git(env, r.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != r.commit { return refuse("it was made again, but it isn't at ${r.commit}: look at ${r.place}")? }
+    // The worktree itself keeps the commit now.
+    if !r.kept_by.is_empty() { let _ = ask_git(env, r.repository, ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", r.kept_by.clone(), r.commit.clone()], 20) }
+    done
+}

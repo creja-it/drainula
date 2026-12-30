@@ -39,7 +39,8 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
-  a-routine-7 kept-by-link broken-head copied t3-asking; do wt "$n"; done
+  a-routine-7 kept-by-link broken-head copied t3-asking \
+  assumed skipped hidden-same sparse hidden-mode; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 wt dev-foo dev/foo; lonely "$W/dev-foo"
@@ -67,6 +68,12 @@ mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
 git init -q "$W/nested-clone/clones/x"
 cp -R "$W/copied" "$W/a-copy"
+# Git is told not to look at some files: what changed there must be seen all the same.
+git -C "$W/assumed" update-index --assume-unchanged a.txt; echo mine > "$W/assumed/a.txt"
+git -C "$W/skipped" update-index --skip-worktree lib/a.g.dart; echo mine > "$W/skipped/lib/a.g.dart"
+git -C "$W/hidden-same" update-index --assume-unchanged a.txt; git -C "$W/hidden-same" update-index --skip-worktree pubspec.lock
+git -C "$W/hidden-mode" update-index --assume-unchanged a.txt; chmod +x "$W/hidden-mode/a.txt"
+git -C "$W/sparse" sparse-checkout set lib >/dev/null 2>&1; [ ! -e "$W/sparse/build" ]
 echo 1234567890123456789012345678901234567890 > "$DEV/api/.git/worktrees/broken-head/HEAD"
 
 # Orphans: the repository they came from is gone.
@@ -238,6 +245,7 @@ trees = {
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
+    "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),
     "a-routine-7": ("stays", "configuration"), "kept-by-link": ("stays", "configuration"), "a-copy": ("stays", "another folder"), "broken-head": ("stays", "couldn't"),

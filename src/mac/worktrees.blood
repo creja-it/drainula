@@ -73,7 +73,7 @@ priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.s
 }
 
 priv fn ask_inside(a: Around, path: str, dir: str, common: str) -> Inside needs { std.sys.Process, std.sys.Fs } {
-    let g = Inside { unpushed: .None, changes: .None, only_here: .None }
+    let g = Inside { unpushed: .None, changes: .None, only_here: .None, hidden: .None }
     // A copied or moved folder still points to the first one's place in the repository, and git would
     // answer about that one.
     if real_path(a.env, folder_of(text_of("$dir/gitdir").trim())) != path {
@@ -105,9 +105,46 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str) -> Inside needs 
     if c.theirs == 0 {
         let main = if last_name(common) == ".git" { folder_of(common) } else { "" }
         g.only_here = only_here(path, c.ignored, main)
+        g.hidden = hidden_changes(a, path)
     }
     g.changes = .Some(c)
     g
+}
+
+/// How many files are named in one question, so that the command line isn't too long.
+priv const NAMED: u64 = 200
+
+/// The files git was told not to look at (`assume-unchanged`, `skip-worktree`) that are on disk and
+/// aren't as git knows them. In a sparse checkout they aren't on disk, and nothing is lost with them.
+priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
+    let list = ask_git(a.env, path, ["ls-files", "-v", "-s", "-z"], 30)
+    if !list.ok { return .None }
+    let .Some(all) = read_hidden(list.out) else { return .None }
+    let changed: Vec<str> = []
+    let left: Vec<Hidden> = []
+    for h in all {
+        let s = try { std.sys.Fs.lstat("$path/${h.path}")? } catch { std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { continue }
+            return .None
+        } }
+        // Git compares only what is in plain files, and whether they can be run. For a link or a
+        // repository inside this one somebody has to look.
+        let runs = s.mode % 128 >= 64
+        if s.kind is .File && h.mode == (if runs { "100755" } else { "100644" }) { left.push(h.clone()) } else { changed.push(h.path.clone()) }
+    }
+    let at: u64 = 0
+    while at < left.len() {
+        let some = left.slice(at, std.num.min(at + NAMED, left.len()))
+        let args: Vec<str> = ["hash-object", "--"]
+        for h in some { args.push(h.path.clone()) }
+        let g = ask_git(a.env, path, args, 60)
+        let hashes = g.out.lines()
+        if !g.ok || hashes.len() != some.len() { return .None }
+        for i in 0..some.len() { if hashes[i] != some[i].hash { changed.push(some[i].path.clone()) } }
+        at += NAMED
+    }
+    changed.sort()
+    .Some(changed)
 }
 
 /// How many entries of ignored folders are read before giving up.

@@ -27,7 +27,7 @@ test "home" {
 }
 
 test "sizes" {
-    assert size_text(0) == "0 KB" && size_text(1) == "1 KB" && size_text(57000000) == "57 MB"
+    assert size_text(0) == "0 KB" && size_text(1) == "1 KB" && size_text(999500) == "1 MB" && size_text(57000000) == "57 MB"
     assert size_text(1440000000) == "1.4 GB" && size_text(120000000000) == "120 GB"
 }
 

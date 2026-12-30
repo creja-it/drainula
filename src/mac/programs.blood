@@ -1,0 +1,49 @@
+/// Programs and simulators nobody is using any more.
+namespace drainula
+
+pub fn find_programs(a: Around) -> Vec<Line> needs { std.sys.Fs } {
+    let all: Vec<Line> = []
+    if a.programs is .Some(programs) { for p in programs { if judge_one(a, programs, p) is .Some(l) { all.push(l.clone()) } } }
+    all
+}
+
+/// The find about one program, if it is one.
+pub fn look_at_program(a: Around, pid: u64) -> Option<Line> needs { std.sys.Fs } {
+    let .Some(programs) = a.programs else { return .None }
+    for p in programs { if p.pid == pid { return judge_one(a, programs, p) } }
+    .None
+}
+
+priv fn judge_one(a: Around, programs: Vec<Program>, p: Program) -> Option<Line> needs { std.sys.Fs } {
+    if !is_left_behind(p, a.user, if a.jobs is .Some(j) { j.clone() } else { [] }) { return .None }
+    let .Some(k) = known_program(p.command) else { return .None }
+    let family = family_of(programs, p.pid)
+    let folder = ""
+    if a.open is .Some(open) { for o in open { if o.pid == p.pid && o.is_folder { folder = o.path.clone() } } }
+    let f = ProgramFacts {
+        kept: keeps_program(a.config.keep_programs, p.command)
+        hours: if a.now > p.start { (a.now - p.start) / 3600 } else { 0 }
+        wait_hours: a.config.program_hours
+        jobs_known: a.jobs is .Some(_)
+        building: a.building
+        studio_open: is_app_open(programs, "Android Studio")
+        // A folder that can't be read isn't gone.
+        folder_gone: !folder.is_empty() && is_there(folder) is .Some(yes) && !yes
+        talking: if a.talks is .Some(t) { .Some(talks_outside(t, family)) } else { .None }
+    }
+    .Some(Line { bytes: memory_of(programs, family), ..found_line(RUNNING, "running:${p.pid}:${p.start}", k.name, folder, judge_program(k.kind, f)) })
+}
+
+/// Booted simulators, and what went wrong with asking, or "".
+pub fn find_simulators(a: Around) -> (Vec<Line>, str) needs { std.sys.Process } {
+    let answer = ask(a.env, "/", "xcrun", ["simctl", "list", "devices", "booted", "-j"], 30)
+    let .Some(booted) = read_simulators(if answer.ok { answer.out } else { "" }) else { return ([], "xcrun couldn't say which simulators are on") }
+    let all: Vec<Line> = []
+    for s in booted {
+        let j = if a.programs is .None { look("ps couldn't say whether something is using it") } else { judge_simulator(a.building) }
+        let l = found_line(RUNNING, "running:sim:${s.udid}", s.name, "", j)
+        if a.programs is .Some(programs) { for p in programs { if runs_simulator(p, s.udid) { l.bytes = memory_of(programs, family_of(programs, p.pid)) } } }
+        all.push(l)
+    }
+    (all, "")
+}

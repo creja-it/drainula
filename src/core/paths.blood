@@ -70,7 +70,8 @@ pub fn kept_by(patterns: Vec<str>, path: str, home: str) -> Option<str> {
 
 /// `1.4 GB`, in the units the Finder uses.
 pub fn size_text(bytes: u64) -> str {
-    if bytes < 1000000 { return "${(bytes + 999) / 1000} KB" }
+    if bytes <= 999000 { return "${(bytes + 999) / 1000} KB" }
+    if bytes < 1000000 { return "1 MB" }
     if bytes < 1000000000 { return "${bytes / 1000000} MB" }
     let tenths = bytes / 100000000
     if tenths >= 1000 { "${tenths / 10} GB" } else { "${tenths / 10}.${tenths % 10} GB" }

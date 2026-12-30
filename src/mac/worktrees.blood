@@ -1,0 +1,162 @@
+/// Asks the disk and git about one worktree at a time.
+namespace drainula
+
+/// The folders agents make worktrees in.
+priv const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
+
+pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let all: Vec<str> = []
+    for f in AGENT_FOLDERS { if is_there("${a.home}/$f") is .Some(yes) && yes { all.push(real_path(a.env, "${a.home}/$f")) } }
+    all
+}
+
+/// The paths of all worktrees, as the disk spells them, and the repositories git couldn't list.
+pub fn list_worktrees(a: Around, w: Walked) -> (Vec<str>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let answers = std.tasks.for_n_bounded(w.repositories.len(), WIDTH) { i =>
+        // The repository of an orphan is gone: that's for the find to say.
+        if is_there(w.repositories[i]) is .Some(yes) && !yes { return (Vec.new<str>(), "") }
+        let g = ask_git(a.env, w.repositories[i], ["worktree", "list", "--porcelain", "-z"], 20)
+        if g.ok { (read_worktree_list(g.out), "") } else { (Vec.new<str>(), w.repositories[i].clone()) }
+    }
+    let raw = w.worktrees.clone()
+    let failed: Vec<str> = []
+    for (paths, bad) in answers {
+        for p in paths { if !raw.contains(p) { raw.push(p.clone()) } }
+        if !bad.is_empty() { failed.push(repository_name(bad)) }
+    }
+    let real = std.tasks.for_n_bounded(raw.len(), WIDTH) { i => if is_there("${raw[i]}/.git") is .Some(yes) && !yes { "" } else { real_path(a.env, raw[i]) } }
+    let all: Vec<str> = []
+    for p in real { if !p.is_empty() && !all.contains(p) { all.push(p.clone()) } }
+    (all, failed)
+}
+
+/// The find about the worktree at `path`, spelled as the disk does. `.None` when it isn't one: a main
+/// checkout, a submodule, a plain folder.
+pub fn look_at_worktree(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs } {
+    let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .None }
+    let common = common_folder(dir)
+    let branch = read_branch(text_of("$dir/HEAD"))
+    let o = Outside {
+        kept: kept_by(a.keep, path, a.home) is .Some(_)
+        busy: a.is_busy(path)
+        thread: if a.threads is .Some(all) { if uses_folder(all, path) { .Yes } else { .No } } else { .Unknown }
+        // A lock that can't be seen is a lock.
+        locked: !(is_there("$dir/locked") is .Some(yes) && !yes)
+        main_branch: if is_main_branch(branch) { branch.clone() } else { "" }
+        idle_minutes: idle_minutes(a.now, path, dir)
+        wait_minutes: a.config.worktree_minutes
+        repository_gone: is_there(dir) is .Some(there) && !there
+    }
+    for (file, what) in HALFWAY { if !(is_there("$dir/$file") is .Some(yes) && !yes) { o.halfway = what.clone() } }
+    let git: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common)) }
+    let name = "${repository_name(common)} / ${if branch.is_empty() { last_name(path) } else { branch }}"
+    .Some(found_line(WORKTREE, "worktree:$path", name, path, judge_worktree(o, git)))
+}
+
+priv fn uses_folder(all: Vec<str>, path: str) -> bool {
+    for f in all { if is_inside(f, path) || is_inside(path, f) { return true } }
+    false
+}
+
+/// Since the newest of the folder, the index and the log of HEAD. The last two may not exist.
+priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.sys.Fs } {
+    let newest: i64 = 0
+    for file in [path.clone(), "$dir/index", "$dir/logs/HEAD"] {
+        let t = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { kind, .. } => {
+            if kind is .NotFound && file != path { continue }
+            return .None
+        } }
+        newest = std.num.max(newest, t)
+    }
+    let then = newest.to_u64() / SECOND
+    .Some(if now > then { (now - then) / 60 } else { 0 })
+}
+
+priv fn ask_inside(a: Around, path: str, dir: str, common: str) -> Inside needs { std.sys.Process, std.sys.Fs } {
+    let g = Inside { unpushed: .None, changes: .None, only_here: .None }
+    // A copied or moved folder still points to the first one's place in the repository, and git would
+    // answer about that one.
+    if real_path(a.env, folder_of(text_of("$dir/gitdir").trim())) != path {
+        // Git writes a relative path when it's told to.
+        let relative = std.path.normalize(std.path.join(dir, folder_of(text_of("$dir/gitdir").trim())))
+        if real_path(a.env, relative) != path { g.doubt = "Git knows it under another folder" }
+    }
+    // Their history lives in git's folder for this worktree, and goes with it.
+    if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = "It has submodules, with a history of their own" }
+
+    let count = ask_git(a.env, path, ["rev-list", "--count", "HEAD", "--not", "--remotes"], 30)
+    if count.ok { g.unpushed = number(count.out.trim()) }
+    if g.unpushed is .Some(n) && n > 0 {
+        let args: Vec<str> = ["for-each-ref", "--format=%(refname)", "--contains=HEAD"]
+        for r in MAIN_BRANCHES { args.push(r.clone()) }
+        let refs = ask_git(a.env, path, args, 30)
+        if refs.ok { g.merged = main_among(refs.out) }
+        if g.merged.is_empty() {
+            // Those already in a main branch aren't only here. The brackets make each a whole name:
+            // a plain one would mean everything under it.
+            let own = ask_git(a.env, path, ["rev-list", "--count", "HEAD", "--not", "--remotes", "--branches=mai[n]", "--branches=maste[r]", "--branches=developmen[t]", "--branches=de[v]"], 30)
+            if own.ok && number(own.out.trim()) is .Some(k) && k > 0 { g.unpushed = .Some(k) }
+            return g
+        }
+    }
+    let status = ask_git(a.env, path, ["status", "--porcelain", "-z", "--no-renames", "-uall", "--ignored=matching"], 60)
+    if !status.ok { return g }
+    let c = read_status(status.out)
+    if c.theirs == 0 {
+        let main = if last_name(common) == ".git" { folder_of(common) } else { "" }
+        g.only_here = only_here(path, c.ignored, main)
+    }
+    g.changes = .Some(c)
+    g
+}
+
+/// How many entries of ignored folders are read before giving up.
+priv const PATIENCE: u64 = 20000
+
+/// The ignored files that look like somebody's and that `main` doesn't have the same. `.None` when
+/// they couldn't all be seen.
+priv fn only_here(path: str, ignored: Vec<str>, main: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let left: Vec<str> = []
+    let read: u64 = 0
+    for i in ignored { left.push(i.clone()) }
+    while !left.is_empty() {
+        let at = left.pop() ?? ""
+        if at.ends_with("/") {
+            let folder = at[0..at.len() - 1].clone()
+            if is_within_rebuilt(folder) { continue }
+            let entries = try { std.sys.Fs.list("$path/$folder")? } catch { std.sys.IoError { .. } => return .None }
+            for e in entries {
+                read += 1
+                if read > PATIENCE { return .None }
+                // A repository in an ignored folder is seen by nobody else.
+                if e.name == ".git" { found.push(folder.clone()) }
+                else if e.kind is .Dir { left.push("$folder/${e.name}/") }
+                else { left.push("$folder/${e.name}") }
+            }
+        } else if is_private_file(at) && !is_within_rebuilt(folder_of(at)) {
+            let .Some(same) = is_same_file("$path/$at", if main.is_empty() { "" } else { "$main/$at" }) else { return .None }
+            if !same { found.push(at) }
+        }
+    }
+    found.sort()
+    .Some(found)
+}
+
+priv fn is_within_rebuilt(folder: str) -> bool {
+    for part in folder.split("/") { if is_rebuilt_folder(part) { return true } }
+    false
+}
+
+/// Bigger files aren't read; they count as different.
+priv const READABLE: u64 = 64000000
+
+/// Whether nothing is lost with `file`: it's a link, or `other` holds the same bytes.
+priv fn is_same_file(file: str, other: str) -> Option<bool> needs { std.sys.Fs } {
+    let one = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => return .None }
+    if one.kind is .Symlink { return .Some(true) }
+    if other.is_empty() { return .Some(false) }
+    let two = try { std.sys.Fs.stat(other)? } catch { std.sys.IoError { .. } => return .Some(false) }
+    if !(two.kind is .File) || one.len != two.len || one.len > READABLE { return .Some(false) }
+    try { .Some(std.sys.Fs.read(file)? == std.sys.Fs.read(other)?) } catch { std.sys.IoError { .. } => .None }
+}

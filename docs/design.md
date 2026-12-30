@@ -32,8 +32,11 @@ so people, scripts and agents all go through the same checks.
 
 A program is a find when all of these hold: its parent is `launchd` (pid 1); neither it nor its process
 group is the pid of a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
+What runs from inside an app (`.app/Contents/`) is the app's own and never a find, except headless browsers, Gradle and Kotlin daemons
+(they run on Android Studio's Java) and scripts run by a Python that comes as a bundle.
 In this order: `keep.programs` matches → `stays`; younger than `wait.program_hours` → `stays`; then the table.
 A program that `goes` but has a TCP connection open with one outside its own family is only a `look`: somebody may be talking to it.
+So is one that would go when `launchctl` or `lsof` couldn't answer.
 
 | Kind | Verdict when old enough |
 |---|---|
@@ -52,21 +55,21 @@ Never show the command line: only the kind and the folder it works in.
 Found by walking `look.folders` and the folders agents use (`~/.t3/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`,
 those that exist), five levels deep, never into `node_modules`, `.git`, `build` and the like, then `git worktree list --porcelain`
 of each repository found. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
-Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared in their canonical form (`realpath`).
+Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (`pwd -P`; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
 
 1. `keep.folders` matches → `stays`
-2. a program works inside it → `stays`. If `lsof` failed or said nothing → `look`
-3. a T3 Code thread is using it (running, waiting, queued, or with a question pending in `~/.t3/userdata/statev2.sqlite`, opened read-only) → `stays`. The database exists but any query fails → `look`
+2. a program works inside it, or runs from it → `stays`. If `lsof` failed or said nothing → `look`
+3. a T3 Code thread is using it (running, waiting, queued, or with a question pending in `~/.t3/userdata/statev2.sqlite`, opened read-only) → `stays`. The database exists but any query fails → `look`. Without a `-wal` file next to it (T3 Code is closed) it's read as `immutable`: read-only `sqlite3` can't open it otherwise
 4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`
 5. touched less than `wait.worktree_minutes` ago (the folder, and `index` and `logs/HEAD` in its git folder) → `stays`
 6. its repository is gone → `look`: git can't say what's inside
 7. a rebase, merge, cherry-pick, revert or bisect is halfway → `stays`
 8. commits no remote has, and not contained in a main branch (`origin/main`, `origin/master`, `origin/development`, `origin/dev`, `main`, `master`, `development`, `dev`) → `stays`, with how many
-9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, and when only lockfiles are left → `look`
-10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go
+9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, unless it's a file git tracks in a `build/`: that's a source; and when only lockfiles are left → `look`
+10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules of its own: their history goes with it
 11. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
 12. otherwise → `goes`
 
@@ -96,9 +99,10 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 
 A name with more than one folder is one find per folder, and so is every old version and every build folder: `cache:NAME:PATH` is always the very folder that goes.
 A build folder is a find only if git ignores it and has no file of it under control: some projects keep their sources in `build`. `keep.folders` counts here too.
+Those inside a worktree aren't finds: they go with it, and would be counted twice.
 `stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`.
-Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so; it's never 0.
+Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
 
 ## Configuration
 
@@ -142,12 +146,20 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `step` | What it's doing, in `why`. |
 | `disk` | `bytes` free of `total`. |
 | `found` | A find. `bytes` is 0 until measured. Running ones come with their memory. |
-| `size` | The size of `id`, in `bytes`. `why` is not empty when it couldn't be measured. |
+| `size` | The size of `id`, in `bytes`. `why` is not empty when it couldn't be measured, or only in part. |
 | `warning` | Something that couldn't be checked, in `why`. |
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-Finds are told first and measured afterwards, those that can go before the others, so the window fills at once.
+Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told: under 50 MB they aren't finds.
+A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.
+
+With `--json` the other commands print one object: `{"ok":false,"error":"..."}` when refused, or `"ok":true` with
+
+- `config list`: `file` and `settings`, each with `key`, `value`, `type` (`list` or `integer`, this one with `min` and `max`) and `about`
+- `config set`, `add`, `remove`, `apply`: `file`, `changes` (each with `key`, `from`, `to`) and `loosens`, true when all of them together protect less
+
+`apply` takes one edit or a list of them. The `value` of an edit is a text, a number, or for `set` a list of texts; `config set` takes a list as `'["a", "b"]'`.
 
 ## Cleaning
 

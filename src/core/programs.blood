@@ -223,10 +223,17 @@ priv fn before_options(command: str) -> str {
     if first_at(command, " -") is .Some(at) { command[0..at].clone() } else { command.clone() }
 }
 
+/// Python lives in an app bundle, Xcode's own even in two, but isn't an app that looks after anything.
+priv fn without_python_bundle(command: str) -> str {
+    for bundle in ["/Python.app/Contents/MacOS/Python", "/Python3.app/Contents/MacOS/Python3"] {
+        if first_at(before_options(command), bundle) is .Some(at) { return "python3${command[at + bundle.len()..]}" }
+    }
+    command.clone()
+}
+
 /// What a program is, if it's a kind that gets left behind.
 pub fn known_program(full: str) -> Option<Known> {
-    // The Python of macOS and Homebrew lives in an app bundle, but isn't an app.
-    let command = full.replace("/Python.app/Contents/MacOS/", "/")
+    let command = without_python_bundle(full)
     let words = plain_words(command)
     if words.is_empty() { return .None }
     let options: Vec<str> = []
@@ -316,6 +323,7 @@ pub fn memory_of(programs: Vec<Program>, family: Set<u64>) -> u64 {
 }
 
 /// Everything about the Mac that a program's verdict depends on.
+@derive(Copy)
 pub struct ProgramFacts {
     /// The word of `keep.programs` in its command line.
     pub kept: bool = false

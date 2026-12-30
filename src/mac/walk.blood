@@ -1,0 +1,89 @@
+/// Walks the folders with projects, once, for repositories, worktrees and build folders.
+namespace drainula
+
+pub struct Walked {
+    /// Folders whose `.git` file says they're worktrees.
+    pub worktrees: Vec<str> = []
+    /// Where repositories keep what is git's, each once.
+    pub repositories: Vec<str> = []
+    pub builds: Vec<str> = []
+    /// Folders that couldn't be read.
+    pub closed: u64 = 0
+}
+
+priv const DEPTH: u64 = 5
+/// How many questions are asked at once: enough to keep the disk busy, not the whole Mac.
+pub const WIDTH: u64 = 6
+
+priv struct Step { path: str, builds: bool }
+priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, closed: bool }
+
+/// `looks` are the owner's folders, `agents` those where only worktrees are looked for.
+pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks } {
+    let w = Walked {}
+    let level: Vec<Step> = []
+    let known: Set<str> = Set.new<str>()
+    for p in looks { level.push(Step { path: p.clone(), builds: true }) }
+    for p in agents { level.push(Step { path: p.clone(), builds: false }) }
+    for depth in 0..=DEPTH {
+        let now: Vec<Step> = []
+        // One folder may be inside another of the list.
+        for s in level { if known.insert(s.path.clone()) { now.push(s.clone()) } }
+        level = []
+        let all = std.tasks.for_n_bounded(now.len(), WIDTH) { i => see(now[i]) }
+        for seen in all {
+            if !seen.worktree.is_empty() { w.worktrees.push(seen.worktree.clone()) }
+            if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
+            for b in seen.builds { w.builds.push(b.clone()) }
+            if seen.closed { w.closed += 1 }
+            if depth < DEPTH { for s in seen.next { level.push(s.clone()) } }
+        }
+    }
+    w
+}
+
+/// Where a walk doesn't go: what is installed or built, and git's own folder.
+priv fn is_closed_to_walks(name: str) -> bool {
+    is_rebuilt_folder(name) || is_one_of(fold(name), [".git", "dist", "venv", "vendor", "__pycache__", ".gradle", ".cache", ".turbo", ".build", ".swiftpm", "deriveddata", "carthage", ".pub-cache", ".fvm", ".symlinks", "site-packages"])
+}
+
+priv fn see(at: Step) -> Seen needs { std.sys.Fs } {
+    let s = Seen { next: [], worktree: "", repository: "", builds: [], closed: false }
+    let entries = try { std.sys.Fs.list(at.path)? } catch { std.sys.IoError { kind, .. } => {
+        // It may have gone since its parent was read.
+        s.closed = !(kind is .NotFound)
+        return s
+    } }
+    let inside = at.builds
+    let wanted: Vec<str> = []
+    for e in entries {
+        if e.name == ".git" {
+            if e.kind is .Dir { s.repository = "${at.path}/.git" }
+            else if e.kind is .File {
+                match read_git_file(text_of("${at.path}/.git"), at.path) {
+                    .Worktree(dir) => {
+                        s.worktree = at.path.clone()
+                        s.repository = common_folder(dir)
+                        // What is in a worktree goes with it, and mustn't be counted twice.
+                        inside = false
+                    }
+                    .Main(dir) => s.repository = dir.clone()
+                    .Submodule | .Unreadable => {}
+                }
+            }
+        }
+        for name in build_folders(e.name) { wanted.push(name.clone()) }
+    }
+    for e in entries {
+        if inside && wanted.contains(e.name) && !(e.kind is .File) && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
+        if e.kind is .Dir && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
+    }
+    s
+}
+
+/// The folder a repository shares among its worktrees, from git's folder for one of them.
+pub fn common_folder(git_folder: str) -> str needs { std.sys.Fs } {
+    let said = text_of("$git_folder/commondir").trim()
+    if said.is_empty() { return folder_of(folder_of(git_folder)) }
+    std.path.normalize(std.path.join(git_folder, said))
+}

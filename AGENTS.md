@@ -10,6 +10,7 @@ command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 blood check && blood test && blood lint
 blood build drainula.main -o dist/drainula
+scripts/try-scan.sh   # the real thing in a made-up home, on a Mac
 ```
 
 `blood guide`, `blood guide std`, `blood guide traps` and `blood show NAME` answer questions about the language.

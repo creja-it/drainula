@@ -1,0 +1,244 @@
+/// The five pages.
+namespace drainula.window
+
+priv const PAGES: [(Page, str); 5] = [
+    (Page.Tonight, "TONIGHT"), (Page.Running, "RUNNING"), (Page.Worktrees, "WORKTREES"), (Page.Caches, "CACHES"), (Page.Setup, "SETUP"),
+]
+priv const DIGITS: [u32; 5] = ['1', '2', '3', '4', '5']
+priv const SIDE: f32 = 32.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(PAPER) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..PAGES.len() { v.key(.Char { ch: DIGITS[i] }, ui.Mods { cmd: true }, .Go(PAGES[i].0)) }
+            v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Look)
+            header(s, mut v)
+            if s.missing {
+                trouble(mut v, "THE ENGINE IS MISSING", "Drainula's command line isn't next to this window, so nothing can be looked for.", "Install Drainula again. Nothing on this Mac was touched.")
+            } else if !s.broken.is_empty() {
+                trouble(mut v, "THE SETTINGS HAVE A MISTAKE", s.broken, "Fix it in config.toml, then look again. Until then nothing can be removed: Drainula wouldn't know what to keep.")
+                foot(mut v, "", false) { mut v =>
+                    button(mut v, "file", "Open config.toml", .Plain, .OpenFile)
+                    button(mut v, "again", "Look again", .Red, .Look)
+                }
+            } else {
+                match s.page {
+                    .Tonight => tonight(s, mut v)
+                    .Running => finds(s, .Running, mut v)
+                    .Worktrees => finds(s, .Worktree, mut v)
+                    .Caches => finds(s, .Cache, mut v)
+                    .Setup => setup(s, mut v)
+                }
+            }
+        }
+        if !(s.sheet is .None) { sheet(s, mut v) }
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>) {
+    v.row("header", ui.Box { h: .Fixed { pt: 58.0 }, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        for i in 0..PAGES.len() {
+            let (page, name) = PAGES[i]
+            let here = page == s.page
+            v.stack(name, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.Go(page))
+                v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                stamp(mut v, "stamp", name, 12.5, if here { INK } else { PAPER }, if here { PAPER } else { DIM }, 17 + i)
+            }
+        }
+    }
+}
+
+/// What to say on the left, what to do on the right.
+priv fn foot(mut v: ui.View<Msg>, text: str, loud: bool, buttons: |mut ui.View<Msg>| -> ()) {
+    line(mut v, "foot-line")
+    v.row("foot", ui.Box { h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        words(mut v, "say", text, 12.0, if loud { EMBER } else { DIM })
+        v.describe_live_polite()
+        buttons(mut v)
+    }
+}
+
+priv fn trouble(mut v: ui.View<Msg>, title: str, why: str, how: str) {
+    v.col("trouble", ui.Box { h: .Fill, gap: 14.0, justify: .Center, pad: ui.Insets.xy(SIDE + 24.0, 0.0) }) { mut v =>
+        stamp(mut v, "title", title, 15.0, INK, PAPER, 5)
+        words(mut v, "why", short(why, 400), 14.0, BONE)
+        words(mut v, "how", how, 12.5, DIM)
+    }
+}
+
+// Tonight
+
+priv fn tonight(s: State, mut v: ui.View<Msg>) {
+    let can = s.can_go()
+    let cut = if s.scan is .Cut { why } { why.clone() } else { "" }
+    v.row("tonight", ui.Box { h: .Fill, gap: 44.0, align: .Center, pad: ui.Insets.xy(SIDE + 8.0, 0.0) }) { mut v =>
+        let level = v.spring("level", s.level().to_f32(), motion.DRIFT).to_f64()
+        flask(mut v, "flask", level, 1.3, "A flask filled for ${(s.level() * 100.0 + 0.5).to_i64()} percent: what can go, out of the free space there would be.")
+        v.col("numbers", ui.Box { gap: 6.0 }) { mut v =>
+            if !cut.is_empty() { stamp(mut v, "cut", "THE SCAN DIDN'T FINISH", 12.5, INK, PAPER, 8) }
+            let big = v.style(ui.Style { font: ui.Font.sized(if can.count > 0 || s.looking() { 54.0 } else { 34.0 }, ui.FACE_BOLD), color: .Some(BONE) })
+            v.text("big", headline(s), big)
+            v.describe_heading()
+            for text in subtitle(s) { words(mut v, text, text, 13.5, DIM) }
+            if !cut.is_empty() { words(mut v, "why", short(cut, 240), 13.0, BONE) }
+            v.col("rows", ui.Box { pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                total(s, .Running, .Running, "Left running", mut v)
+                total(s, .Worktree, .Worktrees, "Dead worktrees", mut v)
+                total(s, .Cache, .Caches, "Heavy caches", mut v)
+                line(mut v, "end")
+            }
+            if !s.warnings.is_empty() && !s.looking() {
+                let more = s.warnings.len() - 1
+                words(mut v, "warning", "Couldn't check everything: ${short(s.warnings[0], 160)}${if more > 0 { " And ${many(more, "other thing", "other things")}." } else { "" }}", 12.0, DIM)
+            }
+        }
+    }
+    foot(mut v, s.foot_text(), false) { mut v =>
+        button(mut v, "look", if s.looking() { "Looking…" } else { "Look again" }, press_if(!s.looking(), .Plain), .Look)
+        button(mut v, "drain", "Drain…", press_if(s.ticked(.None).count > 0, .Red), .Ask(.None))
+    }
+}
+
+priv fn State.foot_text(s: State) -> str {
+    if s.looking() { return if s.step.is_empty() { "Looking…" } else { short(s.step, 80) } }
+    if s.stale { return "The settings changed: look again to use them." }
+    if s.total == 0 { return "" }
+    let now = "${size_text(s.free)} free of ${size_text(s.total)}."
+    if s.after() > s.free { "$now Afterwards: about ${size_text(s.after())}." } else { now }
+}
+
+pub fn headline(s: State) -> str {
+    let can = s.can_go()
+    if can.count > 0 { return sum_text(can, false) }
+    if s.looking() { "Looking…" } else if s.scan is .Cut { .. } && s.finds.is_empty() { "Nothing to show" } else { "Nothing to drink" }
+}
+
+pub fn subtitle(s: State) -> Vec<str> {
+    let can = s.can_go()
+    let lines: Vec<str> = []
+    if can.count > 0 {
+        lines.push(if s.looking() { "can go so far, and nothing would be lost." } else { "can go tonight, and nothing would be lost." })
+        if can.unknown > 0 && !s.looking() && can.bytes > 0 { lines.push("${many(can.unknown, "more couldn't be measured.", "more couldn't be measured.")}") }
+    } else if s.scan is .Done {
+        lines.push("No worktree or cache can go right now without losing something.")
+    }
+    let memory = s.of(.Running, .Goes)
+    if memory.count > 0 { lines.push("${if can.count > 0 { "Plus about" } else { "About" }} ${size_text(memory.bytes)} of memory.") }
+    let look = s.sum { f => f.verdict is .Look }
+    if can.count == 0 && memory.count == 0 && look.count > 0 { lines.push("${many(look.count, "find needs", "finds need")} someone to look first.") }
+    lines
+}
+
+priv fn total(s: State, kind: Kind, page: Page, title: str, mut v: ui.View<Msg>) {
+    line(mut v, "$title-line")
+    let style = v.style(ui.Style { hover_bg: .Some(PANEL), bg: .Some(PAPER) })
+    let sum = s.of(kind, .Goes)
+    v.row(title, ui.Box { gap: 14.0, align: .Center, h: .Fixed { pt: 56.0 }, style }) { mut v =>
+        v.on_click(.Go(page))
+        v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+            words(mut v, "title", title, 13.5, BONE)
+            words(mut v, "counts", counts_text(s, kind), 12.0, DIM)
+        }
+        figure(mut v, "size", if sum.count == 0 { "—" } else { sum_text(sum, kind is .Running) }, if sum.count == 0 { DIM } else { BONE })
+        v.system_symbol("go", "chevron.right", 12.0, 9.0, 1, .Color { color: DIM })
+        v.decorative()
+    }
+}
+
+// The three lists
+
+priv const SECTIONS: [(Verdict, str); 3] = [(Verdict.Goes, "CAN GO"), (Verdict.Look, "LOOK FIRST"), (Verdict.Stays, "STAYS")]
+
+priv fn finds(s: State, kind: Kind, mut v: ui.View<Msg>) {
+    let here = s.sum { f => f.kind == kind }
+    let past: Vec<u64> = if kind is .Worktree { s.drained() } else { [] }
+    if here.count == 0 && past.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, gap: 8.0, justify: .Center, pad: ui.Insets.xy(SIDE + 24.0, 0.0) }) { mut v =>
+            if s.scan is .Cut { why } {
+                stamp(mut v, "cut", "THE SCAN DIDN'T FINISH", 12.5, INK, PAPER, 8)
+                words(mut v, "why", short(why, 300), 14.0, BONE)
+            } else {
+                let big = v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_BOLD), color: .Some(BONE) })
+                v.text("title", if s.looking() { "Looking…" } else { nothing(kind).0 }, big)
+                words(mut v, "why", if s.looking() { s.step } else { nothing(kind).1 }, 13.5, DIM)
+            }
+        }
+    } else {
+        // How many characters fit beside the box and the size: 7 points each is more than they need.
+        let room = std.num.max((v.vp().w - SIDE * 2.0 - 190.0) / 7.0, 20.0).to_u64()
+        v.scroll("$kind", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE - 10.0, top: 0.0, right: SIDE - 10.0, bottom: 14.0 } }) { mut v =>
+            if s.scan is .Cut { why } { words(mut v, "cut", "The scan didn't finish, so something may be missing here. ${short(why, 160)}", 12.5, EMBER) }
+            for (verdict, title) in SECTIONS {
+                let sum = s.of(kind, verdict)
+                if sum.count == 0 { continue }
+                head(mut v, title, "$title · ${sum.count}${if verdict is .Stays { "" } else { " · ${sum_text(sum, kind is .Running)}" }}", verdict is .Goes, 10.0)
+                for f in s.finds { if f.kind == kind && f.verdict == verdict { find_row(s, f, room, mut v) } }
+            }
+            if !past.is_empty() { drained(s, past, room, mut v) }
+        }
+    }
+    foot(mut v, if s.looking() { s.foot_text() } else if s.of(kind, .Stays).count > 0 { "What stays can't be ticked, not even by mistake." } else { "" }, false) { mut v =>
+        if here.count == 0 { button(mut v, "look", "Look again", press_if(!s.looking(), .Plain), .Look) }
+        else { button(mut v, "drain", drain_label(s, .Some(kind)), press_if(s.ticked(.Some(kind)).count > 0, .Red), .Ask(.Some(kind))) }
+    }
+}
+
+priv fn nothing(kind: Kind) -> (str, str) {
+    match kind {
+        .Running => ("Nothing left running", "Every program found here still belongs to somebody.")
+        .Worktree => ("No worktrees", "None in the folders Drainula looks in. SETUP says which they are.")
+        .Cache => ("No heavy caches", "None of the caches Drainula knows is on this Mac.")
+    }
+}
+
+priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
+    let stays = f.verdict is .Stays
+    // Someone asked to look must know where.
+    let why = if f.verdict is .Look && !f.place.is_empty() { "${f.why} · ${at_home(f.place, s.home)}" } else { f.why.clone() }
+    let size = find_size(f)
+    v.stack(f.id, ui.Box { h: .Fixed { pt: 50.0 } }) { mut v =>
+        if !stays {
+            let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), font: ui.Font.sized(0.0, 0) })
+            v.button_box("press", "${f.name}, $size. $why", .Fill, .Fill, bare, .Tick(f.id.clone()))
+            v.describe_switch(f.ticked)
+        }
+        v.row("row", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            // Said once, by the button under it.
+            if !stays { v.decorative(); tick(mut v, f.ticked) } else { v.spacer("box", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }) }
+            v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+                words(mut v, "name", short(f.name, room), 13.5, if stays { DIM } else { BONE })
+                words(mut v, "why", short(why, room + room / 10), 12.0, DIM)
+            }
+            figure(mut v, "size", size, if stays || !(f.size is .Known) { DIM } else { BONE })
+        }
+    }
+}
+
+/// Worktrees that were removed, and can be made again.
+priv fn drained(s: State, past: Vec<u64>, room: u64, mut v: ui.View<Msg>) {
+    head(mut v, "DRAINED", "DRAINED · ${past.len()}", false, 10.0)
+    for i in past {
+        let p = s.past[i]
+        v.row("past-${p.n}", ui.Box { h: .Fixed { pt: 50.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.spacer("box", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 })
+            v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+                words(mut v, "name", short(p.name, room), 13.5, DIM)
+                let why = if p.back is .Refused { why } { why.clone() } else { "${if p.when.is_empty() { "" } else { "${p.when} · " }}${at_home(p.place, s.home)}" }
+                words(mut v, "why", short(why, room), 12.0, if p.back is .Refused { .. } { EMBER } else { DIM })
+            }
+            bring_back(p, mut v)
+        }
+    }
+}
+
+pub fn bring_back(p: Past, mut v: ui.View<Msg>) {
+    match p.back {
+        .Can | .Refused { .. } => {
+            v.stack("back", ui.Box { w: .Hug, h: .Hug }) { mut v => button(mut v, "press", "Bring back", .Plain, .Back(p.n)) }
+        }
+        .Asked => figure(mut v, "back", "bringing back…", DIM)
+        .Done => figure(mut v, "back", "it's back", BONE)
+    }
+}

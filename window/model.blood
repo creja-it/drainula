@@ -1,0 +1,410 @@
+/// What the window knows and what may be done with it. Pure: running programs is in `run`.
+/// It never judges: a verdict is only ever what the command line said.
+namespace drainula.window
+
+@derive(Copy, Eq) pub enum Page { Tonight, Running, Worktrees, Caches, Setup }
+
+@derive(Copy, Eq, Show) pub enum Kind { Running, Worktree, Cache }
+
+pub struct Find {
+    id: str
+    kind: Kind
+    verdict: Verdict
+    name: str
+    place: str
+    why: str
+    bytes: u64 = 0
+    size: Size = .Waiting
+    ticked: bool = false
+}
+
+@derive(Copy, Eq) pub enum Size { Waiting, Known, Unknown }
+
+pub enum Scan {
+    Idle
+    Looking
+    Done
+    /// It stopped before its end: what it found until then is still shown.
+    Cut { why: str }
+}
+
+/// What the sheet over the pages is for.
+@derive(Copy, Eq) pub enum Sheet {
+    None
+    /// The one question before a drain; `.None` is everything ticked, or one kind of it.
+    Ask { only: Option<Kind> }
+    Drain
+}
+
+/// Something to run once, in turn. Scans aren't here: they have a place of their own.
+pub enum Errand {
+    Settings
+    History
+    Clean { id: str, looked: bool }
+    Restore { n: u64 }
+    Change { op: str, key: str, value: str }
+}
+
+pub enum End { Waiting, Gone, Kept { why: str }, Skipped }
+
+pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, looked: bool, end: End = .Waiting }
+
+pub struct Drain {
+    items: Vec<Item> = []
+    at: u64 = 0
+    /// What the command line says it's doing with the one it's on.
+    step: str = ""
+    stopping: bool = false
+    over: bool = false
+}
+
+@derive(Eq) pub enum Back { Can, Asked, Done, Refused { why: str } }
+
+/// A worktree that was removed and can be made again.
+pub struct Past { n: u64, name: str, place: str, when: str, back: Back = .Can }
+
+pub struct State {
+    page: Page = .Tonight
+    sheet: Sheet = .None
+    finds: Vec<Find> = []
+    /// Unticked by hand: a new scan leaves them so.
+    spared: Vec<str> = []
+    scan: Scan = .Idle
+    step: str = ""
+    warnings: Vec<str> = []
+    free: u64 = 0
+    total: u64 = 0
+    drain: Drain = Drain {}
+    past: Vec<Past> = []
+    settings: Option<Settings> = .None
+    /// The configuration can't be used, and why.
+    broken: str = ""
+    /// There's no command line next to the window.
+    missing: bool = false
+    notice: str = ""
+    /// Settings changed after the scan that is on screen.
+    stale: bool = false
+    drafts: [str; 3] = ["", "", ""]
+    slides: [Option<i64>; 2] = [.None, .None]
+    slide_turn: u64 = 0
+    /// The last one that was sent off to be saved.
+    slid: u64 = 0
+    errands: Vec<Errand> = []
+    busy: Option<Errand> = .None
+    /// For showing places the short way.
+    home: str = ""
+}
+
+pub enum Msg {
+    Go(Page)
+    Beat
+    Look
+    Tick(str)
+    Ask(Option<Kind>)
+    Drain
+    Stop
+    Close
+    Back(u64)
+    Draft { field: u64, text: str }
+    Add(u64)
+    Remove { key: str, value: str }
+    Cache { name: str, keep: bool }
+    Slide { which: u64, value: i64 }
+    Slid(u64)
+    OpenFile
+    Show(str)
+}
+
+// The scan
+
+pub fn State.start_scan(mut s: State) {
+    s.finds.clear()
+    s.warnings.clear()
+    s.scan = .Looking
+    s.step = ""
+    s.stale = false
+    s.notice = ""
+    s.sheet = .None
+}
+
+pub fn State.take(mut s: State, line: Line) {
+    match line.t {
+        "step" => s.step = line.why.clone()
+        "disk" => { s.free = line.bytes; s.total = line.total }
+        "warning" => s.warnings.push(line.why.clone())
+        "found" => s.take_find(line)
+        "size" => if s.index_of(line.id) is .Some(i) {
+            if line.why.is_empty() { s.finds[i].bytes = line.bytes; s.finds[i].size = .Known } else { s.finds[i].size = .Unknown }
+        }
+        "done" => {
+            s.scan = .Done
+            for f in mut s.finds { if f.size is .Waiting { f.size = .Unknown } }
+            // Only now: a row that moved while the sizes came in could be ticked by mistake.
+            s.finds.sort_by { (a: Find, b: Find) -> std.Ordering => b.bytes.cmp(a.bytes) }
+        }
+        _ => {}
+    }
+}
+
+priv fn State.take_find(mut s: State, line: Line) {
+    let kind = match line.kind { "running" => Kind.Running, "worktree" => Kind.Worktree, "cache" => Kind.Cache, _ => return }
+    // A word this window doesn't know is no permission.
+    let verdict = match line.verdict { "goes" => Verdict.Goes, "look" => Verdict.Look, _ => Verdict.Stays }
+    let ticked = verdict is .Goes && !s.spared.contains(line.id)
+    let known = kind is .Running || line.bytes > 0
+    let find = Find {
+        id: line.id.clone(), kind, verdict, name: line.name.clone(), place: line.place.clone(), why: line.why.clone()
+        bytes: line.bytes, size: if known { .Known } else { .Waiting }, ticked
+    }
+    // Told again, it's judged again: a tick given to the old verdict doesn't count for the new one.
+    if s.index_of(line.id) is .Some(i) { s.finds[i] = find } else { s.finds.push(find) }
+}
+
+pub fn State.scan_ended(mut s: State, code: i64, said: str) {
+    if s.scan is .Looking {
+        s.scan = .Cut { why: if !said.is_empty() { said.clone() } else { "It stopped before the end, with code $code." } }
+        for f in mut s.finds { if f.size is .Waiting { f.size = .Unknown } }
+    }
+}
+
+pub fn State.index_of(s: State, id: str) -> Option<u64> { s.finds.find_index { f => f.id == id } }
+
+pub fn State.looking(s: State) -> bool { s.scan is .Looking }
+
+// Sums
+
+@derive(Copy, Eq, Show) pub struct Sum { count: u64 = 0, bytes: u64 = 0, unknown: u64 = 0 }
+
+pub fn State.sum(s: State, counts: |Find| -> bool) -> Sum {
+    let all = Sum {}
+    for f in s.finds {
+        if !counts(f) { continue }
+        all.count += 1
+        all.bytes += f.bytes
+        if !(f.size is .Known) { all.unknown += 1 }
+    }
+    all
+}
+
+pub fn State.of(s: State, kind: Kind, verdict: Verdict) -> Sum { s.sum { f => f.kind == kind && f.verdict == verdict } }
+
+pub fn State.ticked(s: State, only: Option<Kind>) -> Sum { s.sum { f => f.ticked && within(f.kind, only) } }
+
+priv fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
+
+/// Disk that can go. Memory is another thing, and never added to it.
+pub fn State.can_go(s: State) -> Sum { s.sum { f => f.verdict is .Goes && !(f.kind is .Running) } }
+
+pub fn State.after(s: State) -> u64 { std.num.min(s.free + s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes, std.num.max(s.total, s.free)) }
+
+/// How full the flask is: how much of the space there would be afterwards is still to be drunk.
+pub fn State.level(s: State) -> f64 {
+    let can = s.can_go().bytes
+    if can == 0 { return 0.0 }
+    std.num.clamp(can.to_f64() / (can + s.free).to_f64(), 0.07, 1.0)
+}
+
+// Choosing
+
+pub fn State.tick(mut s: State, id: str) {
+    let .Some(i) = s.index_of(id) else { return }
+    if s.finds[i].verdict is .Stays { return }
+    let on = !s.finds[i].ticked
+    s.finds[i].ticked = on
+    s.spared.retain { x => x != id }
+    if !on && s.finds[i].verdict is .Goes { s.spared.push(id.clone()) }
+}
+
+/// Programs first: one of them may be at work in a worktree that goes too.
+priv const ORDER: [Kind; 3] = [Kind.Running, Kind.Worktree, Kind.Cache]
+
+pub fn State.start_drain(mut s: State, only: Option<Kind>) {
+    let items: Vec<Item> = []
+    for kind in ORDER {
+        for f in s.finds {
+            if f.kind != kind || !f.ticked || !within(kind, only) { continue }
+            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known, looked: f.verdict is .Look })
+        }
+    }
+    if items.is_empty() { s.sheet = .None; return }
+    // The sizes still to come don't matter any more.
+    if s.scan is .Looking { s.scan = .Done }
+    s.drain = Drain { items }
+    s.sheet = .Drain
+    s.next_item()
+}
+
+/// One run for each, so that stopping, or closing the window, waits for one of them and not for all.
+priv fn State.next_item(mut s: State) {
+    let at = s.drain.at
+    if at < s.drain.items.len() && !s.drain.stopping {
+        s.drain.step = ""
+        let item = s.drain.items[at]
+        s.errands.push(.Clean { id: item.id.clone(), looked: item.looked })
+        return
+    }
+    for i in at..s.drain.items.len() { s.drain.items[i].end = .Skipped }
+    s.drain.over = true
+    s.errands.push(.History)
+}
+
+priv fn State.item_ended(mut s: State, code: i64, why: str) {
+    let at = s.drain.at
+    if at >= s.drain.items.len() { return }
+    if code == 0 {
+        let id = s.drain.items[at].id.clone()
+        s.drain.items[at].end = .Gone
+        s.finds.retain { f => f.id != id }
+    } else {
+        s.drain.items[at].end = .Kept { why: if !why.is_empty() { why.clone() } else { "Drainula refused, without saying why." } }
+    }
+    s.drain.at = at + 1
+    s.next_item()
+}
+
+pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
+    let all = Sum {}
+    for i in d.items {
+        if !(i.end is .Gone) || (i.kind is .Running) == disk { continue }
+        all.count += 1
+        all.bytes += i.bytes
+        if !i.known { all.unknown += 1 }
+    }
+    all
+}
+
+pub fn Drain.kept(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Kept { .. }] }
+
+pub fn Drain.running(d: Drain) -> bool { !d.items.is_empty() && !d.over }
+
+// Errands
+
+pub fn Errand.args(e: Errand) -> Vec<str> {
+    match e {
+        .Settings => ["config", "list", "--json"]
+        .History => ["history", "--json"]
+        // Said apart, so that a find that needs a look only now is refused.
+        .Clean { id, looked } => if looked { ["clean", "--looked", id.clone(), "--json"] } else { ["clean", id.clone(), "--json"] }
+        .Restore { n } => ["restore", "$n", "--json"]
+        .Change { op, key, value } => ["config", op.clone(), key.clone(), value.clone(), "--json"]
+    }
+}
+
+/// Takes the next errand out of the queue, if none is out already.
+pub fn State.next_errand(mut s: State) -> Option<Vec<str>> {
+    if s.busy is .Some(_) || s.errands.is_empty() { return .None }
+    let next = std.Vec.remove(mut s.errands, 0) ?? .History
+    let args = next.args()
+    s.busy = .Some(next)
+    .Some(args)
+}
+
+/// What the errand that is out prints while it works.
+pub fn State.errand_says(mut s: State, text: str) {
+    if s.busy is .Some(.Clean { .. }) && read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
+}
+
+/// The errand that was out is over: `printed` is all of its output, `said` the last thing it complained of.
+pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
+    let .Some(e) = std.mem.replace(mut s.busy, .None) else { return }
+    let why = reason(printed, said)
+    match e {
+        .Settings => {
+            if code != 0 { s.broken = if why.is_empty() { "Drainula can't read its configuration." } else { why }; return }
+            let .Some(known) = read_settings(printed) else { s.broken = "Drainula didn't say what its settings are."; return }
+            s.settings = .Some(known)
+            s.broken = ""
+            // A slider shows what was chosen until what was saved is known.
+            if s.slid == s.slide_turn { s.slides = [.None, .None] }
+        }
+        .History => if code == 0 { s.take_past(printed) }
+        .Clean { .. } => s.item_ended(code, why)
+        .Restore { n } => for p in mut s.past {
+            if p.n != n { continue }
+            p.back = if code == 0 { .Done } else { .Refused { why: if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
+        }
+        .Change { .. } => {
+            if code == 0 { s.stale = true; s.notice = "" } else { s.notice = if why.is_empty() { "That wasn't saved." } else { why } }
+            s.errands.push(.Settings)
+        }
+    }
+}
+
+/// Why it went as it did: the last reason among the lines, or else what was complained of.
+priv fn reason(printed: str, said: str) -> str {
+    let why = ""
+    for text in printed.lines() { if read_line(text) is .Some(line) && line.t != "step" && !line.why.is_empty() { why = line.why.clone() } }
+    if why.is_empty() { said.clone() } else { why }
+}
+
+pub fn State.bring_back(mut s: State, n: u64) {
+    for p in mut s.past {
+        if p.n != n || p.back is .Asked | .Done { continue }
+        p.back = .Asked
+        s.errands.push(.Restore { n })
+    }
+}
+
+/// The removed worktree that was at `place`.
+pub fn State.past_at(s: State, place: str) -> Option<u64> { s.past.find_index { p => p.place == place } }
+
+/// Those not there again: one that was brought back is a find like any other at the next look.
+pub fn State.drained(s: State) -> Vec<u64> {
+    [i for i in 0..s.past.len() if s.finds.find_index({ f => f.kind is .Worktree && f.place == s.past[i].place }) is .None]
+}
+
+/// How many removed worktrees are offered back: older ones are still in `drainula history`.
+priv const PAST_MOST: u64 = 30
+
+/// One line for each thing removed. Only worktrees can come back, and only by their number.
+priv fn State.take_past(mut s: State, printed: str) {
+    let past: Vec<Past> = []
+    for text in printed.lines() {
+        let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => continue }
+        let n = number_of(v, "n")
+        if n == 0 || text_of(v, "kind") != "worktree" { continue }
+        let back: Back = .Can
+        for old in s.past { if old.n == n { back = old.back.clone() } }
+        past.push(Past { n, name: text_of(v, "name"), place: text_of(v, "place"), when: text_of(v, "when"), back })
+    }
+    past.sort_by { (a: Past, b: Past) -> std.Ordering => b.n.cmp(a.n) }
+    // The same place may have been removed more than once: the last time is the one to undo.
+    s.past = []
+    for p in past { if s.past.len() < PAST_MOST && s.past_at(p.place) is .None { s.past.push(p.clone()) } }
+}
+
+pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+pub fn number_of(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+// Everything that needs nothing but the state
+
+pub fn State.change(mut s: State, msg: Msg) {
+    match msg {
+        .Go(page) => { s.page = page; s.notice = "" }
+        .Tick(id) => s.tick(id)
+        .Ask(only) => if s.ticked(only).count > 0 && !s.drain.running() { s.sheet = .Ask { only } }
+        .Drain => if s.sheet is .Ask { only } { s.start_drain(only) }
+        .Stop => s.drain.stopping = true
+        .Close => if !s.drain.running() { s.sheet = .None }
+        .Back(n) => s.bring_back(n)
+        .Draft { field, text } => { s.drafts[field] = text.clone(); s.notice = "" }
+        .Add(field) => {
+            let value = s.drafts[field].trim().clone()
+            if value.is_empty() { return }
+            s.errands.push(.Change { op: "add", key: LISTS[field].clone(), value })
+            s.drafts[field] = ""
+        }
+        .Remove { key, value } => s.errands.push(.Change { op: "remove", key: key.clone(), value: value.clone() })
+        .Cache { name, keep } => s.errands.push(.Change { op: if keep { "add" } else { "remove" }, key: "keep.caches", value: name.clone() })
+        .Slide { which, value } => { s.slides[which] = .Some(value); s.slide_turn += 1; s.notice = "" }
+        // Only once the slider is still: each value would be a run of its own.
+        .Slid(turn) => {
+            if turn != s.slide_turn { return }
+            s.slid = turn
+            for i in 0..2 {
+                if s.slides[i] is .Some(value) { s.errands.push(.Change { op: "set", key: WAITS[i].clone(), value: "$value" }) }
+            }
+        }
+        .Beat | .Look | .OpenFile | .Show(_) => {}
+    }
+}

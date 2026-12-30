@@ -1,0 +1,65 @@
+/// The pages as they're drawn, pressed by their names, without a window.
+namespace drainula.window
+
+priv fn page() -> ui.Id { ui.key("root").child("page") }
+priv fn paper() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let sh = ui.FakeShell {}
+    // The state may have changed behind its back.
+    w.invalidate()
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    w.input_with(mut s, .Activate { id }, draw) { mut s, move m, move c => s.change(m); move c }
+}
+
+test "ticking a row, and one that stays has nothing to press" {
+    let s = some_finds()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    press(mut w, mut s, page().child("header").child("WORKTREES"))
+    assert s.page is .Worktrees
+    let list = page().child("Kind.Worktree")
+    press(mut w, mut s, list.child("w1").child("press"))
+    assert !s.finds[s.index_of("w1") ?? 99].ticked
+    press(mut w, mut s, list.child("w3").child("press"))
+    assert s.finds[s.index_of("w3") ?? 99].ticked
+    press(mut w, mut s, list.child("w4").child("press"))
+    assert !s.finds[s.index_of("w4") ?? 99].ticked
+    assert w.rect_of(list.child("w4")) is .Some(_) && w.rect_of(list.child("w4").child("press")) is .None
+}
+
+test "draining asks once, says how it went, and brings a worktree back" {
+    let s = some_finds()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    press(mut w, mut s, page().child("foot").child("drain"))
+    assert s.sheet is .Ask { .. } && s.errands.is_empty()
+    // Nothing behind the sheet can be pressed.
+    press(mut w, mut s, page().child("header").child("SETUP"))
+    assert s.page is .Tonight
+    press(mut w, mut s, first_answer())
+    assert s.sheet is .None && s.errands.is_empty()
+    press(mut w, mut s, page().child("foot").child("drain"))
+    press(mut w, mut s, paper().child("answers").child("yes"))
+    assert s.drain.running() && s.errands.len() == 1
+    for _ in 0..4 { let _ = answer(mut s, 0, "", "") }
+    assert s.drain.over
+    let _ = answer(mut s, 0, "{\"n\":7,\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\"}", "")
+    press(mut w, mut s, paper().child("list").child("back7").child("back").child("press"))
+    assert s.past[0].back == Back.Asked
+}
+
+test "every page and every trouble can be drawn, also with nothing in it" {
+    for page in [Page.Tonight, Page.Running, Page.Worktrees, Page.Caches, Page.Setup] {
+        for i in 0..5 {
+            let s = if i == 0 { some_finds() } else { State {} }
+            s.page = page
+            if i == 1 { s.start_scan() }
+            if i == 2 { s.scan = .Cut { why: "git stopped answering" } }
+            if i == 3 { s.missing = true }
+            if i == 4 { s.broken = "line 4: expected a whole number" }
+            let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert w.node_count() > 10
+        }
+    }
+}

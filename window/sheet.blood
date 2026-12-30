@@ -1,0 +1,123 @@
+/// The sheet over the pages: the one question before a drain, how it goes, and how it went.
+namespace drainula.window
+
+/// Where the keyboard goes when the question comes up: to the answer that does nothing.
+pub fn first_answer() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper").child("answers").child("no") }
+
+pub fn sheet(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(PAPER.with_alpha(0.78)) })
+    v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
+        if !s.drain.running() || s.sheet is .Ask { .. } { v.key(.Escape, ui.Mods {}, .Close) }
+        v.col("middle", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), border_w: 1.0, border: .Some(LINE), radius: 6.0, pad: ui.Insets.all(26.0) })
+            v.col("paper", ui.Box { w: .Fixed { pt: 560.0 }, gap: 14.0, style: paper }) { mut v =>
+                v.describe_dialog()
+                match s.sheet {
+                    .None => {}
+                    .Ask { only } => ask(s, only, mut v)
+                    .Drain => if s.drain.over { went(s, mut v) } else { going(s, mut v) }
+                }
+            }
+        }
+    }
+}
+
+priv fn title(mut v: ui.View<Msg>, text: str) {
+    let style = v.style(ui.Style { font: ui.Font.sized(26.0, ui.FACE_BOLD), color: .Some(BONE) })
+    v.text_box("title", text, .Fill, .Hug, style)
+    v.describe_heading()
+}
+
+priv fn ask(s: State, only: Option<Kind>, mut v: ui.View<Msg>) {
+    let lines = drain_lines(s, only)
+    title(mut v, "Drain these?")
+    v.col("lines", ui.Box {}) { mut v =>
+        for i in 0..lines.len() {
+            line(mut v, "line$i")
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 38.0 }, align: .Center }) { mut v =>
+                words(mut v, "what", lines[i].0, 13.5, BONE)
+                figure(mut v, "size", lines[i].1, BONE)
+            }
+        }
+        line(mut v, "end")
+    }
+    let looked = s.sum { f => f.ticked && f.verdict is .Look && (if only is .Some(k) { k == f.kind } else { true }) }
+    if looked.count > 0 {
+        words(mut v, "looked", "${many(looked.count, "of them wasn't sure to go: you ticked it yourself.", "of them weren't sure to go: you ticked them yourself.")}", 13.0, EMBER)
+    }
+    words(mut v, "how", "Each one is checked again right before it goes. A worktree can be made again from here, without the files git ignored; a cache comes back by itself; a program is asked to quit.", 12.5, DIM)
+    answers(mut v) { mut v =>
+        button(mut v, "no", "Not now", .Plain, .Close)
+        button(mut v, "yes", "Drain", .Red, .Drain)
+    }
+}
+
+priv fn answers(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.row("answers", ui.Box { gap: 10.0, justify: .End, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+priv fn going(s: State, mut v: ui.View<Msg>) {
+    let d = s.drain
+    let all = d.items.len()
+    title(mut v, if d.stopping { "Stopping…" } else { "Draining" })
+    if d.at < all {
+        let item = d.items[d.at]
+        words(mut v, "now", "${d.at + 1} of $all · ${short(item.name, 58)}", 13.5, BONE)
+        v.describe_live_polite()
+        words(mut v, "step", if d.stopping { "It finishes this one, and leaves the others." } else if d.step.is_empty() { "Checking it again…" } else { short(d.step, 80) }, 12.5, DIM)
+    }
+    let done = v.spring("done", d.at.to_f32() / all.to_f32(), motion.SETTLE)
+    v.row("bar", ui.Box { h: .Fixed { pt: 6.0 } }) { mut v =>
+        v.decorative()
+        let full = v.style(ui.Style { bg: .Some(INK) })
+        let empty = v.style(ui.Style { bg: .Some(LINE) })
+        v.rect("full", ui.Box { w: .Fixed { pt: 508.0 * std.num.clamp(done, 0.0, 1.0) }, h: .Fill, style: full })
+        v.rect("empty", ui.Box { h: .Fill, style: empty })
+    }
+    let kept = d.kept().len()
+    if kept > 0 { words(mut v, "kept", "${many(kept, "couldn't go so far.", "couldn't go so far.")}", 12.5, DIM) }
+    answers(mut v) { mut v => button(mut v, "stop", "Stop after this one", press_if(!d.stopping, .Plain), .Stop) }
+}
+
+priv fn went(s: State, mut v: ui.View<Msg>) {
+    let d = s.drain
+    let disk = d.gone(true)
+    let memory = d.gone(false)
+    title(mut v, if disk.bytes > 0 { "${size_text(disk.bytes)} drained" } else if disk.count + memory.count > 0 { "Drained" } else { "Nothing went" })
+    let skipped: u64 = 0
+    for i in d.items { if i.end is .Skipped { skipped += 1 } }
+    let said: Vec<str> = []
+    if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${size_text(memory.bytes)} of memory" } else { "" }}.") }
+    if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
+    if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
+    let kept = d.kept()
+    let back: Vec<u64> = []
+    for item in d.items { if item.end is .Gone && item.kind is .Worktree && s.past_at(item.place) is .Some(i) { back.push(i) } }
+    if !kept.is_empty() || !back.is_empty() {
+        let rows = kept.len() + back.len()
+        let tall = std.num.min(rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }), 300)
+        v.scroll("list", ui.Box { h: .Fixed { pt: tall.to_f32() } }) { mut v =>
+            if !kept.is_empty() { head(mut v, "kept-head", "COULDN'T GO · ${kept.len()}", true, 0.0) }
+            for i in kept {
+                let item = d.items[i]
+                let why = if item.end is .Kept { why } { why.clone() } else { "" }
+                v.col("kept$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 2.0, justify: .Center }) { mut v =>
+                    words(mut v, "name", short(item.name, 68), 13.5, BONE)
+                    words(mut v, "why", short(why, 82), 12.0, DIM)
+                }
+            }
+            if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
+            for i in back {
+                let p = s.past[i]
+                v.row("back${p.n}", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                    v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                        words(mut v, "name", short(p.name, 48), 13.5, BONE)
+                        if p.back is .Refused { why } { words(mut v, "why", short(why, 58), 12.0, EMBER) }
+                    }
+                    bring_back(p, mut v)
+                }
+            }
+        }
+    }
+    answers(mut v) { mut v => button(mut v, "done", "Done", .Red, .Close) }
+}

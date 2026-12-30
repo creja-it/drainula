@@ -1,0 +1,91 @@
+/// Numbers and names in few words. Pure.
+namespace drainula.window
+
+/// As the Finder counts: a thousand at a time, one decimal from a gigabyte up.
+pub fn size_text(bytes: u64) -> str {
+    if bytes == 0 { return "0 MB" }
+    if bytes < 1_000_000 { return "under 1 MB" }
+    if bytes < 999_500_000 { return "${(bytes + 500_000) / 1_000_000} MB" }
+    if bytes < 999_950_000_000 { return "${tenths(bytes, 1_000_000_000)} GB" }
+    "${tenths(bytes, 1_000_000_000_000)} TB"
+}
+
+priv fn tenths(bytes: u64, unit: u64) -> str {
+    let n = (bytes + unit / 20) / (unit / 10)
+    if n >= 1000 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
+}
+
+pub fn many(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
+
+/// `s` in at most `max` characters, without its middle: names and folders say most at their ends.
+pub fn short(s: str, max: u64) -> str {
+    let chars: Vec<u64> = []
+    let at: u64 = 0
+    while at < s.len() { chars.push(at); at += std.text.decode_char(s, at).len }
+    if chars.len() <= max || max < 5 { return s.clone() }
+    let tail = (max - 1) / 2
+    let head = max - 1 - tail
+    "${s[0..chars[head]]}…${s[chars[chars.len() - tail]..s.len()]}"
+}
+
+pub fn at_home(place: str, home: str) -> str {
+    if !home.is_empty() && place.starts_with(home) && (place.len() == home.len() || place.byte(home.len()) == '/') { "~${place[home.len()..place.len()]}" } else { place.clone() }
+}
+
+pub fn hours_text(hours: i64) -> str { if hours >= 48 && hours % 24 == 0 { "${hours / 24} days" } else if hours == 1 { "1 hour" } else { "$hours hours" } }
+
+pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(minutes / 60) } else { "$minutes min" } }
+
+/// How much a sum is. Memory is counted more than once by the system, so it's never more than "about".
+pub fn sum_text(sum: Sum, memory: bool) -> str {
+    if sum.count > 0 && sum.bytes == 0 && sum.unknown > 0 { return "size unknown" }
+    "${if memory && sum.bytes > 0 { "about " } else { "" }}${size_text(sum.bytes)}"
+}
+
+pub fn find_size(f: Find) -> str {
+    match f.size {
+        .Waiting => "measuring…"
+        .Unknown => "size unknown"
+        .Known => "${if f.kind is .Running && f.bytes > 0 { "about " } else { "" }}${size_text(f.bytes)}"
+    }
+}
+
+/// "48 can go, 6 to look at, 55 stay"
+pub fn counts_text(s: State, kind: Kind) -> str {
+    let parts: Vec<str> = []
+    let goes = s.of(kind, .Goes).count
+    let look = s.of(kind, .Look).count
+    let stays = s.of(kind, .Stays).count
+    if goes > 0 { parts.push("$goes can go") }
+    if look > 0 { parts.push("$look to look at") }
+    if stays > 0 { parts.push("$stays ${if stays == 1 { "stays" } else { "stay" }}") }
+    if parts.is_empty() { if s.looking() { "Looking…" } else { "Nothing found" } } else { std.text.join(parts, ", ") }
+}
+
+pub fn kind_count(kind: Kind, n: u64) -> str {
+    match kind {
+        .Running => many(n, "program", "programs")
+        .Worktree => many(n, "worktree", "worktrees")
+        .Cache => many(n, "cache", "caches")
+    }
+}
+
+/// What a drain of `only` would do, one line for each kind.
+pub fn drain_lines(s: State, only: Option<Kind>) -> Vec<(str, str)> {
+    let lines: Vec<(str, str)> = []
+    for kind in [Kind.Running, Kind.Worktree, Kind.Cache] {
+        let sum = s.sum { f => f.ticked && f.kind == kind && (if only is .Some(k) { k == kind } else { true }) }
+        if sum.count == 0 { continue }
+        let more = if sum.unknown > 0 && sum.bytes > 0 { ", ${sum.unknown} not measured" } else if kind is .Running { " of memory" } else { "" }
+        lines.push((kind_count(kind, sum.count), "${sum_text(sum, kind is .Running)}$more"))
+    }
+    lines
+}
+
+/// What the button that drains says: `Drain 38.2 GB…`.
+pub fn drain_label(s: State, only: Option<Kind>) -> str {
+    let disk = s.sum { f => f.ticked && !(f.kind is .Running) && (if only is .Some(k) { k == f.kind } else { true }) }
+    if disk.bytes > 0 { return "Drain ${size_text(disk.bytes)}…" }
+    let all = s.ticked(only)
+    if only is .Some(.Running) && all.bytes > 0 { "Drain about ${size_text(all.bytes)}…" } else { "Drain…" }
+}

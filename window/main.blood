@@ -1,0 +1,115 @@
+/// Drainula's window. It runs the command line next to it, `drainula`, and shows its answers.
+namespace drainula.window
+
+priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live }
+
+/// What is running and where it writes.
+priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, printed: str = "" }
+
+priv const BEAT_MS: i64 = 120
+/// How long a slider must be still before its value is saved.
+priv const STILL_MS: i64 = 450
+
+pub fn main() -> u8 {
+    provide { System, ui.WindowHost } {
+        let w = Work { engine: find_engine(), desk: new_desk() }
+        let s = State { home: std.sys.Env.var("HOME") ?? "" }
+        s.missing = w.engine.is_empty() || w.desk.is_empty()
+        if !s.missing {
+            s.errands.push(.Settings)
+            s.errands.push(.History)
+            look(mut s, mut w)
+        }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let spec = ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size { w: 860.0, h: 640.0 }, min: .Some(ui.Size { w: 760.0, h: 560.0 }) }
+            capacity: 1024
+        }
+        while r.next(
+            mut s,
+            { s, mut shell =>
+                shell.window_with(ui.app.MAIN, "Drainula", spec)
+                if s.looking() || s.busy is .Some(_) { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+            },
+            { _w, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, mut w, msg, mut cmds) },
+        ) {}
+        // The removal it's on ends by itself, and no other begins.
+        if w.scan is .Some(job) { job.stop() }
+        let _ = sweep(w.desk)
+        0
+    }
+}
+
+priv fn update(mut s: State, mut w: Work, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match msg {
+        .Beat => listen(mut s, mut w)
+        .Look => if !s.missing && !s.drain.running() { look(mut s, mut w) }
+        .OpenFile => { let _ = attempt("/usr/bin/open", ["-t", config_file()]) }
+        .Show(place) => { let _ = attempt("/usr/bin/open", ["-R", place.clone()]) }
+        // How much is free now, and what is left, only a new look can say.
+        .Close => if s.sheet is .Drain && s.drain.over { look(mut s, mut w) } else { s.change(msg) }
+        _ => s.change(msg)
+    }
+    match msg {
+        .Drain => {
+            // Nobody waits for sizes while things go.
+            if w.scan is .Some(job) { job.stop(); let _ = sweep(job.dir) }
+            w.scan = .None
+        }
+        .Ask(_) => if s.sheet is .Ask { .. } { cmds.focus(first_answer()) }
+        .Slide { .. } => cmds.after(std.time.millis(STILL_MS), .Slid(s.slide_turn))
+        _ => {}
+    }
+    run_next(mut s, mut w)
+}
+
+priv fn look(mut s: State, mut w: Work) needs { std.sys.Fs, std.sys.Process } {
+    if w.scan is .Some(job) { job.stop(); let _ = sweep(job.dir) }
+    s.start_scan()
+    w.scan = w.run(["scan", "--json"])
+    if w.scan is .None { s.scan_ended(1, "The scan couldn't be started.") }
+    // Settings may have been changed in the file, or from the command line.
+    if !s.drain.running() { s.errands.push(.Settings) }
+    run_next(mut s, mut w)
+}
+
+priv fn Work.run(mut w: Work, args: Vec<str>) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+    w.count += 1
+    start(w.engine, w.desk, w.count, args)
+}
+
+priv fn run_next(mut s: State, mut w: Work) needs { std.sys.Fs, std.sys.Process } {
+    while s.next_errand() is .Some(args) {
+        w.printed = ""
+        w.errand = w.run(args)
+        if w.errand is .Some(_) { return }
+        s.errand_ended(1, "", "It couldn't be started.")
+    }
+}
+
+priv fn listen(mut s: State, mut w: Work) needs { std.sys.Fs } {
+    if std.mem.replace(mut w.scan, .None) is .Some(job) {
+        let heard = job.listen()
+        for text in heard.lines { if read_line(text) is .Some(line) { s.take(line) } }
+        if heard.code is .Some(code) { s.scan_ended(code, heard.said); let _ = sweep(job.dir) } else { w.scan = .Some(job) }
+    }
+    if std.mem.replace(mut w.errand, .None) is .Some(job) {
+        let heard = job.listen()
+        for text in heard.lines {
+            s.errand_says(text)
+            w.printed.push("$text\n")
+        }
+        if heard.code is .Some(code) {
+            let _ = sweep(job.dir)
+            s.errand_ended(code, w.printed, heard.said)
+        } else { w.errand = .Some(job) }
+    }
+}
+
+priv fn config_file() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if base.is_empty() { base = "${std.sys.Env.var("HOME") ?? ""}/.config" }
+    "$base/drainula/config.toml"
+}

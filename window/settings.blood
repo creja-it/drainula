@@ -1,0 +1,29 @@
+/// The configuration as the SETUP page shows it, read from `drainula config list --json`. Pure.
+namespace drainula.window
+
+pub struct Settings { folders: Vec<str> = [], keep_folders: Vec<str> = [], keep_programs: Vec<str> = [], keep_caches: Vec<str> = [], minutes: i64 = 120, hours: i64 = 6 }
+
+/// The lists one adds to by writing, in the order they're shown.
+pub const LISTS: [str; 3] = ["look.folders", "keep.folders", "keep.programs"]
+pub const WAITS: [str; 2] = ["wait.worktree_minutes", "wait.program_hours"]
+
+pub fn read_settings(text: str) -> Option<Settings> {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    if !v.is_object() { return .None }
+    .Some(Settings {
+        folders: list_of(v, LISTS[0]), keep_folders: list_of(v, LISTS[1]), keep_programs: list_of(v, LISTS[2]), keep_caches: list_of(v, "keep.caches")
+        minutes: number_of(v, WAITS[0]).to_i64(), hours: number_of(v, WAITS[1]).to_i64()
+    })
+}
+
+priv fn list_of(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(all) = v.get_view(key) else { return out }
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) && x.as_str() is .Some(text) { out.push(text) } }
+    out
+}
+
+pub const CACHES: [str; 17] = [
+    "derived-data", "gradle", "coredevice", "dart-server", "npm", "cocoapods", "swiftpm", "homebrew", "playwright", "chrome-model",
+    "pnpm", "uv", "huggingface", "device-support", "claude-versions", "codex-versions", "project-builds",
+]

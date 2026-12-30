@@ -1,0 +1,172 @@
+/// Changes to the configuration: text in, text out, with the comments and the layout kept.
+/// `parse_config` has the last word on every change.
+namespace drainula
+
+@derive(Copy, Eq, Show)
+pub enum Op { Set, Add, Remove }
+
+@derive(Eq, Show)
+pub struct Edit {
+    pub key: str
+    pub op: Op
+    /// One value, or all of them when a list is `Set`.
+    pub values: Vec<str>
+}
+
+/// Reads one edit as JSON, or a list of them.
+pub fn read_edits(json: str) -> Vec<Edit> fails { ConfigError } {
+    let doc = try { std.json.decode<std.json.Value>(json)? } catch { std.json.Bad { at, .. } => fail ConfigError { msg: "not valid JSON, at byte $at" } }
+    let all: Vec<Edit> = []
+    if doc is .List { items } { for i in 0..items.len() { all.push(read_edit(items[i])?) } } else { all.push(read_edit(doc)?) }
+    all
+}
+
+priv fn read_edit(v: std.json.Value) -> Edit fails { ConfigError } {
+    let .Object { keys, values } = v else { fail ConfigError { msg: "expected edits like {\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"name\"}" } }
+    let key: Option<str> = .None
+    let op: Option<Op> = .None
+    let given: Option<Vec<str>> = .None
+    for i in 0..keys.len() {
+        match keys[i] {
+            "key" if key is .None => {
+                let .Str { value } = values[i] else { fail ConfigError { msg: "key: expected text" } }
+                key = .Some(value.clone())
+            }
+            "op" if op is .None => {
+                let .Str { value } = values[i] else { fail ConfigError { msg: "op: expected text" } }
+                op = match value {
+                    "set" => .Some(.Set)
+                    "add" => .Some(.Add)
+                    "remove" => .Some(.Remove)
+                    _ => fail ConfigError { msg: "op: expected set, add or remove" }
+                }
+            }
+            "value" if given is .None => given = .Some(read_value(values[i])?)
+            _ => fail ConfigError { msg: "an edit has an unknown or repeated field \"${keys[i]}\"" }
+        }
+    }
+    match (key, op, given) {
+        (.Some(k), .Some(o), .Some(values)) => Edit { key: k.clone(), op: o, values: values.clone() }
+        _ => fail ConfigError { msg: "an edit needs key, op and value" }
+    }
+}
+
+priv fn read_value(v: std.json.Value) -> Vec<str> fails { ConfigError } {
+    match v {
+        .Str { value } => [value.clone()]
+        .Number { value } => [value.text.clone()]
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..items.len() {
+                let .Str { value } = items[i] else { fail ConfigError { msg: "value: expected a list of texts" } }
+                all.push(value.clone())
+            }
+            all
+        }
+        _ => fail ConfigError { msg: "value: expected text, a number or a list of texts" }
+    }
+}
+
+/// What somebody typed: `["a", "b"]` is a list, anything else one value.
+pub fn typed_values(text: str) -> Vec<str> fails { ConfigError } {
+    if !text.starts_with("[") { return [text.clone()] }
+    let doc = try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => return [text.clone()] }
+    read_value(doc)?
+}
+
+/// Applies `edits` in their order, all or none. `usual` are the folders in force while the file
+/// doesn't name any: adding one mustn't drop them.
+pub fn apply_edits(text: str, edits: Vec<Edit>, home: str, usual: Vec<str>) -> str fails { ConfigError } {
+    let _ = parse_config(text, home)?
+    let next = text.clone()
+    for e in edits { next = apply_edit(next, e, home, usual)? }
+    next
+}
+
+priv fn apply_edit(text: str, e: Edit, home: str, usual: Vec<str>) -> str fails { ConfigError } {
+    let k = find_key(e.key)?
+    if k.hi > 0 {
+        if !(e.op is .Set) { fail ConfigError { msg: "${e.key}: is a number, it can only be set" } }
+        if e.values.len() != 1 || number(e.values[0]) is .None { fail ConfigError { msg: "${e.key}: expected a whole number from ${k.lo} to ${k.hi}" } }
+        return put(text, .Set { path: e.key.clone(), raw_value: "${number(e.values[0]) ?? 0}", as_string: false }, home)?
+    }
+    let c = parse_config(text, home)?
+    let (now, written) = match e.key {
+        "look.folders" => if c.look_folders is .Some(f) { (f.clone(), true) } else { (usual.clone(), false) }
+        "keep.folders" => (c.keep_folders.clone(), true)
+        "keep.programs" => (c.keep_programs.clone(), true)
+        _ => (c.keep_caches.clone(), true)
+    }
+    let want: Vec<str> = []
+    match e.op {
+        .Set => for v in e.values { if !want.contains(v) { want.push(v.clone()) } }
+        .Add => {
+            want = now.clone()
+            for v in e.values { if !want.contains(v) { want.push(v.clone()) } }
+        }
+        .Remove => for v in now { if !e.values.contains(v) { want.push(v.clone()) } }
+    }
+    if want == now { return text.clone() }
+    // Taken out one by one, so that a note next to another value stays there.
+    if written && e.op is .Remove {
+        let next = text.clone()
+        let i = now.len()
+        while i > 0 {
+            i -= 1
+            if e.values.contains(now[i]) { next = put(next, .Del { path: "${e.key}[$i]", if_exists: false }, home)? }
+        }
+        return next
+    }
+    if e.op is .Add && written && add_line(text, e.key, now, want.slice(now.len(), want.len())) is .Some(next) {
+        if try { let _ = parse_config(next, home)?; true } catch { ConfigError { .. } => false } { return next.clone() }
+    }
+    put(text, .Set { path: e.key.clone(), raw_value: std.json.encode(want), as_string: false }, home)?
+}
+
+/// A list written over several lines grows by lines, or the notes between them would be lost.
+/// `.None` when it isn't written that way.
+priv fn add_line(text: str, key: str, now: Vec<str>, more: Vec<str>) -> Option<str> {
+    if now.is_empty() { return .None }
+    // Git-style markers can't be used here: the last value is changed for one nobody else has, and
+    // where the text differs is where it was.
+    let mark = "drainula-was-here"
+    let marked = try { toml.edit(text, [toml.EditOp.Set { path: "$key[${now.len() - 1}]", raw_value: mark.clone(), as_string: true }])? } catch { toml.EditError.Parse { .. } | toml.EditError.NotFound { .. } | toml.EditError.Conflict { .. } => return .None }
+    let at = std.text.find(marked, "\"$mark\"") ?? std.u64.MAX
+    if at == std.u64.MAX || std.text.count(marked, mark) != 1 { return .None }
+    let after = marked[at + mark.len() + 2..].clone()
+    // What was the last value is as long as what the two texts don't share.
+    if !text.ends_with(after) || text.len() < at + after.len() { return .None }
+    let last = text[at..text.len() - after.len()].clone()
+    let line = at
+    while line > 0 && text.byte(line - 1) != '\n' { line -= 1 }
+    let indent = text[line..at].clone()
+    // Only when it's alone on its line.
+    if !indent.trim().is_empty() || line == 0 { return .None }
+    let rest = if after.starts_with(",") { after[1..].clone() } else { after.clone() }
+    let end = std.text.find(rest, "\n") ?? std.u64.MAX
+    if end == std.u64.MAX { return .None }
+    let note = rest[0..end].clone()
+    if !note.trim().is_empty() && !note.trim().starts_with("#") { return .None }
+    let added = ""
+    for v in more { added.push("$indent${std.json.encode(v)},\n") }
+    .Some("${text[0..at]}$last,$note\n$added${rest[end + 1..]}")
+}
+
+priv fn put(text: str, op: toml.EditOp, home: str) -> str fails { ConfigError } {
+    let next = try { toml.edit(text, [op.clone()])? } catch {
+        toml.EditError.Parse { error } => fail ConfigError { msg: "line ${error.line}, column ${error.col}: ${error.msg}" }
+        toml.EditError.NotFound { path } => fail ConfigError { msg: "$path: not in the file" }
+        toml.EditError.Conflict { path, msg } => fail ConfigError { msg: "$path: can't be changed where it is, edit the file instead ($msg)" }
+    }
+    let _ = parse_config(next, home)?
+    next
+}
+
+/// Whether `after` protects less than `before`: something is no longer kept, or the wait is shorter.
+pub fn loosens(before: Config, after: Config) -> bool {
+    if after.worktree_minutes < before.worktree_minutes || after.program_hours < before.program_hours { return true }
+    for v in before.keep_folders { if !after.keep_folders.contains(v) { return true } }
+    for v in before.keep_programs { if !after.keep_programs.contains(v) { return true } }
+    for v in before.keep_caches { if !after.keep_caches.contains(v) { return true } }
+    false
+}

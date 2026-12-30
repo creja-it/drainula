@@ -1,0 +1,34 @@
+namespace drainula
+
+test "inside is about folders, not about letters" {
+    assert is_inside("/a/b", "/a/b") && is_inside("/a/b/c", "/a/b") && is_inside("/A/b/c", "/a/B")
+    assert !is_inside("/a/bc", "/a/b") && !is_inside("/a", "/a/b") && !is_inside("/a", "")
+}
+
+test "patterns" {
+    assert matches("*-routine-*", "x-routine-1") && !matches("*-routine-*", "x-routine")
+    assert matches("a*b*c", "aXbXbc") && !matches("a*b", "abc") && matches("*", "") && !matches("", "a")
+}
+
+test "what keeps a folder" {
+    let home = "/Users/x"
+    let path = "/Users/x/dev/api/nightly-7"
+    assert kept_by(["nightly-*"], path, home) == .Some("nightly-*")
+    assert kept_by(["api"], path, home) is .Some(_)
+    assert kept_by(["~/dev/api"], path, home) is .Some(_) && kept_by(["~/dev/api/"], path, home) is .Some(_)
+    assert kept_by(["/Users/x/*/nightly-7"], path, home) is .Some(_)
+    assert kept_by(["api/nightly-*"], path, home) is .Some(_)
+    assert kept_by(["nightly", "~/dev/ap", "pi/nightly-7", "~/other/*"], path, home) is .None
+    assert kept_by([], path, home) is .None
+}
+
+test "home" {
+    assert expand_home("~", "/h") == "/h" && expand_home("~/a", "/h") == "/h/a" && expand_home("~a", "/h") == "~a"
+}
+
+test "sizes" {
+    assert size_text(0) == "0 KB" && size_text(1) == "1 KB" && size_text(57000000) == "57 MB"
+    assert size_text(1440000000) == "1.4 GB" && size_text(120000000000) == "120 GB"
+}
+
+test "nothing found on disk can drive the terminal" { assert printable("a\u{1b}[2Jè") == "a?[2Jè" }

@@ -1,0 +1,19 @@
+namespace drainula
+
+test "a line reads back as it was written" {
+    let found = found_line(WORKTREE, "worktree:/a/b c", "api / \"perché\"", "/a/b c", goes("Every commit\nis on the remote"))
+    for l in [found, step_line("Looking"), warning_line("no \\ git"), disk_line(5, 18446744073709551615), size_line("cache:npm", 7, ""), done_line()] {
+        let text = write_line(l)
+        assert !text.contains("\n")
+        assert read_line(text) == .Some(l.clone())
+    }
+}
+
+test "the shape is the documented one" {
+    let l = Line { bytes: 3, ..found_line(WORKTREE, "worktree:/a/b", "api / search-v2", "/a/b", goes("Every commit is on the remote")) }
+    assert write_line(l) == "{\"t\":\"found\",\"id\":\"worktree:/a/b\",\"kind\":\"worktree\",\"verdict\":\"goes\",\"name\":\"api / search-v2\",\"place\":\"/a/b\",\"why\":\"Every commit is on the remote\",\"bytes\":3,\"total\":0}"
+}
+
+test "what isn't a line is refused" {
+    for bad in ["", "{}", "[]", "{\"t\":\"found\"}", "drainula: hello"] { assert read_line(bad) is .None }
+}

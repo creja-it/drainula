@@ -1,0 +1,53 @@
+namespace drainula
+
+test "orders" {
+    assert read_order(["a", "--looked", "b", "c", "--dry-run"]) == .Some(Order { wanted: [Wanted { id: "a", looked: false }, Wanted { id: "b", looked: true }, Wanted { id: "c", looked: false }], dry: true })
+    // Said twice it's one thing, and having looked counts.
+    assert read_order(["a", "a", "--looked", "a"]) == .Some(Order { wanted: [Wanted { id: "a", looked: true }], dry: false })
+    let bad: Vec<Vec<str>> = [[], ["--dry-run"], ["a", "--looked"], ["--looked", "--dry-run", "a"], ["a", "--dryrun"], ["a", "-n"], [""]]
+    for args in bad { assert read_order(args) is .None }
+}
+
+test "what may go" {
+    let l = found_line(CACHE, "cache:x", "x", "/x", goes("It comes back"))
+    assert refusal(l, false) == ""
+    let needs_look = found_line(CACHE, "cache:x", "x", "/x", look("Hm"))
+    assert refusal(needs_look, false) == "Look first: Hm" && refusal(needs_look, true) == ""
+    // Whoever asks.
+    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("Kept")), true) == "Kept"
+    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("")), true) != ""
+    assert refusal(Line { verdict: "", ..l.clone() }, true) != ""
+}
+
+test "pids" {
+    assert pid_of("running:12:34") == .Some(12)
+    for bad in ["running:12", "running:x:1", "running:sim:A", "worktree:1:2", "running:1:2:3", ""] { assert pid_of(bad) is .None }
+}
+
+test "the last word on each thing counts, and a broken line spoils only itself" {
+    let l = found_line(WORKTREE, "worktree:/a\nb", "api / x", "/a\nb", goes(""))
+    let one = new_record(1, 5, l)
+    let two = new_record(2, 6, l)
+    let done = Record { state: GONE.clone(), bytes: 7, ..one.clone() }
+    let cut = std.json.encode(two)
+    let text = "${std.json.encode(one)}\n${std.json.encode(done)}\n${cut[0..cut.len() / 2]}\n${std.json.encode(Record { n: 3, ..two.clone() })}\n"
+    let h = read_history(text)
+    assert h.records == [done, Record { n: 3, ..two.clone() }]
+    assert h.broken == 1 && h.next == 4
+    assert read_history("").next == 1
+    // A number that was cut off isn't given again.
+    assert read_history("${std.json.encode(one)}\n{\"n\":2,\"sta").next == 3
+}
+
+test "disks" {
+    assert volume_of("/Volumes/Work/a/b") == "/Volumes/Work" && volume_of("/Users/a") == "" && volume_of("/Volumes") == ""
+}
+
+test "branches in use" {
+    let list = "worktree /r\0HEAD 1\0branch refs/heads/main\0\0"
+    assert is_checked_out(list, "main") && !is_checked_out(list, "mai") && !is_checked_out(list, "")
+}
+
+test "files git was told not to look at" {
+    assert unwatched_files("H a\0h b c\0S d\0s e\0M f\0") == ["b c", "d", "e"]
+}

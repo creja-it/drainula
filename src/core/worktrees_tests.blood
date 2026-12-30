@@ -28,7 +28,9 @@ test "only a main branch counts as one" {
 
 test "git status" {
     let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? build/x.o\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
-    assert c == Changes { theirs: 5, locks: 1, ignored: [".env", "node_modules/"] }
+    assert c == Changes { theirs: 5, locks: 1, ignored: [".env", "node_modules/"], spare: [
+        Spare { path: "pubspec.lock", is_new: false, is_lock: true }, Spare { path: "lib/a.g.dart", is_new: true, is_lock: false }, Spare { path: "build/x.o", is_new: true, is_lock: false },
+    ] }
     assert read_status("") == Changes {}
 }
 

@@ -1,0 +1,159 @@
+/// What `drainula clean` decides before it touches anything, and what it writes in the history.
+namespace drainula
+
+/// How the cleaning of one thing ends, in the `t` of its line and in the history.
+pub const STARTED: str = "started"
+pub const GONE: str = "gone"
+/// Something went for good and something is still there.
+pub const PARTLY: str = "partly"
+/// It was tried, and everything is still there.
+pub const FAILED: str = "failed"
+/// It wasn't tried.
+pub const NOT_TOUCHED: str = "refused"
+/// Its turn never came: the owner stopped the cleaning.
+pub const LEFT: str = "left"
+/// What `--dry-run` says of what would go.
+pub const WOULD: str = "would"
+/// Only in the history: a worktree that was made again.
+pub const RESTORED: str = "restored"
+
+@derive(Eq, Show)
+pub struct Wanted {
+    pub id: str
+    /// Somebody saw why it needs a look, and chose it.
+    pub looked: bool
+}
+
+@derive(Eq, Show)
+pub struct Order { pub wanted: Vec<Wanted>, pub dry: bool }
+
+/// Reads `ID... [--looked ID]... [--dry-run]`. `.None` when it's anything else: an option nobody
+/// knows may be a mistyped `--dry-run`.
+pub fn read_order(args: Vec<str>) -> Option<Order> {
+    let o = Order { wanted: [], dry: false }
+    let looked = false
+    for a in args {
+        if looked && a.starts_with("-") { return .None }
+        if a == "--dry-run" { o.dry = true }
+        else if a == "--looked" { looked = true }
+        else if a.starts_with("-") || a.is_empty() { return .None }
+        else {
+            let known = false
+            for w in mut o.wanted {
+                if w.id == a {
+                    known = true
+                    if looked { w.looked = true }
+                }
+            }
+            if !known { o.wanted.push(Wanted { id: a.clone(), looked }) }
+            looked = false
+        }
+    }
+    if looked || o.wanted.is_empty() { return .None }
+    .Some(o)
+}
+
+/// Why a find isn't touched, or "" when it may go. `verdict` is the one it has now.
+pub fn refusal(l: Line, looked: bool) -> str {
+    match l.verdict {
+        "goes" => ""
+        "look" => if looked { "" } else { "Look first: ${l.why}" }
+        _ => if l.why.is_empty() { "It stays" } else { l.why.clone() }
+    }
+}
+
+pub const NOT_A_FIND: str = "The scan doesn't find it now"
+
+/// The pid in `running:PID:START`.
+pub fn pid_of(id: str) -> Option<u64> {
+    let parts = id.split(":")
+    if parts.len() != 3 || parts[0] != RUNNING { return .None }
+    number(parts[1])
+}
+
+/// One line of the history. Each thing has one written before it's touched, with `state` `started`,
+/// and one after, with the same `n`: the last one counts. A line that was cut short takes nothing
+/// else with it.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    pub n: u64
+    pub state: str
+    /// When it started, in seconds since 1970.
+    pub at: u64
+    pub id: str
+    pub kind: str
+    pub name: str
+    pub place: str
+    pub why: str
+    pub bytes: u64
+    /// Where the repository of a worktree keeps what is git's.
+    pub repository: str
+    /// "" when it was at a commit and on no branch.
+    pub branch: str
+    pub commit: str
+    /// The reference that keeps the commit from git's own cleanup.
+    pub kept_by: str
+    /// Where it is in the Trash.
+    pub trash: str
+}
+
+pub fn new_record(n: u64, at: u64, l: Line) -> Record {
+    Record { n, state: STARTED.clone(), at, id: l.id.clone(), kind: l.kind.clone(), name: l.name.clone(), place: l.place.clone(), why: "", bytes: 0, repository: "", branch: "", commit: "", kept_by: "", trash: "" }
+}
+
+pub struct History {
+    /// One for each thing, in the order they were touched.
+    pub records: Vec<Record> = []
+    /// Lines that couldn't be read.
+    pub broken: u64 = 0
+    pub next: u64 = 1
+}
+
+pub fn read_history(text: str) -> History {
+    let h = History {}
+    // Broken lines since the highest number: each may have had the next one.
+    let lost: u64 = 0
+    let at: Map<u64, u64> = Map.new<u64, u64>()
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let r = try { std.json.decode<Record>(line)? } catch { std.json.Bad { .. } => {
+            h.broken += 1
+            lost += 1
+            continue
+        } }
+        // Nobody removes so many things: counting on from there would end badly.
+        if r.n >= 1000000000 {
+            h.broken += 1
+            continue
+        }
+        if r.n >= h.next {
+            h.next = r.n + 1
+            lost = 0
+        }
+        if at.lookup(r.n) is .Some(i) { h.records[i] = r } else {
+            at.insert(r.n, h.records.len())
+            h.records.push(r)
+        }
+    }
+    h.next += lost
+    h
+}
+
+/// The disk `path` is on when it isn't the Mac's own: `/Volumes/Name`, or "". When that folder isn't
+/// there the disk isn't connected, which isn't the same as the path being gone.
+pub fn volume_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 3 || fold(parts[1]) != "volumes" { "" } else { "/${parts[1]}/${parts[2]}" }
+}
+
+/// The files git was told not to look at (`update-index --assume-unchanged` or `--skip-worktree`), in
+/// what `git ls-files -v -z` printed. A sparse checkout has many, all of them missing from the disk.
+pub fn unwatched_files(text: str) -> Vec<str> {
+    [e[2..].clone() for e in text.split("\0") if e.len() > 2 && (e.byte(0) == 'S' || e.byte(0) >= 'a' && e.byte(0) <= 'z')]
+}
+
+/// Whether a branch is checked out somewhere, in what `git worktree list --porcelain -z` printed.
+pub fn is_checked_out(list: str, branch: str) -> bool {
+    for field in list.split("\0") { if field == "branch refs/heads/$branch" { return true } }
+    false
+}

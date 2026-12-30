@@ -31,7 +31,9 @@ so people, scripts and agents all go through the same checks.
 ## What is running
 
 A program is a find when all of these hold: its parent is `launchd` (pid 1); neither it nor its process
-group is a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
+group is the pid of a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
+In this order: `keep.programs` matches → `stays`; younger than `wait.program_hours` → `stays`; then the table.
+A program that `goes` but has a TCP connection open with one outside its own family is only a `look`: somebody may be talking to it.
 
 | Kind | Verdict when old enough |
 |---|---|
@@ -39,9 +41,9 @@ group is a job in `launchctl list`; and it's a known kind. A program with a livi
 | Gradle and Kotlin daemons | `goes`, but `stays` while a build runs or Android Studio is open |
 | Dev server (Next, Vite, Astro, Expo, `http.server`) | `look`: it may still serve a page |
 | AI agent (claude, codex, gemini, opencode, cursor-agent) | `look`: it may be working on its own |
-| Booted iOS simulator | `look`; `stays` while a build runs or something `flutter`/`xcodebuild` uses it |
 
-Younger than `wait.program_hours`: `stays`. Working in a folder that doesn't exist any more: `goes`, except dev servers and agents, which are `look`.
+Working in a folder that doesn't exist any more changes only the reason, never the verdict. A folder that can't be read is unknown, not gone.
+Booted simulators are asked to `xcrun simctl`, not looked for among the programs (they are `launchd` jobs): `look`, and `stays` while a build runs or something `flutter`/`xcodebuild` uses one.
 The size is the resident memory of the program and everything it started. It counts shared memory more than once, so it's shown with `about`.
 Never show the command line: only the kind and the folder it works in.
 
@@ -50,30 +52,53 @@ Never show the command line: only the kind and the folder it works in.
 Found by walking `look.folders` and the folders agents use (`~/.t3/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`,
 those that exist), five levels deep, never into `node_modules`, `.git`, `build` and the like, then `git worktree list --porcelain`
 of each repository found. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
-Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Checked in this order; the first that holds decides:
+Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared in their canonical form (`realpath`).
+Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
+
+**`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
 
 1. `keep.folders` matches → `stays`
-2. a program works inside it → `stays`
+2. a program works inside it → `stays`. If `lsof` failed or said nothing → `look`
 3. a T3 Code thread is using it (running, waiting, queued, or with a question pending in `~/.t3/userdata/statev2.sqlite`, opened read-only) → `stays`. The database exists but any query fails → `look`
-4. locked with `git worktree lock` → `stays`
-5. touched less than `wait.worktree_minutes` ago (the folder, its `.git`, its `logs/HEAD`) → `stays`
+4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`
+5. touched less than `wait.worktree_minutes` ago (the folder, and `index` and `logs/HEAD` in its git folder) → `stays`
 6. its repository is gone → `look`: git can't say what's inside
 7. a rebase, merge, cherry-pick, revert or bisect is halfway → `stays`
 8. commits no remote has, and not contained in a main branch (`origin/main`, `origin/master`, `origin/development`, `origin/dev`, `main`, `master`, `development`, `dev`) → `stays`, with how many
-9. files changed or untracked that a build wouldn't write again → `stays`, with how many. An `.env` is somebody's; lockfiles, generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/` aren't
-10. a question git couldn't answer → `look`
-11. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`) and differ from the same file in the main checkout → `look`
+9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, and when only lockfiles are left → `look`
+10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go
+11. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
 12. otherwise → `goes`
 
 ## Caches
 
-`derived-data`, `gradle`, `coredevice`, `dart-server`, `npm`, `cocoapods`, `swiftpm`, `homebrew`, `playwright`, `chrome-model` go;
-`pnpm`, `uv`, `huggingface` are `look`. `device-support`, `claude-versions` and `codex-versions` keep the newest (for device support, the newest
-of each device model) and whatever is in use: one find per old version. `project-builds` are the `build`, `.dart_tool`, `.next` and `target` folders of the
-projects in `look.folders`, one find per project over 50 MB; `stays` when a program works inside.
-The app that owns a cache is open → `stays`. A build is running → caches builds use `stay`.
-A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link.
-Sizes come from `du -sk` with a time limit. One that couldn't be measured says so; it's never 0.
+Exactly these folders, never the ones around them: some hold passwords, sign-ins and programs.
+
+| Name | Folder | Verdict |
+|---|---|---|
+| `derived-data` | `~/Library/Developer/Xcode/DerivedData` | `goes` |
+| `gradle` | `~/.gradle/caches`, `~/.gradle/wrapper/dists` | `goes` |
+| `coredevice` | `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas` | `goes` |
+| `dart-server` | `~/.dartServer` | `goes` |
+| `npm` | `~/.npm/_cacache` (not `_npx`: MCP servers run from there) | `goes` |
+| `cocoapods` | `~/Library/Caches/CocoaPods` | `goes` |
+| `swiftpm` | `~/Library/Caches/org.swift.swiftpm` | `goes` |
+| `homebrew` | `~/Library/Caches/Homebrew` | `goes` |
+| `playwright` | `~/Library/Caches/ms-playwright` | `goes` |
+| `chrome-model` | `~/Library/Application Support/Google/Chrome/OptGuideOnDeviceModel` | `goes` |
+| `pnpm` | `~/Library/pnpm/store` | `look` |
+| `uv` | `~/.cache/uv` | `look` |
+| `huggingface` | `~/.cache/huggingface/hub` (the token is next to it) | `look` |
+| `device-support` | in `~/Library/Developer/Xcode/iOS DeviceSupport`, all but the newest of each device model. A name without a model → `look` | `goes` |
+| `claude-versions` | in `~/.local/share/claude/versions`, all but the newest and the one `~/.local/bin/claude` points to | `goes` |
+| `codex-versions` | in `~/.codex/packages/standalone/releases`, all but the newest and the one `current` points to | `goes` |
+| `project-builds` | `build`, `.dart_tool`, `.next`, `target` folders of the projects in `look.folders`, over 50 MB | `goes` |
+
+A name with more than one folder is one find per folder, and so is every old version and every build folder: `cache:NAME:PATH` is always the very folder that goes.
+A build folder is a find only if git ignores it and has no file of it under control: some projects keep their sources in `build`. `keep.folders` counts here too.
+`stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
+A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`.
+Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so; it's never 0.
 
 ## Configuration
 
@@ -91,13 +116,13 @@ Sizes come from `du -sk` with a time limit. One that couldn't be measured says s
 `look.folders` refuses `/`, `~`, `/System`, `/Library`, `/Users` and `/Volumes` themselves.
 
 A change is an **edit**: `{"key": "keep.folders", "op": "add", "value": "*-routine-*"}`, with `op` one of `set`, `add`, `remove`.
-An edit that protects less than now (removes from `keep.*`, lowers `wait.*`) is known as such: `loosens`.
+An edit that protects less than now (a `remove` or a `set` that takes something out of `keep.*`, a lower `wait.*`) is known as such: `loosens`.
 
 ## Command line
 
 ```
 drainula scan [--json]
-drainula clean ID... [--dry-run] [--json]
+drainula clean ID... [--looked ID]... [--dry-run] [--json]
 drainula history [--json]
 drainula restore N [--json]
 drainula config [list | set KEY VALUE | add KEY VALUE | remove KEY VALUE | apply FILE|-] [--json]
@@ -121,17 +146,18 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `warning` | Something that couldn't be checked, in `why`. |
 | `done` | The end. Without it the scan was cut short. |
 
-An `id` starts with its kind: `running:PID:START` (its start time, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
+An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
 Finds are told first and measured afterwards, those that can go before the others, so the window fills at once.
 
 ## Cleaning
 
 `clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks.
+What is `look` is refused too, unless its id comes after `--looked`: someone saw the reason and chose it. So a find that could go at the scan and now needs a look is left alone.
 It never takes a path that isn't an id the scan would give now.
 
 - **Program:** `SIGTERM`, only if pid and start time still match. Never `SIGKILL`: after 10 seconds it says it's still there. A simulator: `xcrun simctl shutdown`.
-- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, with `--force` only when the changes are all generated files. An orphan is moved to the Trash.
-- **Cache:** the folder is removed, never following a symlink inside it, never crossing into another volume.
+- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. When generated files or lockfiles changed, exactly those are put back first; if git still refuses, something else came in and it stays. An orphan is moved to the Trash.
+- **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on.
 
 `history` is `~/Library/Application Support/Drainula/history.jsonl`, one line per thing removed. `restore N` makes a worktree again
 where it was, at its branch, or at its commit when the branch moved or is checked out elsewhere. It refuses a folder that exists.
@@ -139,7 +165,7 @@ Restoring brings back what git had: not the ignored files.
 
 ## Set up with an AI
 
-The window can ask the owner's own `claude` or `codex` to turn a description of how they work into edits. It runs without tools, in an empty folder,
+The window can ask the owner's own `claude` or `codex` to turn a description of how they work into edits. It runs without tools, without the owner's MCP servers, hooks and instructions, in an empty folder,
 and must answer JSON. It's sent what the owner wrote, the configuration, and the names, kinds and sizes of the finds; never command lines. The window says so before asking.
 The answer goes through the same checks as `config apply`. Each edit is a row with a switch; one that `loosens` starts off. Nothing is saved before Accept, and it can never clean.
 The app works fully without it.

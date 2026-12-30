@@ -137,6 +137,8 @@ pub struct State {
     slide_turn: u64 = 0
     /// The last one that was sent off to be saved.
     slid: u64 = 0
+    /// Pages to turn, down or up, as soon as the window can.
+    turned: i64 = 0
     errands: Vec<Errand> = []
     busy: Option<Errand> = .None
     /// For showing places the short way.
@@ -145,6 +147,8 @@ pub struct State {
 
 pub enum Msg {
     Go(Page)
+    /// Pages down, or up, in what is on screen.
+    Turn(i64)
     Beat
     Look
     StopLook
@@ -573,8 +577,9 @@ pub fn State.change(mut s: State, msg: Msg) {
             // The file may have been changed by hand meanwhile.
             if page is .Setup { s.read_again() }
         }
+        .Turn(pages) => s.turned = pages
         .Front(on) => if on && s.page is .Setup { s.read_again() }
-        .Settings => { s.unread = ""; s.read_again() }
+        .Settings => { s.unread = ""; s.sheet = .None; s.read_again() }
         .Folders => s.change(.Go(.Setup))
         .Books => { s.books = .Reading; s.errands.push(.History) }
         .StopLook => s.stop_look()

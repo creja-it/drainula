@@ -69,6 +69,7 @@ priv fn states() -> Vec<(str, State)> {
     all.push(("dead", State { dead: "Permission denied" }))
     all.push(("broken", State { broken: "/c/config.toml: line 4: expected a whole number" }))
     all.push(("unread", State { unread: "It didn't answer.", books: .Failed }))
+    all.push(("unread details", State { unread: "It didn't answer.", sheet: .Details }))
     let known = State { settings: .Some(Settings {}), scan: .Done, books: .Read, wrong: ["no", "no", "no", "no", "no", "no"], drafts: ["/", "", ""] }
     all.push(("no folders", known))
     let going = some_finds()
@@ -121,4 +122,93 @@ test "while it looks again no row can be ticked, and looking can be stopped" {
     assert s.now.finds[s.index_of("c1") ?? 99].ticked
     press(mut w, mut s, page().child("foot").child("look").child("press"))
     assert s.scan is .Stopped && s.again
+}
+
+test "the flask rises, and with Reduce Motion it's at its level at once" {
+    let prefs: [(ui.MotionPref, bool); 2] = [(ui.MotionPref.Full, true), (ui.MotionPref.Reduced, false)]
+    for (pref, moves) in prefs {
+        let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+        let sh = ui.FakeShell {}
+        w.prefer(pref)
+        let s = State {}
+        s.start_scan()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.invalidate()
+        let _ = w.step_with(some_finds(), mut sh, ui.OutlineText {}, draw)
+        assert w.wants_frame() == moves
+    }
+}
+
+test "why the settings couldn't be read is opened, not shown first, and can be tried again from there" {
+    let s = State { page: .Setup, unread: "Illegal instruction" }
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    press(mut w, mut s, page().child("setup").child("rows").child("do").child("more").child("press"))
+    assert s.sheet is .Details
+    press(mut w, mut s, paper().child("answers").child("again").child("press"))
+    assert s.sheet is .None && s.unread.is_empty() && s.errands.len() == 1
+}
+
+priv fn key(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, draw) { mut s, move m, move c => s.change(m); move c }
+    let sh = ui.FakeShell {}
+    let _ = follow(mut w, mut s, mut last)
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+}
+
+test "Tab reaches every control of SETUP, also what is below the edge" {
+    let s = State { page: .Setup, settings: .Some(Settings {}), scan: .Done, books: .Read }
+    let w = ui.Scene.open<Msg>(512, 760.0, 560.0)
+    let sh = ui.FakeShell {}
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let rows = page().child("setup").child("rows")
+    let last = ui.Id.none()
+    let seen: Vec<ui.Id> = []
+    for _ in 0..40 {
+        key(mut w, mut s, mut last, .Tab)
+        seen.push(w.focused())
+        assert w.rect_of(w.focused()) is .Some(at) && at.y >= 0.0 && at.y + at.h <= 560.0
+    }
+    for i in 0..drainula.cache_names().len() {
+        assert seen.contains(rows.child("caches").index(i / 3).child(drainula.cache_names()[i]).child("press"))
+    }
+    for name in WAITS { assert seen.contains(rows.child(name).child("slider").child("bar").child("grab")) }
+    assert seen.contains(page().child("foot").child("file").child("press"))
+}
+
+test "a long list goes by pages, and to its ends" {
+    let s = State {}
+    s.start_scan()
+    for i in 0..200 { s.take(found("w$i", "worktree", "goes", 0)) }
+    s.scan_ended(0, "")
+    s.page = .Worktrees
+    let w = ui.Scene.open<Msg>(4096, 760.0, 560.0)
+    let sh = ui.FakeShell {}
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let last = ui.Id.none()
+    let list = scrolls(s)
+    key(mut w, mut s, mut last, .PageDown)
+    let one = w.scroll_of(list)
+    assert one > 200.0 && one < 560.0
+    key(mut w, mut s, mut last, .End)
+    assert w.scroll_of(list) > 5000.0
+    key(mut w, mut s, mut last, .Home)
+    assert w.scroll_of(list) == 0.0
+}
+
+test "the pointer is felt by a row and by a button, and holding it down doesn't press yet" {
+    let s = some_finds()
+    s.page = .Worktrees
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    for id in [scrolls(s).child("w1").child("press"), page().child("foot").child("drain").child("press")] {
+        let .Some(at) = w.rect_of(id) else { assert false; return }
+        let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+        w.input_with(mut s, .Move { x, y }, draw) { mut s, move m, move c => s.change(m); move c }
+        assert w.hovered() == id
+        w.input_with(mut s, .Down { x, y }, draw) { mut s, move m, move c => s.change(m); move c }
+        assert w.pressed() == id && s.now.finds[s.index_of("w1") ?? 99].ticked
+        w.input_with(mut s, .Cancel, draw) { mut s, move m, move c => s.change(m); move c }
+        assert w.pressed().is_none() && s.sheet is .None
+    }
 }

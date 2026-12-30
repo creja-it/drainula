@@ -1,0 +1,55 @@
+/// Keeps what the keyboard is on in sight. The toolkit's Tab only knows the controls that can be seen, and
+/// doesn't scroll by itself: without this, whatever is below the edge couldn't be reached without a mouse.
+namespace drainula.window
+
+/// How much is kept in view past the control the keyboard is on: the next one must already be there when
+/// Tab looks for it, and a title and a line of text can stand between two of them.
+priv const AHEAD: f32 = 150.0
+/// Of a page turned, what stays on screen to find one's place again.
+priv const OVERLAP: f32 = 60.0
+
+/// What can be scrolled now: only one thing at a time.
+pub fn scrolls(s: State) -> ui.Id {
+    let paper = ui.key("root").child("sheet").child("middle").child("paper")
+    match s.sheet {
+        .Drain => return paper.child("list").child("rows")
+        .Details => return paper.child("said").child("rows")
+        .Ask { .. } => return ui.Id.none()
+        .None => {}
+    }
+    let page = ui.key("root").child("page")
+    match s.page {
+        .Tonight => ui.Id.none()
+        .Running => page.child("Kind.Running").child("rows")
+        .Worktrees => page.child("Kind.Worktree").child("rows")
+        .Caches => page.child("Kind.Cache").child("rows")
+        .Setup => page.child("setup").child("rows")
+    }
+}
+
+/// After every turn of the window. `last` is where the keyboard was: only when it moves something is
+/// scrolled, so that who scrolls away with a mouse isn't pulled back. True when it scrolled.
+pub fn follow(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id) -> bool {
+    let pages = std.mem.replace(mut s.turned, 0)
+    let list = scrolls(s)
+    let now = w.focused()
+    let moved = now != last
+    last = now
+    if pages == 0 && (!moved || !w.focus_visible()) { return false }
+    let .Some(range) = w.scroll_range_of(list) else { return false }
+    let .Some(view) = w.rect_of(list) else { return false }
+    let by: f32 = 0.0
+    if pages != 0 { by = pages.to_f32() * std.num.max(view.h - OVERLAP, OVERLAP) }
+    else {
+        let .Some(at) = w.rect_of(now) else { return false }
+        // In the header or in the foot: there's nothing to follow.
+        if at.y + at.h <= view.y || at.y >= view.y + view.h { return false }
+        let room = std.num.clamp((view.h - at.h) / 2.0, 0.0, AHEAD)
+        let above = at.y - room - view.y
+        let below = at.y + at.h + room - (view.y + view.h)
+        if above < 0.0 { by = above } else if below > 0.0 { by = below }
+    }
+    if by == 0.0 || !w.eph.scroll_by(list, by, range.most, w.now_ns) { return false }
+    w.invalidate()
+    true
+}

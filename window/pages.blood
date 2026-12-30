@@ -6,10 +6,16 @@ priv const PAGES: [(Page, str); 5] = [
 ]
 priv const DIGITS: [u32; 5] = ['1', '2', '3', '4', '5']
 priv const SIDE: f32 = 32.0
+/// Between a row's words and its outline.
+priv const ROW_PAD: f32 = 10.0
+
+/// The first and the last are further than any list.
+priv const TURNS: [(ui.KeyIn, i64); 4] = [(.PageDown, 1), (.PageUp, -1), (.End, 100000), (.Home, -100000)]
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(PAPER) })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        for (key, pages) in TURNS { v.key(key, ui.Mods {}, .Turn(pages)) }
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             for i in 0..PAGES.len() { v.key(.Char { ch: DIGITS[i] }, ui.Mods { cmd: true }, .Go(PAGES[i].0)) }
             v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Look)
@@ -56,7 +62,8 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         for i in 0..PAGES.len() {
             let (page, name) = PAGES[i]
             let here = page == s.page
-            v.stack(name, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            let reached = v.style(bare())
+            v.stack(name, ui.Box { w: .Hug, h: .Hug, style: reached }) { mut v =>
                 v.on_click(.Go(page))
                 v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                 stamp(mut v, "stamp", name, 12.5, if here { INK } else { PAPER }, if here { LIT } else { DIM }, 17 + i)
@@ -98,16 +105,16 @@ priv fn trouble(mut v: ui.View<Msg>, title: str, why: str, how: str) {
 priv fn tonight(s: State, mut v: ui.View<Msg>) {
     // Not the flask: it's made of layers, and they'd show through each other.
     let faded = v.style(ui.Style { opacity: if s.looking() && s.again { 0.5 } else { 1.0 } })
-    v.row("tonight", ui.Box { h: .Fill, gap: 44.0, align: .Center, pad: ui.Insets.xy(SIDE + 8.0, 0.0) }) { mut v =>
+    v.row("tonight", ui.Box { h: .Fill, gap: 36.0, align: .Center, pad: ui.Insets.xy(SIDE + 8.0, 0.0) }) { mut v =>
         let level = v.spring("level", s.level().to_f32(), motion.DRIFT).to_f64()
         flask(mut v, "flask", level, 1.3, "A flask filled for ${(s.level() * 100.0 + 0.5).to_i64()} percent: what can go, out of the free space there would be.")
         v.col("numbers", ui.Box { gap: 6.0, style: faded }) { mut v =>
-            v.col("head", ui.Box { h: .Fixed { pt: 66.0 }, justify: .End }) { mut v =>
+            v.col("head", ui.Box { h: .Fixed { pt: 66.0 }, justify: .End, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
                 let big = v.style(ui.Style { font: ui.Font.sized(if s.can_go().bytes > 0 { 54.0 } else { 40.0 }, ui.FACE_BOLD), color: .Some(BONE) })
                 v.text("big", headline(s), big)
                 v.describe_heading()
             }
-            v.col("about", ui.Box { h: .Fixed { pt: 44.0 }, gap: 5.0 }) { mut v =>
+            v.col("about", ui.Box { h: .Fixed { pt: 44.0 }, gap: 5.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
                 for text in subtitle(s) { words(mut v, text, text, 13.5, DIM) }
             }
             v.col("rows", ui.Box {}) { mut v =>
@@ -116,7 +123,7 @@ priv fn tonight(s: State, mut v: ui.View<Msg>) {
                 total(s, .Cache, .Caches, "Heavy caches", mut v)
                 line(mut v, "end")
             }
-            v.row("disk", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => words(mut v, "free", free_text(s), 12.5, BONE) }
+            v.row("disk", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => words(mut v, "free", free_text(s), 12.5, BONE) }
         }
     }
     foot(mut v, s.status(.None, "")) { mut v =>
@@ -162,9 +169,9 @@ pub fn subtitle(s: State) -> Vec<str> {
 
 priv fn total(s: State, kind: Kind, page: Page, title: str, mut v: ui.View<Msg>) {
     line(mut v, "$title-line")
-    let style = v.style(ui.Style { hover_bg: .Some(PANEL), bg: .Some(PAPER) })
+    let style = v.style(ui.Style { hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), ..bare() })
     let sum = s.of(kind, .Goes)
-    v.row(title, ui.Box { gap: 14.0, align: .Center, h: .Fixed { pt: 56.0 }, style }) { mut v =>
+    v.row(title, ui.Box { gap: 14.0, align: .Center, h: .Fixed { pt: 56.0 }, style, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
         v.on_click(.Go(page))
         v.col("what", ui.Box { gap: 3.0 }) { mut v =>
             words(mut v, "title", title, 13.5, BONE)
@@ -265,7 +272,7 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
     let size = find_size(f)
     v.stack(f.id, ui.Box { h: .Fixed { pt: 50.0 } }) { mut v =>
         if !fixed {
-            let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), font: ui.Font.sized(0.0, 0) })
+            let bare = v.style(ui.Style { hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), ..bare() })
             v.button_box("press", "${f.name}, $size. $why", .Fill, .Fill, bare, .Tick(f.id.clone()))
             v.describe_switch(f.ticked)
         }

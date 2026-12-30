@@ -21,6 +21,7 @@ pub fn main() -> u8 {
             kind: .Standard { initial_size: ui.Size { w: 860.0, h: 640.0 }, min: .Some(ui.Size { w: 760.0, h: 560.0 }) }
             capacity: 1024
         }
+        let reached = ui.Id.none()
         while r.next(
             mut s,
             { s, mut shell =>
@@ -30,7 +31,13 @@ pub fn main() -> u8 {
             },
             { _w, s, mut v => draw(s, mut v) },
             { mut s, move msg, mut cmds => update(mut s, mut w, msg, mut cmds) },
-        ) {}
+        ) {
+            let .Some(slot) = r.find_slot(ui.app.MAIN) else { continue }
+            if r.take_slot(slot) is .Some(open) {
+                if follow(mut open.session.scene, mut s, mut reached) { open.session.invalidate() }
+                r.restore_slot(slot, move open)
+            }
+        }
         // The removal it's on ends by itself, and no other begins.
         if w.scan is .Some(job) { job.stop() }
         if s.drain.running() { let _ = write_halfway(s.drain) }

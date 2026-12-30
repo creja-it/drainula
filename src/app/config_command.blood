@@ -1,0 +1,72 @@
+/// `drainula config`: reads and changes the configuration, for people, scripts and agents.
+namespace drainula
+
+pub const CONFIG_USAGE: str = "usage: drainula config [list | set KEY VALUE | add KEY VALUE | remove KEY VALUE | apply FILE|-] [--json]"
+
+pub fn config_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let n = args.len()
+    let command = if n == 0 { "list" } else { args[0].clone() }
+    try {
+        match command {
+            "list" if n <= 1 => list_config(r, home)?
+            "set" | "add" | "remove" if n == 3 => {
+                let op: Op = match command { "set" => .Set, "add" => .Add, _ => .Remove }
+                // Only a whole list can be typed as one.
+                let values: Vec<str> = if op is .Set { typed_values(args[2])? } else { [args[2].clone()] }
+                change_config(r, home, [Edit { key: args[1].clone(), op, values }])?
+            }
+            "apply" if n == 2 => change_config(r, home, read_edits(read_input(args[1])?)?)?
+            _ => return r.fail_with(MISUSED, CONFIG_USAGE)
+        }
+        DONE
+    } catch { ConfigError { msg } => r.fail_with(REFUSED, msg) }
+}
+
+/// `path`, or standard input for `-`.
+priv fn read_input(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { ConfigError } {
+    try {
+        if path != "-" { return std.sys.Fs.read_text(path)? }
+        let b = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut b)? > 0 {}
+        b.to_str()?
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail ConfigError { msg: "can't read $path" } }
+}
+
+priv fn list_config(r: Reply, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError } {
+    let path = config_path(home)
+    let c = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
+    let usual = folders_in_force(c, home)
+    let rows: Vec<str> = []
+    for k in all_keys() {
+        let value = shown_value(c, k.name, usual)
+        if !r.json {
+            rows.push("${k.name} = $value\n    ${k.about}")
+            continue
+        }
+        let limits = if k.hi > 0 { "\"type\":\"integer\",\"min\":${k.lo},\"max\":${k.hi}" } else { "\"type\":\"list\"" }
+        rows.push("{\"key\":\"${k.name}\",\"value\":$value,$limits,\"about\":${std.json.encode(k.about)}}")
+    }
+    if r.json { out("{\"ok\":true,\"file\":${std.json.encode(path)},\"settings\":[${std.text.join(rows, ",")}]}") }
+    else { out("${printable(path)}\n\n${std.text.join(rows, "\n")}") }
+}
+
+priv fn change_config(r: Reply, home: str, edits: Vec<Edit>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError } {
+    let path = config_path(home)
+    let text = read_config_text(path)?
+    let before = try { parse_config(text, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
+    let usual = folders_in_force(before, home)
+    let next = apply_edits(text, edits, home, usual)?
+    let after = parse_config(next, home)?
+    if next != text { save_config_text(path, next)? }
+    let rows: Vec<str> = []
+    for k in all_keys() {
+        let was = shown_value(before, k.name, usual)
+        let now = shown_value(after, k.name, usual)
+        if was == now { continue }
+        rows.push(if r.json { "{\"key\":\"${k.name}\",\"from\":$was,\"to\":$now}" } else { "${k.name} = $now" })
+    }
+    let loose = loosens(before, after)
+    if r.json { out("{\"ok\":true,\"file\":${std.json.encode(path)},\"changes\":[${std.text.join(rows, ",")}],\"loosens\":$loose}") }
+    else if rows.is_empty() { out("nothing to change") }
+    else { out("${std.text.join(rows, "\n")}${if loose { "\nThis protects less than before." } else { "" }}") }
+}

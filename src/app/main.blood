@@ -3,13 +3,51 @@ namespace drainula
 
 pub const VERSION: str = "0.1.0"
 
+priv const USAGE: str = """
+    usage: drainula COMMAND [--json]
+
+      scan                      what could go on this Mac, and why; touches nothing
+      config [list]             every setting and its value
+      config set KEY VALUE      e.g. drainula config set wait.program_hours 12
+      config add KEY VALUE      one more value in a list
+      config remove KEY VALUE   one less
+      config apply FILE|-       edits as JSON, all or none
+      version
+
+    Exit codes: 0 done, 1 refused, 2 misused.
+
+    """
+
+/// Everything the program may touch. There is no network here, and the package's `caps` make the
+/// compiler refuse one.
+priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live }
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() == 1 && args[0] == "version" {
-            try { std.sys.Stdio.write_out("drainula $VERSION\n")?; return 0 } catch { std.sys.IoError { .. } => return 1 }
+    provide { System, std.tasks.PoolTasks } {
+        let args: Vec<str> = []
+        let r = Reply { json: false }
+        for a in std.os.args() { if a == "--json" { r.json = true } else { args.push(a.clone()) } }
+        let command = if args.is_empty() { "" } else { args[0].clone() }
+        let rest = args.slice(std.num.min(1, args.len()), args.len())
+        let home = std.sys.Env.var("HOME") ?? ""
+        while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+        match command {
+            "scan" | "config" if !home.starts_with("/") || home == "/" => r.fail_with(REFUSED, "HOME doesn't say where your home is")
+            "scan" => scan_command(r, home, rest)
+            "config" => config_command(r, home, rest)
+            "version" | "--version" if rest.is_empty() => {
+                out(if r.json { "{\"ok\":true,\"version\":\"$VERSION\"}" } else { "drainula $VERSION" })
+                DONE
+            }
+            "help" | "--help" | "-h" => {
+                out(USAGE.trim_end())
+                DONE
+            }
+            _ => {
+                if r.json { return r.fail_with(MISUSED, "unknown command; see drainula help") }
+                std.sys.Stdio.eprintln(USAGE.trim_end())
+                MISUSED
+            }
         }
-        std.sys.Stdio.eprintln("usage: drainula version")
-        2
     }
 }

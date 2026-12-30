@@ -1,0 +1,26 @@
+/// The configuration file: where it is, reading it, writing it.
+namespace drainula
+
+pub fn config_path(home: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    // The standard says to ignore a relative one.
+    if !base.starts_with("/") { base = "$home/.config" }
+    "$base/drainula/config.toml"
+}
+
+/// The text of the file, or "" when there isn't one yet.
+pub fn read_config_text(path: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    try {
+        if !std.sys.Fs.exists(path)? { return "" }
+        std.sys.Fs.read_text(path)?
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail ConfigError { msg: "can't read $path" } }
+}
+
+/// Writes through a link into a dotfiles folder, not over it.
+pub fn save_config_text(path: str, text: str) needs { std.sys.Fs } fails { ConfigError } {
+    let real = std.sys.Fs.resolve(path) ?? path.clone()
+    try {
+        std.sys.Fs.make_dir_all(folder_of(real))?
+        std.sys.Fs.write_atomic(real, text)?
+    } catch { std.sys.IoError { .. } => fail ConfigError { msg: "can't write $path" } }
+}

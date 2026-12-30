@@ -1,0 +1,80 @@
+/// `drainula scan`: says what could go and why, and touches nothing.
+namespace drainula
+
+/// Tells lines as they come. Several tasks tell at once, and a line must come out whole.
+@derive(Copy)
+priv struct Teller { json: bool, steps: bool }
+
+priv fn Teller.tell(t: Teller, l: Line) needs { std.sys.Stdio } {
+    if t.json { out(write_line(l)) }
+    else if t.steps && l.t == "step" { std.sys.Stdio.eprintln("${l.why}...") }
+}
+
+pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
+    let path = config_path(home)
+    // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
+    let config = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, "$path: $msg") }
+    let t = Teller { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2) }
+    let told: Vec<Line> = []
+
+    say(t, mut told, step_line("Looking at what is running"))
+    let a = look_around(home, config)
+    if disk_of(a) is .Some((free, total)) { say(t, mut told, disk_line(free, total)) } else { say(t, mut told, warning_line("df couldn't say how much disk is free")) }
+    for w in a.warnings { say(t, mut told, warning_line(w)) }
+    for l in find_programs(a) { say(t, mut told, l) }
+    let (simulators, trouble) = find_simulators(a)
+    for l in simulators { say(t, mut told, l) }
+    if !trouble.is_empty() { say(t, mut told, warning_line(trouble)) }
+
+    say(t, mut told, step_line("Looking at caches"))
+    for l in find_caches(a) { say(t, mut told, l) }
+
+    say(t, mut told, step_line("Looking for worktrees"))
+    let walked = walk(a.looks, agent_folders(a))
+    if walked.closed > 0 { say(t, mut told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
+    let (paths, failed) = list_worktrees(a, walked)
+    for name in failed { say(t, mut told, warning_line("Git couldn't list the worktrees of $name")) }
+    let one = std.sync.Mutex.new(())
+    let worktrees = std.tasks.for_n_bounded(paths.len(), WIDTH) { i =>
+        let l = look_at_worktree(a, paths[i])
+        if l is .Some(found) { one.with { mut _ => t.tell(found) } }
+        l
+    }
+    for l in worktrees { if l is .Some(found) { told.push(found.clone()) } }
+
+    // Only the big ones are finds, so these are measured before they're told.
+    say(t, mut told, step_line("Looking at the build folders of projects"))
+    let builds = std.tasks.for_n_bounded(walked.builds.len(), WIDTH) { i =>
+        let .Some(l) = look_at_build(a, walked.builds[i]) else { return Vec.new<Line>() }
+        let size = measure(a.env, l.id, l.place)
+        if size.why.is_empty() && size.bytes < PROJECT_FLOOR { return Vec.new<Line>() }
+        l.bytes = size.bytes
+        one.with { mut _ => {
+            t.tell(l)
+            t.tell(size)
+        } }
+        [l, size]
+    }
+    for pair in builds { for l in pair { told.push(l.clone()) } }
+
+    say(t, mut told, step_line("Measuring"))
+    let left: Vec<Line> = []
+    for v in [Verdict.Goes, Verdict.Look, Verdict.Stays] {
+        for l in told { if l.t == "found" && l.kind != RUNNING && l.verdict == v.word() && !l.id.starts_with("cache:$PROJECT_BUILDS:") { left.push(l.clone()) } }
+    }
+    let sizes = std.tasks.for_n_bounded(left.len(), WIDTH) { i =>
+        let size = measure(a.env, left[i].id, left[i].place)
+        one.with { mut _ => t.tell(size) }
+        size
+    }
+    std.sync.Mutex.into_inner(move one)
+    for l in sizes { told.push(l.clone()) }
+    if r.json { out(write_line(done_line())) } else { out(summary(told).trim_end()) }
+    DONE
+}
+
+priv fn say(t: Teller, mut told: Vec<Line>, l: Line) needs { std.sys.Stdio } {
+    t.tell(l)
+    told.push(l.clone())
+}

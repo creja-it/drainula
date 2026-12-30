@@ -2,7 +2,7 @@ namespace drainula
 
 test "every cache has its name once" {
     let names = cache_names()
-    assert names.len() == 17
+    assert names.len() == 24
     for a in names { assert names.filter { b => b == a }.len() == 1 }
 }
 

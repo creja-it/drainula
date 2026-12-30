@@ -22,7 +22,7 @@ pub struct Cache {
 pub fn plain_caches() -> Vec<Cache> {
     [
         Cache { name: "derived-data", title: "Xcode build data", folders: ["Library/Developer/Xcode/DerivedData"], by_builds: true, apps: ["Xcode"] },
-        Cache { name: "gradle", title: "Gradle", folders: [".gradle/caches", ".gradle/wrapper/dists"], by_builds: true, apps: ["Android Studio"] },
+        Cache { name: "gradle", title: "Gradle", folders: [".gradle/caches"], by_builds: true, apps: ["Android Studio"] },
         Cache { name: "coredevice", title: "Installs on iPhone and iPad", folders: ["Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas"], by_builds: true, apps: ["Xcode"], guarded: true },
         Cache { name: "dart-server", title: "Dart analysis", folders: [".dartServer"], signs: ["dart language-server", "analysis_server"] },
         Cache { name: "npm", title: "npm downloads", folders: [".npm/_cacache"], by_builds: true },
@@ -65,6 +65,7 @@ pub fn cache_names() -> Vec<str> {
     let all: Vec<str> = []
     for c in plain_caches() { all.push(c.name.clone()) }
     for v in versioned_caches() { all.push(v.name.clone()) }
+    for t in TOOLS { all.push(t.facts().name.clone()) }
     all.push(PROJECT_BUILDS.clone())
     all
 }

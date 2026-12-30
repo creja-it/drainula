@@ -1,0 +1,661 @@
+/// The versions a tool leaves behind when it's updated: which are still asked for, and by whom.
+namespace drainula
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Blood, Gradle, Flutter, Node, Python, Rust, Ndk }
+
+pub const TOOLS: [Tool; 7] = [.Blood, .Gradle, .Flutter, .Node, .Python, .Rust, .Ndk]
+
+/// A folder with one version in each folder in it.
+pub struct Store {
+    /// Under the home folder.
+    pub folder: str
+    /// Only a folder that has this in it is an installed version. Next to them are downloads left
+    /// halfway, and folders of folders.
+    pub sign: str = ""
+    /// Where npm keeps what was installed for everyone, in a version.
+    pub packages: str = ""
+}
+
+pub struct ToolFacts {
+    /// As in `keep.caches` and in its id.
+    pub name: str
+    pub title: str
+    pub stores: Vec<Store>
+    /// It downloads a missing version by itself when a project asks for it. Only then one may go
+    /// without somebody looking first.
+    pub again: bool = false
+    /// What to know before removing one, or getting it back.
+    pub note: str
+    pub by_builds: bool = false
+    pub apps: Vec<str> = []
+}
+
+pub fn Tool.facts(t: Tool) -> ToolFacts {
+    match t {
+        // It asks before downloading, and refuses to when there's no terminal or an agent runs it.
+        .Blood => ToolFacts { name: "blood-versions", title: "Blood", stores: [Store { folder: ".blood/toolchains", sign: "blood" }], note: "Blood asks before it downloads one again, and doesn't do it for agents" }
+        .Gradle => ToolFacts { name: "gradle-versions", title: "Gradle", stores: [Store { folder: ".gradle/wrapper/dists" }], again: true, note: "Gradle downloads it again if one asks for it", by_builds: true, apps: ["Android Studio"] }
+        .Flutter => ToolFacts { name: "flutter-versions", title: "Flutter", stores: [Store { folder: "fvm/versions", sign: "bin/flutter" }], note: "One without a file of FVM uses whichever Flutter it's given", by_builds: true }
+        .Node => ToolFacts {
+            name: "node-versions", title: "Node"
+            stores: [
+                Store { folder: ".nvm/versions/node", sign: "bin/node", packages: "lib/node_modules" }
+                Store { folder: ".local/share/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
+                Store { folder: ".fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
+                Store { folder: "Library/Application Support/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
+            ]
+            note: "You'd have to install it again yourself"
+        }
+        // uv does download it again, but not the environments elsewhere that were made from it.
+        .Python => ToolFacts { name: "python-versions", title: "Python", stores: [Store { folder: ".local/share/uv/python", sign: "bin" }, Store { folder: ".pyenv/versions", sign: "bin" }], note: "Environments and programs elsewhere may be built on it" }
+        .Rust => ToolFacts { name: "rust-versions", title: "Rust", stores: [Store { folder: ".rustup/toolchains", sign: "bin" }], again: true, note: "rustup downloads it again if one asks for it", by_builds: true }
+        .Ndk => ToolFacts { name: "ndk-versions", title: "Android NDK", stores: [Store { folder: "Library/Android/sdk/ndk", sign: "source.properties" }], note: "Gradle or Flutter may choose one for a project that doesn't say which", by_builds: true, apps: ["Android Studio"] }
+    }
+}
+
+/// What the name of a version's folder says. `numbers` is empty when it has none to compare: a
+/// channel, a commit, somebody's own build.
+@derive(Eq, Show)
+pub struct Version {
+    /// What it can be compared with: only a nightly is older than a nightly.
+    pub family: str = ""
+    pub numbers: Vec<u64> = []
+    /// `rc.1` and the like: it comes before the version without.
+    pub early: str = ""
+    /// For people.
+    pub short: str
+}
+
+pub fn read_version(tool: Tool, folder: str) -> Version {
+    let none = Version { short: folder.clone() }
+    match tool {
+        .Blood | .Node | .Flutter | .Ndk => {
+            let text = folder.strip_prefix("v") ?? folder.clone()
+            let v = split_version(text, text)
+            // A commit may start with a digit too.
+            if v.numbers.len() < 3 { none } else { v }
+        }
+        .Gradle => {
+            let text = folder.strip_prefix("gradle-") ?? ""
+            for end in ["-bin", "-all", "-src"] { text = text.strip_suffix(end) ?? text.clone() }
+            split_version(text, folder.strip_prefix("gradle-") ?? folder.clone())
+        }
+        .Python => {
+            let digit = first_digit(folder)
+            let maker = folder[0..digit].clone()
+            if maker.ends_with("-") { maker = maker[0..maker.len() - 1].clone() }
+            if maker.is_empty() { maker = "cpython" }
+            if !is_one_of(maker, ["cpython", "pypy", "graalpy", "pyodide"]) { return none }
+            // `3.12.13` in `3.12.13-macos-aarch64-none`, but all of pyenv's `3.9-7.3.11`.
+            let text = folder[digit..].clone()
+            for os in ["-macos", "-darwin"] { if first_at(text, os) is .Some(at) { text = text[0..at].clone() } }
+            // Without the lock is another Python, and so is one for debugging.
+            if first_at(text, "+") is .Some(at) {
+                maker = "$maker${text[at..]}"
+                text = text[0..at].clone()
+            } else if text.ends_with("t") {
+                maker = "$maker+freethreaded"
+                text = text[0..text.len() - 1].clone()
+            }
+            let v = split_version(text, if maker == "cpython" { text } else { "$maker $text" })
+            v.family = maker
+            v
+        }
+        .Rust => {
+            let channel = rust_channel(folder)
+            if channel == folder { return none }
+            for name in ["nightly", "beta", "stable"] {
+                if channel.starts_with("$name-") {
+                    let date = numbers_in(channel)
+                    return if date.len() == 3 { Version { family: name.clone(), numbers: date, short: channel } } else { none }
+                }
+            }
+            let v = split_version(channel, channel)
+            if v.numbers.is_empty() { none } else { v }
+        }
+    }
+}
+
+/// `1.80.0` in `1.80.0-aarch64-apple-darwin`. A name without a machine is somebody's own.
+pub fn rust_channel(name: str) -> str {
+    for machine in ["-aarch64-", "-x86_64-", "-arm64e-"] { if first_at(name, machine) is .Some(at) { return name[0..at].clone() } }
+    name.clone()
+}
+
+priv fn first_digit(s: str) -> u64 {
+    for i in 0..s.len() { if is_digit(s.byte(i)) { return i } }
+    s.len()
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn numbers_in(s: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for part in s.split("-") { if number(part) is .Some(n) { all.push(n) } }
+    all
+}
+
+/// Numbers with dots between them, and whatever follows.
+priv fn split_version(text: str, short: str) -> Version {
+    let v = Version { short: short.clone() }
+    let at: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) {
+        let end = at
+        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+        v.numbers.push(number(text[at..end]) ?? std.u64.MAX)
+        at = end
+        if at + 1 < text.len() && text.byte(at) == '.' && is_digit(text.byte(at + 1)) { at += 1 } else { break }
+    }
+    v.early = text[at..].clone()
+    v
+}
+
+/// The number at `i`, where one that isn't written is a zero.
+priv fn at_or_zero(all: Vec<u64>, i: u64) -> u64 { if i < all.len() { all[i] } else { 0 } }
+
+/// -1, 0 or 1.
+priv fn compare(a: Vec<u64>, b: Vec<u64>) -> i64 {
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x = at_or_zero(a, i)
+        let y = at_or_zero(b, i)
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    0
+}
+
+/// Whether `b` is newer than `a`. What can't be compared isn't.
+pub fn is_newer(b: Version, a: Version) -> bool {
+    if a.family != b.family || a.numbers.is_empty() || b.numbers.is_empty() { return false }
+    let c = compare(b.numbers, a.numbers)
+    if c != 0 { return c > 0 }
+    if b.early.is_empty() || a.early.is_empty() { return !a.early.is_empty() && b.early.is_empty() }
+    is_older(a.early, b.early)
+}
+
+/// Whether `a` is `b` with fewer numbers, as 3.12 is for 3.12.13.
+pub fn is_short_for(a: Version, b: Version) -> bool {
+    if a.family != b.family || a.numbers.is_empty() || a.numbers.len() >= b.numbers.len() { return false }
+    a.numbers == b.numbers.slice(0, a.numbers.len())
+}
+
+/// Whether nothing in `others` is newer than `v`. An early version doesn't make a finished one old.
+pub fn is_newest(v: Version, others: Vec<Version>) -> bool {
+    if v.numbers.is_empty() { return false }
+    for o in others { if is_newer(o, v) && (o.early.is_empty() || !v.early.is_empty()) { return false } }
+    true
+}
+
+/// From `lo`, up to but without `hi`; no `hi` is no end.
+@derive(Eq, Show)
+pub struct Span { pub lo: Vec<u64>, pub hi: Vec<u64> }
+
+/// What a file asks for.
+@derive(Eq, Show)
+pub enum Wants {
+    /// Nothing of its own: it goes with the default, or with the newest.
+    Nothing,
+    /// The version in the folder with this name.
+    Named { name: str },
+    /// Any version in one of these. The empty one holds them all.
+    Within { spans: Vec<Span> },
+    /// The version this path is in.
+    At { path: str },
+    /// It asks, and can't be made out.
+    Unclear,
+}
+
+/// Whether version `v`, whose folder or links are called `names`, is one that `w` asks for.
+pub fn is_wanted(w: Wants, tool: Tool, v: Version, names: Vec<str>, path: str) -> bool {
+    match w {
+        .Nothing | .Unclear => false
+        .Named { name } => {
+            for n in names { if n == name || (tool is .Rust && rust_channel(n) == rust_channel(name)) { return true } }
+            false
+        }
+        .Within { spans } => {
+            // Of a build that has no number nobody can say that it isn't in there; only that it's
+            // no reason to keep it. The judgement on those is never that they can go.
+            if v.numbers.is_empty() || (tool is .Rust && !v.family.is_empty()) { return false }
+            for s in spans { if compare(v.numbers, s.lo) >= 0 && (s.hi.is_empty() || compare(v.numbers, s.hi) < 0) { return true } }
+            false
+        }
+        .At { path: p } => is_inside(p, path)
+    }
+}
+
+/// The versions after all that start with `n`: 23 after 22, 3.13 after 3.12.
+priv fn after(n: Vec<u64>, parts: u64) -> Vec<u64> {
+    let next = n.slice(0, std.num.min(parts, n.len()))
+    let last = next.len()
+    if last > 0 && next[last - 1] < std.u64.MAX { next[last - 1] += 1 }
+    next
+}
+
+/// A range as npm and Python write them: `^18.20 || >=20.9`, `>=3.11,<3.14`, `22.x`, `18 - 20`.
+/// Where the two disagree, or it's about a detail, it takes in more: keeping one version too many is
+/// the safe mistake.
+pub fn read_range(text: str) -> Wants {
+    let spans: Vec<Span> = []
+    for part in text.replace(",", " ").split("||") {
+        let .Some(s) = read_span(part.trim()) else { return .Unclear }
+        spans.push(s)
+    }
+    .Within { spans }
+}
+
+priv fn read_span(text: str) -> Option<Span> {
+    let s = Span { lo: [], hi: [] }
+    if first_at(text, " - ") is .Some(at) {
+        let .Some((a, _)) = read_numbers(text[0..at].trim()) else { return .None }
+        let .Some((b, _)) = read_numbers(text[at + 3..].trim()) else { return .None }
+        return .Some(Span { lo: a, hi: after(b, b.len()) })
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == ' ' { at += 1; continue }
+        let start = at
+        while at < text.len() && is_sign(text.byte(at)) { at += 1 }
+        let sign = text[start..at].clone()
+        while at < text.len() && text.byte(at) == ' ' { at += 1 }
+        start = at
+        while at < text.len() && text.byte(at) != ' ' && !is_sign(text.byte(at)) { at += 1 }
+        let .Some((n, open)) = read_numbers(text[start..at]) else { return .None }
+        let lo: Vec<u64> = []
+        let hi: Vec<u64> = []
+        match sign {
+            "" | "=" | "==" | "===" => {
+                lo = n.clone()
+                hi = after(n, n.len())
+            }
+            ">=" | ">" => lo = n.clone()
+            // One that ends in the middle of 20 leaves the rest of 20 in.
+            "<=" => hi = after(n, n.len())
+            "<" => hi = n.clone()
+            "^" => {
+                lo = n.clone()
+                // The first number that isn't zero can't change.
+                let fixed: u64 = 1
+                while fixed < n.len() && n[fixed - 1] == 0 { fixed += 1 }
+                hi = after(n, fixed)
+            }
+            "~" => {
+                lo = n.clone()
+                hi = after(n, 2)
+            }
+            "~=" => {
+                if n.len() < 2 { return .None }
+                lo = n.clone()
+                hi = after(n, n.len() - 1)
+            }
+            "!=" => {}
+            _ => return .None
+        }
+        // `<*` and the like say nothing.
+        if n.is_empty() && !(open && is_one_of(sign, ["", "=", "==", ">=", "^", "~"])) { return .None }
+        if compare(lo, s.lo) > 0 { s.lo = lo }
+        if !hi.is_empty() && (s.hi.is_empty() || compare(hi, s.hi) < 0) { s.hi = hi }
+    }
+    .Some(s)
+}
+
+priv fn is_sign(c: u8) -> bool { c == '<' || c == '>' || c == '=' || c == '~' || c == '^' || c == '!' }
+
+/// The numbers of `v22.1.x`, and whether the rest is left open. What follows them, as in
+/// `3.13.0rc1`, is left out.
+priv fn read_numbers(text: str) -> Option<(Vec<u64>, bool)> {
+    let s = text.strip_prefix("v") ?? text.clone()
+    let all: Vec<u64> = []
+    for part in s.split(".") {
+        if is_one_of(part, ["x", "X", "*"]) { return .Some((all, true)) }
+        let end: u64 = 0
+        while end < part.len() && is_digit(part.byte(end)) { end += 1 }
+        if end == 0 { return .None }
+        let .Some(n) = number(part[0..end]) else { return .None }
+        all.push(n)
+        if end < part.len() { return .Some((all, false)) }
+    }
+    if all.is_empty() { .None } else { .Some((all, false)) }
+}
+
+/// Names of Node's versions with long support, from 4 on, two by two.
+priv const NODE_NAMES: [str; 11] = ["argon", "boron", "carbon", "dubnium", "erbium", "fermium", "gallium", "hydrogen", "iron", "jod", "krypton"]
+
+/// `22`, `v22.14.0`, `lts/*`, `lts/jod`: what nvm and fnm understand.
+pub fn read_node(text: str) -> Wants {
+    let s = text.trim()
+    // The newest there is always stays, and `system` is another Node.
+    if is_one_of(s, ["node", "stable", "latest", "current", "system"]) { return .Nothing }
+    if s.starts_with("lts/") || s.starts_with("lts-") {
+        let name = fold(s[4..].clone())
+        let spans: Vec<Span> = []
+        if name == "*" || name == "latest" {
+            // Every even one gets long support, sooner or later.
+            for i in 2..50u64 { spans.push(Span { lo: [i * 2], hi: [i * 2 + 1] }) }
+        }
+        for i in 0..NODE_NAMES.len() { if NODE_NAMES[i] == name { spans.push(Span { lo: [i * 2 + 4], hi: [i * 2 + 5] }) } }
+        return if spans.is_empty() { .Unclear } else { .Within { spans } }
+    }
+    if s.is_empty() { .Unclear } else { read_range(s) }
+}
+
+/// The one version in `.nvmrc` or `.node-version`, without notes and settings.
+pub fn read_node_file(text: str) -> Wants {
+    for line in text.lines() {
+        let s = line.split("#")[0].trim()
+        if s.is_empty() || (s.contains("=") && !is_sign(s.byte(0))) { continue }
+        return read_node(s)
+    }
+    .Unclear
+}
+
+/// `engines.node` and `volta.node` in a `package.json`.
+pub fn read_package(text: str) -> Vec<Wants> {
+    let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => return [.Unclear] }
+    let v = std.json.Doc.to_value(doc)
+    let all: Vec<Wants> = []
+    for key in ["engines", "volta"] {
+        let .Some(part) = v.get_view(key) else { continue }
+        let .Some(node) = part.get_view("node") else { continue }
+        all.push(if node.as_str() is .Some(s) { read_node(if s.trim().is_empty() { "*" } else { s }) } else { .Unclear })
+    }
+    all
+}
+
+/// A line of `.python-version`: a version, a range, or one of the names uv and pyenv have for it.
+pub fn read_python(text: str) -> Wants {
+    let s = text.trim()
+    if s == "system" { return .Nothing }
+    if s.starts_with("/") { return .At { path: s } }
+    let rest = s.clone()
+    for maker in ["cpython", "graalpy", "pyodide", "python", "pypy"] {
+        if fold(s).starts_with(maker) {
+            rest = s[maker.len()..].clone()
+            if rest.is_empty() { return .Within { spans: [Span { lo: [], hi: [] }] } }
+            if rest.starts_with("@") || rest.starts_with("-") { rest = rest[1..].clone() }
+            break
+        }
+    }
+    // `cp312`
+    if s.starts_with("cp") && s.len() > 3 && number(s[2..]) is .Some(_) { rest = "${s[2..3]}.${s[3..]}" }
+    match read_range(rest) {
+        .Within { spans } => .Within { spans }
+        // One of pyenv's environments has a name of its own.
+        _ => if s.is_empty() || s.contains(" ") { .Unclear } else { .Named { name: s } }
+    }
+}
+
+pub fn read_python_file(text: str) -> Vec<Wants> {
+    let all: Vec<Wants> = []
+    for line in text.lines() {
+        let s = line.split("#")[0].trim()
+        if !s.is_empty() { all.push(read_python(s)) }
+    }
+    if all.is_empty() { [.Unclear] } else { all }
+}
+
+/// The value of `key` in the table called `table`.
+priv fn toml_value(doc: toml.Value, table: str, key: str) -> Option<toml.Value> {
+    let .Table(all) = doc else { return .None }
+    for e in all {
+        if e.key != table { continue }
+        if e.value is .Table(inner) { for x in inner { if x.key == key { return .Some(x.value.clone()) } } }
+    }
+    .None
+}
+
+/// `requires-python` in a `pyproject.toml`.
+pub fn read_pyproject(text: str) -> Vec<Wants> {
+    let doc = try { toml.parse(text)? } catch { toml.Error { .. } => return [.Unclear] }
+    match toml_value(doc, "project", "requires-python") {
+        .None => []
+        .Some(v) => if v is .Str(s) { [read_range(s)] } else { [.Unclear] }
+    }
+}
+
+/// The Python an environment is made from, in its `pyvenv.cfg`.
+pub fn read_environment(text: str) -> Wants {
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() > 1 && parts[0].trim() == "home" { return .At { path: line[parts[0].len() + 1..].trim() } }
+    }
+    .Unclear
+}
+
+/// The name of a toolchain, as rustup writes it.
+pub fn read_channel(name: str) -> Wants {
+    let s = name.trim()
+    if s.is_empty() || s.contains(" ") || s.contains("[") { return .Unclear }
+    if s == "default" { return .Nothing }
+    if s.starts_with("/") { return .At { path: s } }
+    let channel = rust_channel(s)
+    // `1.80` is whichever 1.80 there was when it was installed.
+    if is_digit(channel.byte(0)) { read_range(channel) } else { .Named { name: s } }
+}
+
+/// `rust-toolchain`, which may be only a name, and `rust-toolchain.toml`.
+pub fn read_rust_file(text: str) -> Wants {
+    let lines = text.trim().lines()
+    if lines.len() == 1 && !text.contains("[") { return read_channel(text) }
+    let doc = try { toml.parse(text)? } catch { toml.Error { .. } => return .Unclear }
+    for key in ["channel", "path"] {
+        if toml_value(doc, "toolchain", key) is .Some(v) { return if v is .Str(s) { read_channel(s) } else { .Unclear } }
+    }
+    // Only parts to add to the default.
+    if doc is .Table(all) { for e in all { if e.key == "toolchain" { return .Nothing } } }
+    .Unclear
+}
+
+/// What `~/.rustup/settings.toml` says.
+@derive(Eq, Show)
+pub struct Rustup {
+    pub chosen: Wants
+    /// Folders with a toolchain of their own.
+    pub folders: Vec<(str, Wants)> = []
+    /// It downloads what is missing.
+    pub again: bool = true
+}
+
+pub fn read_rustup(text: str) -> Rustup {
+    let doc = try { toml.parse(text)? } catch { toml.Error { .. } => return Rustup { chosen: .Unclear, again: false } }
+    let r = Rustup { chosen: .Nothing }
+    let .Table(all) = doc else { return r }
+    for e in all {
+        match e.key {
+            "default_toolchain" => r.chosen = if e.value is .Str(s) { read_channel(s) } else { .Unclear }
+            "auto_install" => r.again = !(e.value is .Str(s) && s == "disable")
+            "overrides" => if e.value is .Table(folders) { for f in folders { r.folders.push((f.key.clone(), if f.value is .Str(s) { read_channel(s) } else { .Unclear })) } }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// `flutter` in `.fvmrc`, or `flutterSdkVersion` in the older `fvm_config.json`, and those of the flavors.
+pub fn read_fvm(text: str) -> Vec<Wants> {
+    let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => return [.Unclear] }
+    let v = std.json.Doc.to_value(doc)
+    let all: Vec<Wants> = []
+    for key in ["flutter", "flutterSdkVersion"] { if v.get_view(key) is .Some(x) { all.push(named(x)) } }
+    if v.get_view("flavors") is .Some(flavors) && flavors is .Object { values, .. } { for i in 0..std.buf.len(values) { all.push(named(std.buf.get(values, i))) } }
+    if all.is_empty() { [.Unclear] } else { all }
+}
+
+priv fn named(v: std.json.Value) -> Wants {
+    if v.as_str() is .Some(s) && !s.trim().is_empty() { .Named { name: s.trim() } } else { .Unclear }
+}
+
+/// `distributionUrl` in `gradle-wrapper.properties`. The folder has the name of the file it came in.
+pub fn read_wrapper(text: str) -> Wants {
+    let found: Wants = .Unclear
+    for line in text.lines() {
+        let s = line.trim()
+        if !s.starts_with("distributionUrl") { continue }
+        let url = s[15..].trim_start()
+        if !url.starts_with("=") && !url.starts_with(":") { continue }
+        let file = last_name(url[1..].trim().split("?")[0])
+        found = if file.ends_with(".zip") && file.len() > 4 { .Named { name: file[0..file.len() - 4].clone() } } else { .Unclear }
+    }
+    found
+}
+
+/// `toolchain` in `workspace.blood` and `package.blood`.
+pub fn read_blood(text: str) -> Vec<Wants> {
+    let all: Vec<Wants> = []
+    for v in values_of(text, "toolchain") { all.push(if v is .Some(s) { .Named { name: "v$s" } } else { .Unclear }) }
+    all
+}
+
+/// `ndkVersion` in Gradle's files, in either of their languages.
+pub fn read_ndk(text: str) -> Vec<Wants> {
+    let all: Vec<Wants> = []
+    for v in values_of(text, "ndkVersion") { all.push(if v is .Some(s) { .Named { name: s.clone() } } else { .Unclear }) }
+    all
+}
+
+/// What is given to `word` in a source file, each time: a text in quotes, or `.None` for anything
+/// that would have to be worked out. Notes and the inside of texts don't count.
+priv fn values_of(text: str, word: str) -> Vec<Option<str>> {
+    let all: Vec<Option<str>> = []
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let at: u64 = 0
+    while at < n {
+        let c = b[at]
+        if c == '/' && at + 1 < n && b[at + 1] == '/' {
+            while at < n && b[at] != '\n' { at += 1 }
+        } else if c == '/' && at + 1 < n && b[at + 1] == '*' {
+            at += 2
+            while at + 1 < n && !(b[at] == '*' && b[at + 1] == '/') { at += 1 }
+            at += 2
+        } else if c == '"' || c == '\'' {
+            at = end_of_text(b, at)
+        } else if is_letter(c) {
+            let start = at
+            while at < n && (is_letter(b[at]) || is_digit(b[at])) { at += 1 }
+            if !std.text.matches_at(text, start, word) || at - start != word.len() { continue }
+            // `flutter.ndkVersion` only reads it, unless something is given to it.
+            let owned = start > 0 && b[start - 1] == '.'
+            let next = skip_spaces(b, at)
+            let given = next < n && (b[next] == ':' || b[next] == '(' || (b[next] == '=' && !(next + 1 < n && b[next + 1] == '=')))
+            if given { next = skip_spaces(b, next + 1) } else if owned || next >= n || !(b[next] == '"' || b[next] == '\'' || is_letter(b[next])) { continue }
+            if next < n && (b[next] == '"' || b[next] == '\'') {
+                let end = end_of_text(b, next)
+                let inside = if end > next + 1 { text[next + 1..end - 1].clone() } else { "" }
+                all.push(if inside.is_empty() || inside.contains("$$") { .None } else { .Some(inside) })
+                at = end
+            } else { all.push(.None) }
+        } else { at += 1 }
+    }
+    all
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn skip_spaces(b: [u8], from: u64) -> u64 {
+    let at = from
+    while at < b.len() && (b[at] == ' ' || b[at] == '\t') { at += 1 }
+    at
+}
+
+/// Just after the text in quotes that starts at `start`. One that isn't closed ends with its line.
+priv fn end_of_text(b: [u8], start: u64) -> u64 {
+    let at = start + 1
+    while at < b.len() && b[at] != b[start] && b[at] != '\n' { at += if b[at] == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, b.len())
+}
+
+/// The tool a file with this name is about, if any.
+pub fn tool_of_file(name: str) -> Option<Tool> {
+    match name {
+        "workspace.blood" | "package.blood" => .Some(.Blood)
+        "gradle-wrapper.properties" => .Some(.Gradle)
+        ".fvmrc" | "fvm_config.json" => .Some(.Flutter)
+        ".nvmrc" | ".node-version" | "package.json" => .Some(.Node)
+        ".python-version" | "pyproject.toml" | "pyvenv.cfg" => .Some(.Python)
+        "rust-toolchain" | "rust-toolchain.toml" => .Some(.Rust)
+        "build.gradle" | "build.gradle.kts" => .Some(.Ndk)
+        _ => .None
+    }
+}
+
+/// What the file called `name` asks for.
+pub fn read_wants(name: str, text: str) -> Vec<Wants> {
+    match name {
+        "workspace.blood" | "package.blood" => read_blood(text)
+        "gradle-wrapper.properties" => [read_wrapper(text)]
+        ".fvmrc" | "fvm_config.json" => read_fvm(text)
+        ".nvmrc" | ".node-version" => [read_node_file(text)]
+        "package.json" => read_package(text)
+        ".python-version" => read_python_file(text)
+        "pyproject.toml" => read_pyproject(text)
+        "pyvenv.cfg" => [read_environment(text)]
+        "rust-toolchain" | "rust-toolchain.toml" => [read_rust_file(text)]
+        "build.gradle" | "build.gradle.kts" => read_ndk(text)
+        _ => []
+    }
+}
+
+/// A file that may ask for a version, and the project it's in.
+pub struct VersionFile { pub path: str, pub project: str }
+
+/// A file that may say a version, given the name of an entry of the folder `at`; or "". Those deeper
+/// are named from here, where the walk may not go: what is closed to it, and what is too deep.
+pub fn version_file(at: str, name: str, is_folder: bool) -> str {
+    if is_folder {
+        return match name {
+            "gradle" => "$at/gradle/wrapper/gradle-wrapper.properties"
+            ".fvm" => "$at/.fvm/fvm_config.json"
+            ".venv" | "venv" => "$at/$name/pyvenv.cfg"
+            _ => ""
+        }
+    }
+    if tool_of_file(name) is .Some(_) && name != "gradle-wrapper.properties" { "$at/$name" } else { "" }
+}
+
+/// Everything a version's verdict depends on.
+pub struct VersionFacts {
+    pub cache: CacheFacts
+    /// The projects that ask for it, each once.
+    pub users: Vec<str> = []
+    pub is_default: bool = false
+    pub is_newest: bool = false
+    /// What is made with it or leads to it, in plain words, or "".
+    pub built: str = ""
+    /// It has a number, so that it can be told from a newer one.
+    pub comparable: bool = true
+    /// Why it isn't sure that nobody asks for it, or "".
+    pub doubt: str = ""
+    /// A link next to it that leads to it, or "".
+    pub link: str = ""
+    /// npm packages installed in it for everyone. They'd go with it.
+    pub packages: u64 = 0
+    /// The tool downloads a missing version by itself, here and now.
+    pub again: bool = false
+}
+
+pub const UNUSED: str = "No project in the folders Drainula looks at uses it"
+
+pub fn judge_version(t: ToolFacts, f: VersionFacts) -> Judgement {
+    let c = f.cache
+    if c.kept || c.too_wide { return judge_cache(.Goes, t.by_builds, c) }
+    if !f.users.is_empty() { return stays(users_text(f.users)) }
+    if f.is_default { return stays("It's the default") }
+    if f.is_newest { return stays("It's the newest installed") }
+    if !f.built.is_empty() { return stays(f.built) }
+    // What is left of the caches' rules: programs, apps, builds, and whether anybody could say.
+    let j = judge_cache(.Goes, t.by_builds, c)
+    if !(j.verdict is .Goes) { return j }
+    let more = if f.packages == 0 { "" } else { ". ${count_text(f.packages, "npm package", "npm packages")} installed in it would go with it" }
+    if !f.doubt.is_empty() { return look("${f.doubt}$more") }
+    if !f.comparable { return look("$UNUSED, but its name doesn't say whether it's old$more") }
+    if !f.link.is_empty() { return look("$UNUSED, but the link ${f.link} leads to it$more") }
+    if !t.again { return look("$UNUSED. ${t.note}$more") }
+    if !f.again { return look("$UNUSED. ${t.title} is set not to download it again by itself") }
+    goes("$UNUSED. ${t.note}")
+}
+
+priv fn users_text(users: Vec<str>) -> str {
+    let more = users.len() - 1
+    if more == 0 { "Used by ${users[0]}" } else { "Used by ${users[0]} and $more more" }
+}

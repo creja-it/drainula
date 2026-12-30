@@ -1,0 +1,203 @@
+/// Asks the disk which versions of a tool are installed, and who still needs them.
+namespace drainula
+
+priv struct Installed {
+    tool: Tool
+    store: Store
+    path: str
+    real: str
+    version: Version
+    /// The name of its folder, then those of the links next to it that lead to it.
+    names: Vec<str>
+}
+
+/// Somebody who needs a version.
+priv struct Ask {
+    tool: Tool
+    wants: Wants
+    /// A project; or for what isn't one, what to say of the version.
+    by: str
+    is_project: bool = true
+    /// The tool's own choice, among the versions in this folder. A range means the newest in it.
+    default_of: str = ""
+}
+
+/// Files in the home folder that count for every project under it.
+priv const HOME_FILES: [str; 6] = [".nvmrc", ".node-version", ".python-version", ".fvmrc", "rust-toolchain", "rust-toolchain.toml"]
+
+/// The finds about the versions of tools. `worktrees` are all those git knows, also where the walk
+/// didn't go.
+pub fn find_versions(a: Around, w: Walked, worktrees: Vec<str>) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let lines: Vec<Line> = []
+    let all: Vec<Installed> = []
+    for t in TOOLS {
+        for s in t.facts().stores {
+            let (some, closed) = installed_in(a, t, s)
+            if closed { lines.push(warning_line("The versions of ${t.facts().title} in ~/${s.folder} couldn't be listed")) }
+            for i in some { if !(all.any { x => x.real == i.real }) { all.push(i.clone()) } }
+        }
+    }
+    if all.is_empty() { return lines }
+
+    let far: Vec<str> = []
+    for p in worktrees { if !w.worktrees.contains(p) && !w.repositories.contains("$p/.git") { far.push(p.clone()) } }
+    let beyond = walk([], far)
+    let files: Vec<VersionFile> = []
+    for name in HOME_FILES { files.push(VersionFile { path: "${a.home}/$name", project: "your home folder" }) }
+    for f in w.files { files.push(f.clone()) }
+    for f in beyond.files { files.push(f.clone()) }
+    files.retain { f => tool_of_file(last_name(f.path)) is .Some(t) && (all.any { i => i.tool == t }) }
+    let rustup = rustup_in(a.home)
+    let asks: Vec<Ask> = []
+    let read = std.tasks.for_n_bounded(files.len(), WIDTH) { i => asks_in(files[i]) }
+    for some in read { for x in some { asks.push(x.clone()) } }
+    for x in own_asks(a.home, rustup) { asks.push(x.clone()) }
+    // The versions are compared by where they really are.
+    for x in mut asks { if x.wants is .At { path } { x.wants = .At { path: std.sys.Fs.resolve(path) ?? path.clone() } } }
+
+    let closed = w.closed + beyond.closed
+    for i in all { lines.push(look_at_version(a, i, all, asks, closed, !(i.tool is .Rust) || rustup.again)) }
+    lines
+}
+
+/// The versions in one folder, and whether there are some that couldn't be listed.
+priv fn installed_in(a: Around, t: Tool, s: Store) -> (Vec<Installed>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let all: Vec<Installed> = []
+    let folder = "${a.home}/${s.folder}"
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => return (all, !(kind is .NotFound)) }
+    for e in entries {
+        if !(e.kind is .Dir) || e.name.starts_with(".") || (t is .Gradle && !e.name.starts_with("gradle-")) { continue }
+        let path = "$folder/${e.name}"
+        if !s.sign.is_empty() && is_there("$path/${s.sign}") is .Some(yes) && !yes { continue }
+        all.push(Installed { tool: t, store: s.clone(), path: path.clone(), real: real_path(a.env, path), version: read_version(t, e.name), names: [e.name.clone()] })
+    }
+    // A link is never a find: it's another name of a version, or of something that isn't ours.
+    for e in entries {
+        if !(e.kind is .Symlink) { continue }
+        let real = std.sys.Fs.resolve("$folder/${e.name}") ?? continue
+        for i in mut all { if is_inside(real, i.real) { i.names.push(e.name.clone()) } }
+    }
+    (all, false)
+}
+
+/// What the file `f` asks for. Its project may have gone since the walk, or never had the file.
+priv fn asks_in(f: VersionFile) -> Vec<Ask> needs { std.sys.Fs } {
+    let name = last_name(f.path)
+    let .Some(tool) = tool_of_file(name) else { return [] }
+    let all: Vec<Ask> = []
+    for wants in wants_in(f.path) { if !(wants is .Nothing) { all.push(Ask { tool, wants: wants.clone(), by: f.project.clone() }) } }
+    all
+}
+
+priv fn wants_in(path: str) -> Vec<Wants> needs { std.sys.Fs } {
+    try { read_wants(last_name(path), std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { [] } else { [.Unclear] }
+        std.Malformed { .. } => [.Unclear]
+    }
+}
+
+priv fn rustup_in(home: str) -> Rustup needs { std.sys.Fs } {
+    try { read_rustup(std.sys.Fs.read_text("$home/.rustup/settings.toml")?) } catch {
+        std.sys.IoError { kind, .. } => read_rustup(if kind is .NotFound { "" } else { "?" })
+        std.Malformed { .. } => read_rustup("?")
+    }
+}
+
+/// What the tools themselves chose, and what else is made with a version.
+priv fn own_asks(home: str, rustup: Rustup) -> Vec<Ask> needs { std.sys.Fs } {
+    let all: Vec<Ask> = []
+    for (tool, link, folder) in [
+        (Tool.Blood, ".blood/default", ".blood/toolchains"), (Tool.Flutter, "fvm/default", "fvm/versions")
+        (Tool.Node, ".local/share/fnm/aliases/default", ".local/share/fnm/node-versions"), (Tool.Node, ".fnm/aliases/default", ".fnm/node-versions")
+        (Tool.Node, "Library/Application Support/fnm/aliases/default", "Library/Application Support/fnm/node-versions")
+    ] { if is_there("$home/$link") is .Some(yes) && yes { all.push(Ask { tool, wants: .At { path: "$home/$link" }, by: "", is_project: false, default_of: folder.clone() }) } }
+
+    // pyenv and uv may have more than one at a time.
+    for (tool, file, folder) in [(Tool.Node, ".nvm/alias/default", ".nvm/versions/node"), (Tool.Python, ".pyenv/version", ".pyenv/versions"), (Tool.Python, ".config/uv/.python-version", ".local/share/uv/python")] {
+        let chosen: Vec<Wants> = try {
+            let text = std.sys.Fs.read_text("$home/$file")?
+            if tool is .Node { [read_node_file(text)] } else { read_python_file(text) }
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .NotFound { [] } else { [.Unclear] }
+            std.Malformed { .. } => [.Unclear]
+        }
+        for wants in chosen {
+            all.push(Ask { tool, wants: wants.clone(), by: "", is_project: false, default_of: folder.clone() })
+        }
+    }
+    all.push(Ask { tool: .Rust, wants: rustup.chosen.clone(), by: "", is_project: false, default_of: ".rustup/toolchains" })
+    for (folder, wants) in rustup.folders { all.push(Ask { tool: .Rust, wants: wants.clone(), by: last_name(folder) }) }
+
+    let tools = "$home/.local/share/uv/tools"
+    for e in std.sys.Fs.list(tools) ?? [] {
+        if !(e.kind is .Dir) { continue }
+        for wants in wants_in("$tools/${e.name}/pyvenv.cfg") { all.push(Ask { tool: .Python, wants: wants.clone(), by: "${e.name} is built on it", is_project: false }) }
+    }
+    // uv puts there the commands of the versions it installs.
+    let commands = "$home/.local/bin"
+    for e in std.sys.Fs.list(commands) ?? [] {
+        if !(e.kind is .Symlink) { continue }
+        for tool in TOOLS { all.push(Ask { tool, wants: .At { path: "$commands/${e.name}" }, by: "The command ${e.name} leads to it", is_project: false }) }
+    }
+    all
+}
+
+priv fn Installed.is_wanted_by(i: Installed, x: Ask) -> bool { i.tool == x.tool && is_wanted(x.wants, i.tool, i.version, i.names, i.real) }
+
+priv fn look_at_version(a: Around, i: Installed, all: Vec<Installed>, asks: Vec<Ask>, closed: u64, again: bool) -> Line needs { std.sys.Process, std.sys.Fs } {
+    let t = i.tool.facts()
+    let siblings = all.filter { o => o.tool == i.tool && o.store.folder == i.store.folder }
+    let f = VersionFacts {
+        // A program may run something of it without running from it, as Gradle does on a Java elsewhere.
+        cache: cache_facts(a, t.name, i.path, t.apps, ["${i.path}/", "${i.real}/"])
+        is_newest: is_newest(i.version, siblings.map { o => o.version.clone() })
+        comparable: !i.version.numbers.is_empty()
+        link: link_to(i)
+        packages: count_packages(i)
+        again
+    }
+    let unclear: Vec<str> = []
+    for x in asks {
+        if x.tool != i.tool || (!x.default_of.is_empty() && x.default_of != i.store.folder) { continue }
+        if x.wants is .Unclear || is_unknown_name(x, all) {
+            let who = if x.is_project { x.by.clone() } else if x.default_of.is_empty() { "A tool" } else { "The default" }
+            if !unclear.contains(who) { unclear.push(who) }
+        }
+        if !i.is_wanted_by(x) { continue }
+        if x.is_project { if !f.users.contains(x.by) { f.users.push(x.by.clone()) } }
+        else if x.default_of.is_empty() { f.built = x.by.clone() }
+        else if !(siblings.any { o => o.is_wanted_by(x) && is_newer(o.version, i.version) }) { f.is_default = true }
+    }
+    if !unclear.is_empty() {
+        let more = unclear.len() - 1
+        f.doubt = "${unclear[0]}${if more == 0 { " asks" } else { " and $more more ask" }} for a version Drainula can't make out, and it may be this one"
+    } else if closed > 0 { f.doubt = "${count_text(closed, "folder", "folders")} couldn't be read, and a project in there may use it" }
+    found_line(CACHE, "cache:${t.name}:${i.path}", "${t.title} ${i.version.short}", i.path, judge_version(t, f))
+}
+
+/// A link next to a version that leads to it, or "". Not uv's own, which it keeps for the newest 3.12
+/// under that name and makes again.
+priv fn link_to(i: Installed) -> str {
+    for name in i.names.slice(1, i.names.len()) { if !is_short_for(read_version(i.tool, name), i.version) { return name.clone() } }
+    ""
+}
+
+/// Node and Python let people give names of their own to versions. One that isn't the name of any of
+/// these may mean each of them.
+priv fn is_unknown_name(x: Ask, all: Vec<Installed>) -> bool {
+    if !(x.wants is .Named { .. }) || !(x.tool is .Node || x.tool is .Python) { return false }
+    !all.any { i => i.is_wanted_by(x) }
+}
+
+/// Those npm put there for everyone, without what Node comes with.
+priv fn count_packages(i: Installed) -> u64 needs { std.sys.Fs } {
+    if i.store.packages.is_empty() { return 0 }
+    let folder = "${i.path}/${i.store.packages}"
+    let n: u64 = 0
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.name.starts_with(".") || is_one_of(e.name, ["npm", "corepack"]) { continue }
+        // `@somebody` holds packages, and isn't one.
+        n += if e.name.starts_with("@") { (std.sys.Fs.list("$folder/${e.name}") ?? []).len() } else { 1 }
+    }
+    n
+}

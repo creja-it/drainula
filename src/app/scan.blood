@@ -35,6 +35,7 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     if walked.closed > 0 { say(t, mut told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
     let (paths, failed) = list_worktrees(a, walked)
     for name in failed { say(t, mut told, warning_line("Git couldn't list the worktrees of $name")) }
+    for l in find_versions(a, walked, paths) { say(t, mut told, l) }
     let one = std.sync.Mutex.new(())
     let worktrees = std.tasks.for_n_bounded(paths.len(), WIDTH) { i =>
         let l = look_at_worktree(a, paths[i])

@@ -1,4 +1,5 @@
-/// Walks the folders with projects, once, for repositories, worktrees and build folders.
+/// Walks the folders with projects, once, for repositories, worktrees, build folders and the files
+/// that ask for a version of a tool.
 namespace drainula
 
 pub struct Walked {
@@ -7,6 +8,7 @@ pub struct Walked {
     /// Where repositories keep what is git's, each once.
     pub repositories: Vec<str> = []
     pub builds: Vec<str> = []
+    pub files: Vec<VersionFile> = []
     /// Folders that couldn't be read.
     pub closed: u64 = 0
 }
@@ -15,8 +17,9 @@ priv const DEPTH: u64 = 5
 /// How many questions are asked at once: enough to keep the disk busy, not the whole Mac.
 pub const WIDTH: u64 = 6
 
-priv struct Step { path: str, builds: bool }
-priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, closed: bool }
+/// `project` is the name of the repository around it, or "".
+priv struct Step { path: str, builds: bool, project: str = "" }
+priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, files: Vec<VersionFile>, closed: bool }
 
 /// `looks` are the owner's folders, `agents` those where only worktrees are looked for.
 pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks } {
@@ -35,6 +38,7 @@ pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std
             if !seen.worktree.is_empty() { w.worktrees.push(seen.worktree.clone()) }
             if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
             for b in seen.builds { w.builds.push(b.clone()) }
+            for f in seen.files { w.files.push(f.clone()) }
             if seen.closed { w.closed += 1 }
             if depth < DEPTH { for s in seen.next { level.push(s.clone()) } }
         }
@@ -48,7 +52,7 @@ priv fn is_closed_to_walks(name: str) -> bool {
 }
 
 priv fn see(at: Step) -> Seen needs { std.sys.Fs } {
-    let s = Seen { next: [], worktree: "", repository: "", builds: [], closed: false }
+    let s = Seen { next: [], worktree: "", repository: "", builds: [], files: [], closed: false }
     let entries = try { std.sys.Fs.list(at.path)? } catch { std.sys.IoError { kind, .. } => {
         // It may have gone since its parent was read.
         s.closed = !(kind is .NotFound)
@@ -74,9 +78,12 @@ priv fn see(at: Step) -> Seen needs { std.sys.Fs } {
         }
         for name in build_folders(e.name) { wanted.push(name.clone()) }
     }
+    let project = if s.repository.is_empty() { at.project.clone() } else { repository_name(s.repository) }
     for e in entries {
+        let file = version_file(at.path, e.name, e.kind is .Dir)
+        if !file.is_empty() { s.files.push(VersionFile { path: file, project: if project.is_empty() { last_name(at.path) } else { project.clone() } }) }
         if inside && wanted.contains(e.name) && !(e.kind is .File) && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
-        if e.kind is .Dir && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
+        if e.kind is .Dir && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside, project: project.clone() }) }
     }
     s
 }

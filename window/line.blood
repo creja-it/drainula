@@ -1,7 +1,0 @@
-/// TEMPORARY: the command line's own `Line`, until the scan block is merged.
-namespace drainula.window
-
-@derive(Copy, Eq, Show) pub enum Verdict { Goes, Look, Stays }
-@derive(std.Json, Eq, Show) pub struct Line { pub t: str, pub id: str, pub kind: str, pub verdict: str, pub name: str, pub place: str, pub why: str, pub bytes: u64, pub total: u64 }
-
-pub fn read_line(text: str) -> Option<Line> { try { .Some(std.json.decode<Line>(text)?) } catch { std.json.Bad { .. } => .None } }

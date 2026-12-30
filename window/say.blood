@@ -1,20 +1,6 @@
 /// Numbers and names in few words. Pure.
 namespace drainula.window
 
-/// As the Finder counts: a thousand at a time, one decimal from a gigabyte up.
-pub fn size_text(bytes: u64) -> str {
-    if bytes == 0 { return "0 MB" }
-    if bytes < 1_000_000 { return "under 1 MB" }
-    if bytes < 999_500_000 { return "${(bytes + 500_000) / 1_000_000} MB" }
-    if bytes < 999_950_000_000 { return "${tenths(bytes, 1_000_000_000)} GB" }
-    "${tenths(bytes, 1_000_000_000_000)} TB"
-}
-
-priv fn tenths(bytes: u64, unit: u64) -> str {
-    let n = (bytes + unit / 20) / (unit / 10)
-    if n >= 1000 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
-}
-
 pub fn many(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
 
 /// `s` in at most `max` characters, without its middle: names and folders say most at their ends.
@@ -39,7 +25,7 @@ pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(min
 /// How much a sum is. Memory is counted more than once by the system, so it's never more than "about".
 pub fn sum_text(sum: Sum, memory: bool) -> str {
     if sum.count > 0 && sum.bytes == 0 && sum.unknown > 0 { return "size unknown" }
-    "${if memory && sum.bytes > 0 { "about " } else { "" }}${size_text(sum.bytes)}"
+    "${if memory && sum.bytes > 0 { "about " } else { "" }}${drainula.size_text(sum.bytes)}"
 }
 
 /// While the scan is on, what isn't measured yet will be.
@@ -47,7 +33,7 @@ pub fn State.sum_so_far(s: State, sum: Sum, memory: bool) -> str { if s.looking(
 
 pub fn State.not_measured(s: State, sum: Sum) -> str { if sum.unknown > 0 && sum.bytes > 0 && !s.looking() { "${sum.unknown} not measured" } else { "" } }
 
-pub fn verdict_text(v: Verdict) -> str { match v { .Goes => "Can go", .Look => "Look first", .Stays => "Stays" } }
+pub fn verdict_text(v: drainula.Verdict) -> str { match v { .Goes => "Can go", .Look => "Look first", .Stays => "Stays" } }
 
 /// How things stand, for the foot of a page: a word stamped on it when what is on screen isn't the whole
 /// truth, a sentence, and whether there are exact words to open.
@@ -83,7 +69,7 @@ pub fn find_size(f: Find) -> str {
     match f.size {
         .Waiting => "measuring…"
         .Unknown => "size unknown"
-        .Known => "${if f.kind is .Running && f.bytes > 0 { "about " } else { "" }}${size_text(f.bytes)}"
+        .Known => "${if f.kind is .Running && f.bytes > 0 { "about " } else { "" }}${drainula.size_text(f.bytes)}"
     }
 }
 
@@ -122,7 +108,7 @@ pub fn drain_lines(s: State, only: Option<Kind>) -> Vec<(str, str)> {
 /// What the button that drains says: `Drain 38.2 GB…`.
 pub fn drain_label(s: State, only: Option<Kind>) -> str {
     let disk = s.sum { f => f.ticked && !(f.kind is .Running) && (if only is .Some(k) { k == f.kind } else { true }) }
-    if disk.bytes > 0 { return "Drain ${size_text(disk.bytes)}…" }
+    if disk.bytes > 0 { return "Drain ${drainula.size_text(disk.bytes)}…" }
     let all = s.ticked(only)
-    if only is .Some(.Running) && all.bytes > 0 { "Drain about ${size_text(all.bytes)}…" } else { "Drain…" }
+    if only is .Some(.Running) && all.bytes > 0 { "Drain about ${drainula.size_text(all.bytes)}…" } else { "Drain…" }
 }

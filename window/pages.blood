@@ -127,13 +127,13 @@ priv fn tonight(s: State, mut v: ui.View<Msg>) {
 
 pub fn free_text(s: State) -> str {
     if s.now.total == 0 || s.now.free == 0 { return if s.looking() { "Measuring free space…" } else { "Free space isn't known." } }
-    let now = "${size_text(s.now.free)} free of ${size_text(s.now.total)}."
-    if s.after() > s.now.free { "$now Afterwards: about ${size_text(s.after())}." } else { now }
+    let now = "${drainula.size_text(s.now.free)} free of ${drainula.size_text(s.now.total)}."
+    if s.after() > s.now.free { "$now Afterwards: about ${drainula.size_text(s.after())}." } else { now }
 }
 
 pub fn headline(s: State) -> str {
     let can = s.can_go()
-    if can.bytes > 0 { return size_text(can.bytes) }
+    if can.bytes > 0 { return drainula.size_text(can.bytes) }
     // Measuring comes last: until then there's a number of things, not of bytes.
     let all = s.sum { f => f.verdict is .Goes }
     if can.count > 0 { return "${all.count} can go" }
@@ -153,7 +153,7 @@ pub fn subtitle(s: State) -> Vec<str> {
     else if s.now.finds.is_empty() { lines.push("Nothing was left behind on this Mac.") }
     else { lines.push("No worktree or cache can go now without losing something.") }
     let more: Vec<str> = []
-    if memory.bytes > 0 { more.push(if can.count > 0 { "${if can.bytes > 0 { "Plus" } else { "The programs hold" }} about ${size_text(memory.bytes)} of memory." } else { "About ${size_text(memory.bytes)} of memory can go." }) }
+    if memory.bytes > 0 { more.push(if can.count > 0 { "${if can.bytes > 0 { "Plus" } else { "The programs hold" }} about ${drainula.size_text(memory.bytes)} of memory." } else { "About ${drainula.size_text(memory.bytes)} of memory can go." }) }
     if can.unknown > 0 && can.bytes > 0 && !s.looking() { more.push("${can.unknown} more couldn't be measured.") }
     if can.count == 0 && look.count > 0 && !s.looking() { more.push("${many(look.count, "find needs", "finds need")} someone to look first.") }
     if !more.is_empty() { lines.push(std.text.join(more, " ")) }
@@ -178,7 +178,7 @@ priv fn total(s: State, kind: Kind, page: Page, title: str, mut v: ui.View<Msg>)
 
 // The three lists
 
-priv const SECTIONS: [(Verdict, str); 3] = [(Verdict.Goes, "CAN GO"), (Verdict.Look, "LOOK FIRST"), (Verdict.Stays, "STAYS")]
+priv const SECTIONS: [(drainula.Verdict, str); 3] = [(drainula.Verdict.Goes, "CAN GO"), (drainula.Verdict.Look, "LOOK FIRST"), (drainula.Verdict.Stays, "STAYS")]
 
 priv fn finds(s: State, kind: Kind, mut v: ui.View<Msg>) {
     let here = s.sum { f => f.kind == kind }

@@ -43,8 +43,3 @@ priv fn list_of(row: std.json.Value) -> Vec<str> {
     for i in 0..all.len() { if all.at_view(i) is .Some(x) && x.as_str() is .Some(text) { out.push(text) } }
     out
 }
-
-pub const CACHES: [str; 17] = [
-    "derived-data", "gradle", "coredevice", "dart-server", "npm", "cocoapods", "swiftpm", "homebrew", "playwright", "chrome-model",
-    "pnpm", "uv", "huggingface", "device-support", "claude-versions", "codex-versions", "project-builds",
-]

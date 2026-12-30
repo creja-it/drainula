@@ -9,7 +9,7 @@ namespace drainula.window
 pub struct Find {
     id: str
     kind: Kind
-    verdict: Verdict
+    verdict: drainula.Verdict
     name: str
     place: str
     why: str
@@ -192,7 +192,7 @@ pub fn State.start_scan(mut s: State) {
 /// A line of the scan's output: a find, or the reason it refuses.
 pub fn State.scan_says(mut s: State, text: str) {
     s.scan_quiet = 0
-    if read_line(text) is .Some(line) { s.take(line) }
+    if drainula.read_line(text) is .Some(line) { s.take(line) }
     else if !refusal(text).is_empty() { s.refused = refusal(text) }
     else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
 }
@@ -203,7 +203,7 @@ priv fn refusal(text: str) -> str {
     text_of(v, "error")
 }
 
-pub fn State.take(mut s: State, line: Line) {
+pub fn State.take(mut s: State, line: drainula.Line) {
     s.heard = true
     match line.t {
         "step" => s.step = line.why.clone()
@@ -223,7 +223,7 @@ pub fn State.take(mut s: State, line: Line) {
     }
 }
 
-priv fn Round.take(mut r: Round, line: Line, spared: Vec<str>) {
+priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>) {
     match line.t {
         "disk" => { r.free = line.bytes; r.total = line.total }
         "warning" => r.warnings.push(line.why.clone())
@@ -235,10 +235,10 @@ priv fn Round.take(mut r: Round, line: Line, spared: Vec<str>) {
     }
 }
 
-priv fn Round.take_find(mut r: Round, line: Line, spared: Vec<str>) {
+priv fn Round.take_find(mut r: Round, line: drainula.Line, spared: Vec<str>) {
     let kind = match line.kind { "running" => Kind.Running, "worktree" => Kind.Worktree, "cache" => Kind.Cache, _ => return }
     // A word this window doesn't know is no permission.
-    let verdict = match line.verdict { "goes" => Verdict.Goes, "look" => Verdict.Look, _ => Verdict.Stays }
+    let verdict = match line.verdict { "goes" => drainula.Verdict.Goes, "look" => drainula.Verdict.Look, _ => drainula.Verdict.Stays }
     let ticked = verdict is .Goes && !spared.contains(line.id)
     // Memory is told with the find or never; the rest is measured later. Nothing weighs 0.
     let size: Size = if line.bytes > 0 { .Known } else if kind is .Running { .Unknown } else { .Waiting }
@@ -319,7 +319,7 @@ pub fn State.sum(s: State, counts: |Find| -> bool) -> Sum {
     all
 }
 
-pub fn State.of(s: State, kind: Kind, verdict: Verdict) -> Sum { s.sum { f => f.kind == kind && f.verdict == verdict } }
+pub fn State.of(s: State, kind: Kind, verdict: drainula.Verdict) -> Sum { s.sum { f => f.kind == kind && f.verdict == verdict } }
 
 pub fn State.ticked(s: State, only: Option<Kind>) -> Sum { s.sum { f => f.ticked && within(f.kind, only) } }
 
@@ -456,7 +456,7 @@ pub fn State.next_errand(mut s: State) -> Option<Vec<str>> {
 /// What the errand that is out prints while it works.
 pub fn State.errand_says(mut s: State, text: str) {
     s.errand_quiet = 0
-    if s.busy is .Some(.Clean { .. }) && read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
+    if s.busy is .Some(.Clean { .. }) && drainula.read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
 }
 
 /// The errand that was out is over: `printed` is all of its output, `said` the last thing it complained of.
@@ -513,7 +513,7 @@ pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. }) || s.err
 priv fn reason(printed: str, said: str) -> str {
     let why = ""
     for text in printed.lines() {
-        if read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() { why = line.why.clone() } }
+        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() { why = line.why.clone() } }
         else if !refusal(text).is_empty() { why = refusal(text) }
     }
     if why.is_empty() { unsigned(said) } else { why }

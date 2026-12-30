@@ -91,11 +91,11 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let d = s.drain
     let disk = d.gone(true)
     let memory = d.gone(false)
-    title(mut v, if disk.bytes > 0 { "${size_text(disk.bytes)} drained" } else if disk.count + memory.count > 0 { "Drained" } else { "Nothing went" })
+    title(mut v, if disk.bytes > 0 { "${drainula.size_text(disk.bytes)} drained" } else if disk.count + memory.count > 0 { "Drained" } else { "Nothing went" })
     let skipped: u64 = 0
     for i in d.items { if i.end is .Skipped { skipped += 1 } }
     let said: Vec<str> = []
-    if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${size_text(memory.bytes)} of memory" } else { "" }}.") }
+    if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
     else if kept_all(d) { said.push("Nothing was removed. Each one says why: once that's put right, drain again.") }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
@@ -150,7 +150,7 @@ priv fn space(mut v: ui.View<Msg>, key: str, name: str, size: str) {
     }
 }
 
-priv fn size_or_not(bytes: u64, coming: bool) -> str { if bytes > 0 { size_text(bytes) } else if coming { "measuring…" } else { "not known" } }
+priv fn size_or_not(bytes: u64, coming: bool) -> str { if bytes > 0 { drainula.size_text(bytes) } else if coming { "measuring…" } else { "not known" } }
 
 /// The exact words, for who wants them. What they mean was already said outside.
 priv fn details(s: State, mut v: ui.View<Msg>) {

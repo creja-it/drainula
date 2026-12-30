@@ -1,10 +1,10 @@
 namespace drainula.window
 
-priv fn found(id: str, kind: str, verdict: str, bytes: u64) -> Line {
-    Line { t: "found", id: id.clone(), kind: kind.clone(), verdict: verdict.clone(), name: "name of $id", place: "/a/$id", why: "why of $id", bytes, total: 0 }
+priv fn found(id: str, kind: str, verdict: str, bytes: u64) -> drainula.Line {
+    drainula.Line { t: "found", id: id.clone(), kind: kind.clone(), verdict: verdict.clone(), name: "name of $id", place: "/a/$id", why: "why of $id", bytes, total: 0 }
 }
-priv fn told(t: str, id: str, why: str, bytes: u64, total: u64) -> Line {
-    Line { t: t.clone(), id: id.clone(), kind: "", verdict: "", name: "", place: "", why: why.clone(), bytes, total }
+priv fn told(t: str, id: str, why: str, bytes: u64, total: u64) -> drainula.Line {
+    drainula.Line { t: t.clone(), id: id.clone(), kind: "", verdict: "", name: "", place: "", why: why.clone(), bytes, total }
 }
 
 /// Two worktrees and a cache that can go, one of each other verdict, and a program.
@@ -377,8 +377,6 @@ test "a history that can't be read isn't an empty one" {
 }
 
 test "words and numbers" {
-    assert size_text(61_400_000_000) == "61.4 GB" && size_text(480_000_000) == "480 MB" && size_text(1) == "under 1 MB"
-    assert size_text(999_960_000_000) == "1.0 TB" && size_text(460_000_000_000) == "460 GB"
     assert short("è già finito", 9) == "è gi…nito" && short("abc", 9) == "abc"
     assert at_home("/Users/sam/x", "/Users/sam") == "~/x" && at_home("/Users/samuel", "/Users/sam") == "/Users/samuel"
     assert minutes_text(45) == "45 min" && minutes_text(60) == "1 hour" && minutes_text(2880) == "2 days"

@@ -80,14 +80,15 @@ priv fn list(s: State, which: u64, values: Vec<str>, mut v: ui.View<Msg>) {
 }
 
 priv fn caches(s: State, known: Settings, mut v: ui.View<Msg>) {
+    let names = drainula.cache_names()
     v.col("caches", ui.Box { gap: 6.0 }) { mut v =>
         head(mut v, "caches-head", "ALWAYS KEEP THESE CACHES", false, 0.0)
         refused(s, 3, mut v)
-        for row in 0..(CACHES.len() + CACHE_ROWS - 1) / CACHE_ROWS {
+        for row in 0..(names.len() + CACHE_ROWS - 1) / CACHE_ROWS {
             v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
                 for i in row * CACHE_ROWS..(row + 1) * CACHE_ROWS {
-                    if i >= CACHES.len() { v.spacer("gap$i", .Fill, .Fixed { pt: 1.0 }); continue }
-                    let name = CACHES[i]
+                    if i >= names.len() { v.spacer("gap$i", .Fill, .Fixed { pt: 1.0 }); continue }
+                    let name = names[i]
                     let on = known.keep_caches.contains(name)
                     v.stack(name, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
                         let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), font: ui.Font.sized(0.0, 0) })

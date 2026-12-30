@@ -79,7 +79,9 @@ esac
 P
 cat > "$S/git" <<P
 #!/bin/bash
-# Writes down every question. \$T/hooks/NAME runs, once, just before the git command it's about.
+# Writes down every question. In the home that asks, hooks/NAME runs, once, just before the git
+# command it's about.
+H="\${HOME%/home}/hooks"
 printf '%q ' "\$@" >> "$T/git-log"; echo >> "$T/git-log"
 case " \$* " in
   *" worktree remove "*) h=remove-\$(basename "\${@: -1}") ;;
@@ -87,10 +89,10 @@ case " \$* " in
   *" restore "*) h=put-back-\$(basename "\$PWD") ;;
   *) h= ;;
 esac
-if [ -n "\$h" ] && [ -e "$T/hooks/\$h" ]; then mv "$T/hooks/\$h" "$T/hooks/ran-\$h"; PATH="\${PATH#$S:}" /bin/bash "$T/hooks/ran-\$h"; fi
+if [ -n "\$h" ] && [ -e "\$H/\$h" ]; then mv "\$H/\$h" "\$H/ran-\$h"; PATH="\${PATH#$S:}" /bin/bash "\$H/ran-\$h"; fi
 exec "$GIT" "\$@"
 P
-chmod +x "$S"/*; mkdir "$T/hooks"; touch "$T/git-log" "$T/xcrun-log"; printf 'AAAA-1\nSTUCK\n' > "$T/sims"
+chmod +x "$S"/*; touch "$T/git-log" "$T/xcrun-log"; printf 'AAAA-1\nSTUCK\n' > "$T/sims"
 
 export T BIN PY S GIT
 "$PY" "$HERE/try-clean.py"

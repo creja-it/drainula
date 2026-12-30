@@ -77,7 +77,7 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
     say_disk(home, mut v)
     let places: Option<Places> = .None
     let stop = false
-    for w in order.wanted {
+    for w in order.chosen {
         if !stop && try { std.sys.Signals.try_recv(signals)? is .Some(_) } catch { std.sys.IoError { .. } => true } { stop = true }
         if stop || !v.heard {
             v.spotless = false
@@ -125,7 +125,7 @@ priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line>
 priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { ConfigError } { look_around(home, config_now(home)?) }
 
 /// From the judgement to the end, for one thing. What comes back is its last line.
-priv fn clean_one(home: str, w: Wanted, history: Option<std.os.Fd>, mut places: Option<Places>, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: Option<Places>, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
     let a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
     let .Some(l) = find_now(a, w.id, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
     let no = refusal(l, w.looked)

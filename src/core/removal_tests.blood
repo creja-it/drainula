@@ -1,9 +1,9 @@
 namespace drainula
 
 test "orders" {
-    assert read_order(["a", "--looked", "b", "c", "--dry-run"]) == .Some(Order { wanted: [Wanted { id: "a", looked: false }, Wanted { id: "b", looked: true }, Wanted { id: "c", looked: false }], dry: true })
+    assert read_order(["a", "--looked", "b", "c", "--dry-run"]) == .Some(Order { chosen: [Choice { id: "a", looked: false }, Choice { id: "b", looked: true }, Choice { id: "c", looked: false }], dry: true })
     // Said twice it's one thing, and having looked counts.
-    assert read_order(["a", "a", "--looked", "a"]) == .Some(Order { wanted: [Wanted { id: "a", looked: true }], dry: false })
+    assert read_order(["a", "a", "--looked", "a"]) == .Some(Order { chosen: [Choice { id: "a", looked: true }], dry: false })
     let bad: Vec<Vec<str>> = [[], ["--dry-run"], ["a", "--looked"], ["--looked", "--dry-run", "a"], ["a", "--dryrun"], ["a", "-n"], [""]]
     for args in bad { assert read_order(args) is .None }
 }

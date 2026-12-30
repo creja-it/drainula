@@ -152,7 +152,7 @@ class Home:
     def picture(self, *without):
         """Everything in this home but the given paths. A folder's own date changes when what is in it goes."""
         seen = {}
-        skip = {*without, os.path.dirname(self.history)}
+        skip = {*without, os.path.dirname(self.history), f"{self.root}/hooks"}
         for at, folders, files in os.walk(self.root):
             # One chain of folders in a cache is longer than a path can be.
             folders[:] = [f for f in folders if f"{at}/{f}" not in skip and not at.endswith("/deep/deep")]
@@ -165,15 +165,14 @@ class Home:
                 seen[p] = (s.st_mode, s.st_ino, os.path.islink(p) and os.readlink(p)) if stat.S_ISDIR(s.st_mode) else (s.st_mode, s.st_ino, s.st_size, s.st_mtime_ns)
         return seen
 
+    def hook(self, name, text):
+        """Runs just before git does what `name` says."""
+        write(f"{self.root}/hooks/{name}", text)
+
     def expect(self, ends, id, t, why=""):
         l = ends.get(id, {"t": "nothing", "why": ""})
         check(l["t"] == t and why in l["why"], f"{id}: wanted {t} {why!r}, got {l['t']}: {l['why']}")
         return l
-
-
-def hook(name, text):
-    """Runs just before git does what `name` says."""
-    write(f"{T}/hooks/{name}", text)
 
 
 def same(before, after, what):
@@ -256,21 +255,21 @@ def worktrees():
     for n, why in (("new-file", "1 file has"), ("new-commit", "1 commit is"), ("locked", "locked"), ("hidden", "not to look at a.txt"), ("away", "isn't connected")):
         h.expect(looked, W(n), "refused", why)
     same(before, h.picture(), "refused ids")
-    for id, args in ((W("lockfile"), "Only lockfiles"), (W("env"), ".env.local"), (W("now-look"), ".env.local"), (W("orphan"), "gone")):
-        h.expect(h.clean(id, code=1), id, "refused", "Look first: ")
+    for id, why in ((W("lockfile"), "Only lockfiles"), (W("env"), ".env.local"), (W("now-look"), ".env.local"), (W("orphan"), "gone")):
+        check(why in h.expect(h.clean(id, code=1), id, "refused", "Look first: ")["why"], f"{id} says {why}")
 
     # Something changes between the judgement and git's removal, even if git was told to be quiet about it.
     h.git(api, "config", "status.showUntrackedFiles", "no")
-    hook("remove-race-file", f"echo mine > '{p['race-file']}/just now.txt'")
-    hook("remove-race-both", f"echo mine > '{p['race-both']}/just now.txt'")
-    hook("remove-race-lock", f"{GIT} -C '{api}' worktree lock '{p['race-lock']}'")
+    h.hook("remove-race-file", f"echo mine > '{p['race-file']}/just now.txt'")
+    h.hook("remove-race-both", f"echo mine > '{p['race-both']}/just now.txt'")
+    h.hook("remove-race-lock", f"{GIT} -C '{api}' worktree lock '{p['race-lock']}'")
     # The reference is made after the judgement: whoever commits right then is noticed.
     ends = h.clean(W("race-file"), W("race-both"), W("race-lock"), code=1)
     h.expect(ends, W("race-file"), "failed", "didn't want to")
     h.expect(ends, W("race-lock"), "failed", "didn't want to")
     h.expect(ends, W("race-both"), "partly", "5 generated files and lockfiles were put back")
     check(read(f"{p['race-file']}/just now.txt") == "mine\n" and read(f"{p['race-both']}/just now.txt") == "mine\n", "a file of the last moment is still there")
-    hook("ref-api", f"cd '{p['race-commit']}' && echo new > late.txt && {GIT} add late.txt && {GIT} commit -qm late")
+    h.hook("ref-api", f"cd '{p['race-commit']}' && echo new > late.txt && {GIT} add late.txt && {GIT} commit -qm late")
     h.expect(h.clean(W("race-commit"), code=1), W("race-commit"), "failed", "another commit")
     check(there(f"{p['race-commit']}/late.txt"), "a commit of the last moment is still there")
     check(h.git(api, "for-each-ref", "refs/drainula") == "", "what didn't go leaves no reference")
@@ -603,7 +602,7 @@ def interruptions():
 
     # Interrupted from the keyboard, which tells the whole group, and asked to end: the thing at hand is finished.
     for i, sign in ((1, signal.SIGINT), (2, signal.SIGTERM)):
-        hook(f"remove-slow-{i}", f"touch '{h.root}/now-{i}'; sleep 1")
+        h.hook(f"remove-slow-{i}", f"touch '{h.root}/now-{i}'; sleep 1")
         ids = [W(f"slow-{i}"), W(f"next-{i}"), "cache:nothing"]
         run = h.run("clean", *ids, "--json", wait=False)
         until(lambda: there(f"{h.root}/now-{i}"), "git to be asked")
@@ -622,7 +621,7 @@ def interruptions():
         h.expect(ends, ids[2], "left")
         check(not there(p[f"slow-{i}"]) and there(p[f"next-{i}"]), "the one at hand is finished, the next isn't started")
     # Nobody listens any more.
-    hook("remove-slow-3", f"touch '{h.root}/now-3'; sleep 1")
+    h.hook("remove-slow-3", f"touch '{h.root}/now-3'; sleep 1")
     run = h.run("clean", W("slow-3"), W("next-3"), "--json", wait=False)
     until(lambda: there(f"{h.root}/now-3"), "git to be asked")
     run.stdout.close()

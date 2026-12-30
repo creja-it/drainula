@@ -18,19 +18,19 @@ pub const WOULD: str = "would"
 pub const RESTORED: str = "restored"
 
 @derive(Eq, Show)
-pub struct Wanted {
+pub struct Choice {
     pub id: str
     /// Somebody saw why it needs a look, and chose it.
     pub looked: bool
 }
 
 @derive(Eq, Show)
-pub struct Order { pub wanted: Vec<Wanted>, pub dry: bool }
+pub struct Order { pub chosen: Vec<Choice>, pub dry: bool }
 
 /// Reads `ID... [--looked ID]... [--dry-run]`. `.None` when it's anything else: an option nobody
 /// knows may be a mistyped `--dry-run`.
 pub fn read_order(args: Vec<str>) -> Option<Order> {
-    let o = Order { wanted: [], dry: false }
+    let o = Order { chosen: [], dry: false }
     let looked = false
     for a in args {
         if looked && a.starts_with("-") { return .None }
@@ -39,17 +39,17 @@ pub fn read_order(args: Vec<str>) -> Option<Order> {
         else if a.starts_with("-") || a.is_empty() { return .None }
         else {
             let known = false
-            for w in mut o.wanted {
+            for w in mut o.chosen {
                 if w.id == a {
                     known = true
                     if looked { w.looked = true }
                 }
             }
-            if !known { o.wanted.push(Wanted { id: a.clone(), looked }) }
+            if !known { o.chosen.push(Choice { id: a.clone(), looked }) }
             looked = false
         }
     }
-    if looked || o.wanted.is_empty() { return .None }
+    if looked || o.chosen.is_empty() { return .None }
     .Some(o)
 }
 

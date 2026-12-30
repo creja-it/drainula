@@ -1,0 +1,21 @@
+namespace drainula.window
+
+test "an inked edge stays close to the shape it follows" {
+    for p in inked(box_shape(0.0, 0.0, 60.0, 20.0), 2.0, 0.0, 17) {
+        assert p.x > -2.1 && p.x < 62.1 && p.y > -2.1 && p.y < 22.1
+    }
+}
+
+test "the flask is wide in the belly and narrow in the neck" {
+    let flask = flask_shape()
+    let (top, bottom) = span_at(flask, 75.0)
+    assert top == 14.0 && bottom > 195.0
+    let (shoulder, _) = span_at(flask, 25.0)
+    assert shoulder > 90.0
+    assert span_at(flask, 5.0) == (0.0, 0.0)
+}
+
+test "the fuller the flask, the higher the surface" {
+    assert surface_at(75.0, 0.9) < surface_at(75.0, 0.2)
+    assert surface_at(75.0, 0.0) > 190.0
+}

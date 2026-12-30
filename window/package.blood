@@ -1,0 +1,13 @@
+/// The app's window: a program of its own, so the command line never loads any of it.
+Package {
+    name: "drainula.window"
+    entry: "drainula.window.main"
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "drainula", caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler] }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

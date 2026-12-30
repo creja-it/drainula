@@ -1,0 +1,81 @@
+namespace drainula
+
+priv const HOME: str = "/Users/x"
+
+priv fn trouble(text: str) -> str { try { let _ = parse_config(text, HOME)?; "" } catch { ConfigError { msg } => msg } }
+priv fn edit(key: str, op: Op, value: str) -> Edit { Edit { key: key.clone(), op, values: [value.clone()] } }
+priv fn applied(text: str, edits: Vec<Edit>) -> str {
+    try { apply_edits(text, edits, HOME, ["~/Developer"])? } catch { ConfigError { msg } => "refused: $msg" }
+}
+
+test "an empty file is the defaults" {
+    assert parse_config("", HOME)? == Config {}
+    assert shown_value(Config {}, "look.folders", ["~/src"]) == "[\"~/src\"]" && shown_value(Config {}, "wait.program_hours", []) == "6"
+}
+
+test "a whole file" {
+    let c = parse_config("[look]\nfolders = [\"~/a\", \"/Volumes/ext/dev\"]\n[keep]\nfolders = [\"*-x\"]\nprograms = [\"foo bar\"]\ncaches = [\"npm\", \"project-builds\"]\n[wait]\nworktree_minutes = 30\nprogram_hours = 168\n", HOME)?
+    assert c.look_folders == .Some(["~/a", "/Volumes/ext/dev"]) && c.keep_caches == ["npm", "project-builds"]
+    assert c.worktree_minutes == 30 && c.program_hours == 168
+}
+
+test "mistakes are never ignored" {
+    for bad in ["[loock]\nfolders = []", "x = 1", "[keep]\nfolder = []", "[keep]\nfolders = \"a\"", "[keep]\nfolders = [1]", "[keep]\nfolders = [\"\"]", "[keep]\ncaches = [\"nmp\"]", "[wait]\nworktree_minutes = 29", "[wait]\nworktree_minutes = 10081", "[wait]\nprogram_hours = 0", "[wait]\nprogram_hours = \"6\"", "[wait]\nprogram_hours = 1.5", "keep = 1", "[["] {
+        assert trouble(bad) != ""
+    }
+}
+
+test "folders that are too much" {
+    for bad in ["/", "//", "~", "~/", "~/.", "~/a/..", "/Users/x/", "/users/X", "/System", "/Library/", "/Users", "/Volumes", "/Volumes/ext/..", "Developer", "./a"] {
+        assert trouble("[look]\nfolders = [\"$bad\"]") != ""
+    }
+    for ok in ["~/a", "/Volumes/ext", "/Users/x/b", "/Library/x"] { assert trouble("[look]\nfolders = [\"$ok\"]") == "" }
+}
+
+test "edits keep the comments" {
+    let text = "# mine\n[keep]\n# why\nfolders = [\n    # first\n    \"a\", # A\n    \"b\" # B\n    # last\n]\n\n[wait]\nprogram_hours = 6 # a morning\n"
+    let next = applied(text, [edit("keep.folders", .Add, "c d"), edit("wait.program_hours", .Set, "8")])
+    assert parse_config(next, HOME)?.keep_folders == ["a", "b", "c d"]
+    for note in ["# mine", "# why", "# first", "# A", "# B", "# last", "# a morning"] { assert next.contains(note) }
+    let less = applied(next, [edit("keep.folders", .Remove, "a")])
+    assert parse_config(less, HOME)?.keep_folders == ["b", "c d"]
+    for note in ["# mine", "# why", "# B", "# last"] { assert less.contains(note) }
+}
+
+test "edits make what isn't there, twice is fine" {
+    let next = applied("", [edit("keep.caches", .Add, "npm"), edit("keep.caches", .Add, "npm"), edit("keep.programs", .Add, "say \"hi\"")])
+    let c = parse_config(next, HOME)?
+    assert c.keep_caches == ["npm"] && c.keep_programs == ["say \"hi\""]
+    assert applied(next, [edit("keep.caches", .Add, "npm")]) == next && applied(next, [edit("keep.caches", .Remove, "uv")]) == next
+    let inline = applied("keep = { folders = [\"a\"] }\n", [edit("keep.folders", .Add, "b")])
+    assert parse_config(inline, HOME)?.keep_folders == ["a", "b"]
+}
+
+test "the first folder doesn't drop the usual ones" {
+    assert parse_config(applied("", [edit("look.folders", .Add, "~/w")]), HOME)?.look_folders == .Some(["~/Developer", "~/w"])
+    assert parse_config(applied("", [edit("look.folders", .Remove, "~/Developer")]), HOME)?.look_folders == .Some([])
+}
+
+test "all or none" {
+    assert applied("", [edit("keep.folders", .Add, "a"), edit("wait.program_hours", .Set, "999")]).starts_with("refused: wait.program_hours")
+    for e in [edit("keep.x", .Add, "a"), edit("wait.program_hours", .Add, "7"), edit("wait.program_hours", .Set, "7h"), edit("wait.program_hours", .Set, "-1"), edit("look.folders", .Add, "/"), edit("keep.caches", .Add, "all")] {
+        assert applied("", [e.clone()]).starts_with("refused")
+    }
+    assert applied("[keep]\nfoo = 1", [edit("keep.folders", .Add, "a")]).starts_with("refused")
+}
+
+test "edits as JSON" {
+    assert read_edits("{\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"*-x\"}")? == [edit("keep.folders", .Add, "*-x")]
+    assert read_edits("[{\"key\":\"wait.program_hours\",\"op\":\"set\",\"value\":8},{\"op\":\"set\",\"key\":\"keep.folders\",\"value\":[\"a\",\"b\"]}]")? == [edit("wait.program_hours", .Set, "8"), Edit { key: "keep.folders", op: .Set, values: ["a", "b"] }]
+    for bad in ["", "1", "[1]", "{}", "{\"key\":\"a\",\"op\":\"add\"}", "{\"key\":\"a\",\"op\":\"drop\",\"value\":\"x\"}", "{\"key\":\"a\",\"op\":\"add\",\"value\":null}", "{\"key\":\"a\",\"op\":\"add\",\"value\":\"x\",\"y\":1}", "{\"key\":\"a\",\"key\":\"a\",\"op\":\"add\",\"value\":\"x\"}"] {
+        assert (try { let _ = read_edits(bad)?; "" } catch { ConfigError { msg } => msg }) != ""
+    }
+    assert typed_values("[\"a\", \"b\"]")? == ["a", "b"] && typed_values("[abc]*")? == ["[abc]*"]
+}
+
+test "what protects less is known as such" {
+    let c = Config { keep_folders: ["a"], keep_caches: ["npm"], keep_programs: ["p"] }
+    assert !loosens(c, c) && !loosens(c, Config { keep_folders: ["b", "a"], worktree_minutes: 121, look_folders: .Some([]), ..c.clone() })
+    assert loosens(c, Config { keep_folders: ["b"], ..c.clone() }) && loosens(c, Config { keep_caches: [], ..c.clone() }) && loosens(c, Config { keep_programs: [], ..c.clone() })
+    assert loosens(c, Config { worktree_minutes: 119, ..c.clone() }) && loosens(c, Config { program_hours: 5, ..c.clone() })
+}

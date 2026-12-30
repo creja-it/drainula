@@ -1,0 +1,124 @@
+/// What is going on around the finds: programs, open files, launchd's jobs, T3 Code's threads. Asked
+/// once, and then every find is judged against it.
+namespace drainula
+
+pub struct Around {
+    pub home: str
+    pub env: Vec<str>
+    pub config: Config
+    /// `keep.folders`, with the paths also as the disk spells them.
+    pub keep: Vec<str>
+    /// `look.folders`, those that exist, as the disk spells them.
+    pub looks: Vec<str>
+    pub now: u64
+    /// The user whose programs these are.
+    pub user: u64 = 0
+    pub programs: Option<Vec<Program>> = .None
+    pub building: bool = false
+    pub open: Option<Vec<OpenPath>> = .None
+    pub jobs: Option<Vec<u64>> = .None
+    pub talks: Option<Vec<Connection>> = .None
+    /// The folders T3 Code's threads are using. `.None` when it's there and couldn't say.
+    pub threads: Option<Vec<str>> = .None
+    pub warnings: Vec<str> = []
+}
+
+pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let env = tools_environment(home_path)
+    let home = real_path(env, home_path)
+    let looks: Vec<str> = []
+    for f in folders_in_force(config, home) {
+        let path = expand_home(f, home)
+        if is_there(path) is .Some(yes) && yes {
+            let real = real_path(env, path)
+            if !looks.contains(real) { looks.push(real) }
+        }
+    }
+    let a = Around { home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND }
+    let me = std.sys.Process.pid().to_u64()
+
+    let ps = ask(env, "/", "ps", PS, 20)
+    let programs = read_programs(ps.out)
+    let mine = false
+    for p in programs { if p.pid == me { a.user = p.user; mine = true } }
+    // Our own children come and go while we ask.
+    programs.retain { p => p.pid != me && p.parent != me }
+    if ps.ok && mine {
+        a.building = is_building(programs)
+        a.programs = .Some(move programs)
+    } else { a.warnings.push("ps couldn't say what is running") }
+
+    // `lsof` says no to a program of the system and goes on, so its status means little.
+    let open = read_open_paths(ask(env, "/", "lsof", ["-w", "-nP", "-d", "cwd,txt", "-Fpfn"], 30).out)
+    open.retain { o => o.pid != me }
+    if open.is_empty() { a.warnings.push("lsof couldn't say where programs are working") } else { a.open = .Some(move open) }
+
+    let jobs = ask(env, "/", "launchctl", ["list"], 20)
+    if jobs.ok { a.jobs = .Some(read_jobs(jobs.out)) } else { a.warnings.push("launchctl couldn't say which programs are its own") }
+
+    // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
+    // when it has just shown that it works.
+    let talks = ask(env, "/", "lsof", ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
+    if a.open is .Some(_) && talks.trouble.is_empty() && talks.complaint.trim().is_empty() { a.talks = .Some(read_connections(talks.out)) } else { a.warnings.push("lsof couldn't say which programs talk to each other") }
+
+    a.threads = t3_folders(env, home)
+    if a.threads is .None { a.warnings.push("T3 Code's database is there but couldn't be read") }
+    a
+}
+
+/// `look.folders` as written, or the usual ones that exist.
+pub fn folders_in_force(config: Config, home: str) -> Vec<str> needs { std.sys.Fs } {
+    if config.look_folders is .Some(f) { return f.clone() }
+    let all: Vec<str> = []
+    let seen: Vec<u64> = []
+    for f in USUAL_FOLDERS {
+        // `~/Code` and `~/code` are the same folder on most Macs.
+        let s = try { std.sys.Fs.stat(std.path.join(home, f[2..].clone()))? } catch { std.sys.IoError { .. } => continue }
+        if seen.contains(s.inode) { continue }
+        seen.push(s.inode)
+        all.push(f.clone())
+    }
+    all
+}
+
+/// A path in `keep.folders` may go through a link, and the finds are spelled as the disk does.
+priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let all = patterns.clone()
+    for pattern in patterns {
+        let p = expand_home(pattern, home)
+        if !p.starts_with("/") { continue }
+        // Up to the last folder before a `*`.
+        let fixed = if first_at(p, "*") is .Some(at) { p[0..at].clone() } else { p.clone() }
+        if fixed.len() < p.len() { fixed = fixed[0..last_at(fixed, "/") ?? 0].clone() }
+        if fixed.len() < 2 { continue }
+        all.push("${real_path(env, fixed)}${p[fixed.len()..]}")
+    }
+    all
+}
+
+/// The folders T3 Code is using, or `.None` when its database is there and any question fails.
+pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
+    let db = "$home/.t3/userdata/statev2.sqlite"
+    let .Some(there) = is_there(db) else { return .None }
+    if !there { return .Some([]) }
+    let a = ask_t3(env, "file:${uri_path(db)}?mode=ro")
+    // Closed in good order, the database has no `-wal` next to it, and read-only sqlite3 can't open it
+    // because it can't make one. Then nobody is writing, and it can be read as a plain file.
+    if !a.ok && is_there("$db-wal") is .Some(open) && !open { a = ask_t3(env, "file:${uri_path(db)}?mode=ro&immutable=1") }
+    if !a.ok { return .None }
+    let .Some(paths) = read_t3_paths(a.out) else { return .None }
+    let all: Vec<str> = []
+    for p in paths { all.push(real_path(env, p)) }
+    .Some(all)
+}
+
+priv fn ask_t3(env: Vec<str>, address: str) -> Answer needs { std.sys.Process } {
+    ask(env, "/", "/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-bail", "-json", "-cmd", ".timeout 3000", address.clone(), T3_QUERY], 20)
+}
+
+/// Whether a program works in `folder` or runs from it; `.None` when nobody could say.
+pub fn Around.is_busy(a: Around, folder: str) -> Option<bool> {
+    let .Some(open) = a.open else { return .None }
+    for o in open { if is_inside(o.path, folder) { return .Some(true) } }
+    .Some(false)
+}

@@ -1,0 +1,46 @@
+namespace drainula
+
+test "every cache has its name once" {
+    let names = cache_names()
+    assert names.len() == 17
+    for a in names { assert names.filter { b => b == a }.len() == 1 }
+}
+
+test "versions are numbers, not letters" {
+    assert is_older("2.9.0", "2.10.0") && !is_older("2.10.0", "2.9.0") && !is_older("1.0", "1.0") && is_older("1.0", "1.0.1")
+    assert superseded(["2.1.9", "2.1.10", ".DS_Store", "tmp", "2.1.8"], false) == [Old { name: "2.1.9", sure: true }, Old { name: "2.1.8", sure: true }]
+    assert superseded(["2.1.9"], false).is_empty()
+}
+
+test "device support keeps the newest of each model" {
+    assert superseded(["iPhone16,1 27.2 (24B1)", "iPhone16,1 27.10 (24C1)", "iPad8,1 17.0 (21A1)", "17.0 (21A329)", "18.0 (22A1)"], true) == [Old { name: "iPhone16,1 27.2 (24B1)", sure: true }, Old { name: "17.0 (21A329)", sure: false }, Old { name: "18.0 (22A1)", sure: false }]
+}
+
+test "verdicts on caches" {
+    let f = CacheFacts {}
+    assert judge_cache(.Goes, true, f).verdict == .Goes && judge_cache(.Look, false, f).verdict == .Look
+    assert judge_cache(.Goes, true, CacheFacts { kept: true }).verdict == .Stays
+    assert judge_cache(.Goes, false, CacheFacts { open_app: "Xcode" }) == stays("Xcode is open")
+    assert judge_cache(.Goes, false, CacheFacts { in_use: true }).verdict == .Stays
+    assert judge_cache(.Goes, true, CacheFacts { building: true }).verdict == .Stays && judge_cache(.Goes, false, CacheFacts { building: true }).verdict == .Goes
+    assert judge_cache(.Goes, false, CacheFacts { known: false }).verdict == .Look
+}
+
+test "a link may lead too far" {
+    let home = "/Users/x"
+    for wide in ["/", "/Users/x", "/Users", "/Volumes/ext", "/Users/x/dev", "/Volumes/ext/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
+    for ok in ["/Volumes/ext/caches", "/Users/x/Library/Caches/a", "/Users/x/dev/mine/cache"] { assert !is_too_wide(ok, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
+    assert judge_cache(.Goes, false, CacheFacts { too_wide: true }).verdict == .Stays
+}
+
+test "projects" {
+    assert build_folders("pubspec.yaml") == ["build", ".dart_tool"] && build_folders("next.config.mjs") == [".next"]
+    assert build_folders("Cargo.toml") == ["target"] && build_folders("README.md").is_empty()
+}
+
+test "du and df" {
+    assert read_du("12\t/a b\n") == .Some(12288) && read_du("") is .None && read_du("du: no\n") is .None
+    let head = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+    assert read_df("${head}/dev/disk3s5   482746452 409999380  38281748    92%    /System/Volumes/Data\n") == .Some((38281748 * 1024, 482746452 * 1024))
+    assert read_df("${head}map auto home 10 5 5 50% /My Disk 100%\n") == .Some((5120, 10240)) && read_df("") is .None
+}

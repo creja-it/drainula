@@ -1,0 +1,19 @@
+/// How commands answer: words, or JSON on standard output. 0 is done, 1 refused, 2 misused.
+namespace drainula
+
+@derive(Copy)
+pub struct Reply { pub json: bool }
+
+pub const DONE: u8 = 0
+pub const REFUSED: u8 = 1
+pub const MISUSED: u8 = 2
+
+pub fn out(s: str) needs { std.sys.Stdio } {
+    // Whoever was reading may have left.
+    let _ = try std.sys.Stdio.write_out("$s\n")
+}
+
+pub fn Reply.fail_with(r: Reply, code: u8, msg: str) -> u8 needs { std.sys.Stdio } {
+    if r.json { out("{\"ok\":false,\"error\":${std.json.encode(msg)}}") } else { std.sys.Stdio.eprintln("drainula: ${printable(msg)}") }
+    code
+}

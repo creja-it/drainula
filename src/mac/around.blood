@@ -23,7 +23,7 @@ pub struct Around {
     pub warnings: Vec<str> = []
 }
 
-pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)
     let home = real_path(env, home_path)
     let looks: Vec<str> = []
@@ -82,7 +82,7 @@ pub fn folders_in_force(config: Config, home: str) -> Vec<str> needs { std.sys.F
 }
 
 /// A path in `keep.folders` may go through a link, and the finds are spelled as the disk does.
-priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all = patterns.clone()
     for pattern in patterns {
         let p = expand_home(pattern, home)
@@ -97,7 +97,7 @@ priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> 
 }
 
 /// The folders T3 Code is using, or `.None` when its database is there and any question fails.
-pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
+pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs, Disk } {
     let db = "$home/.t3/userdata/statev2.sqlite"
     let .Some(there) = is_there(db) else { return .None }
     if !there { return .Some([]) }

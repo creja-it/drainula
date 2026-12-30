@@ -10,7 +10,7 @@ priv fn Teller.tell(t: Teller, l: Line) needs { std.sys.Stdio } {
     else if t.steps && l.t == "step" { std.sys.Stdio.eprintln("${l.why}...") }
 }
 
-pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
     if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
     let path = config_path(home)
     // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
@@ -63,13 +63,17 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     for v in [Verdict.Goes, Verdict.Look, Verdict.Stays] {
         for l in told { if l.t == "found" && l.kind != RUNNING && l.verdict == v.word() && !l.id.starts_with("cache:$PROJECT_BUILDS:") { left.push(l.clone()) } }
     }
-    let sizes = std.tasks.for_n_bounded(left.len(), WIDTH) { i =>
-        let size = measure(a.env, left[i].id, left[i].place)
+    let scale = Scale.new()
+    for l in left { scale.add(Wish { id: l.id.clone(), path: l.place.clone(), rank: rank_of(l) }) }
+    scale.close()
+    let sizes = std.sync.Mutex.new(Vec.new<Line>())
+    std.tasks.for_n_unordered(scale.workers, scale.workers) { _ => scale.work(a.env) { size => {
         one.with { mut _ => t.tell(size) }
-        size
-    }
+        sizes.with { mut all => all.push(size.clone()) }
+    } } }
+    scale.put_away()
     std.sync.Mutex.into_inner(move one)
-    for l in sizes { told.push(l.clone()) }
+    for l in std.sync.Mutex.into_inner(move sizes) { told.push(l.clone()) }
     if r.json { out(write_line(done_line())) } else { out(summary(told).trim_end()) }
     DONE
 }
@@ -78,3 +82,6 @@ priv fn say(t: Teller, mut told: Vec<Line>, l: Line) needs { std.sys.Stdio } {
     t.tell(l)
     told.push(l.clone())
 }
+
+/// Those that can go are measured first.
+priv fn rank_of(l: Line) -> u64 { if l.verdict == Verdict.Goes.word() { 1 } else if l.verdict == Verdict.Look.word() { 2 } else { 3 } }

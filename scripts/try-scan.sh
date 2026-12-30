@@ -118,6 +118,12 @@ echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gr
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
 ln -s "$T/moved/DerivedData" "$L/Developer/Xcode/DerivedData"
 ln -s "$HOME" "$L/Caches/Homebrew"
+# Sizes as `du` tells them: a file with two names counts once, one with holes for what it takes, a link
+# inside isn't followed, and a closed folder makes the size a part of the whole.
+G="$HOME/.gradle/caches"; mkdir -p "$G/a/b/c" "$G/empty" "$HOME/.npm/_cacache/closed"
+dd if=/dev/zero of="$G/a/one" bs=1m count=5 2>/dev/null; ln "$G/a/one" "$G/a/b/two"; ln -s "$T/moved" "$G/a/b/c/link"
+dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $(seq 900); do echo "$i" > "$G/a/b/c/a file with a rather long name, so that they do not fit in one answer $i"; done
+echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
 V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
 D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
@@ -276,6 +282,11 @@ check(not any("_npx" in l["place"] or l["place"].endswith((".gradle", "huggingfa
 size = {l["id"]: l for l in lines if l["t"] == "size"}
 check(size["cache:derived-data"]["bytes"] > 3000000, "a cache behind a link is measured where it is")
 check(size["cache:dart-server"]["why"] != "" and size["cache:dart-server"]["bytes"] == 0, "a closed folder says it couldn't be measured")
+import subprocess
+for i in ["cache:gradle:" + H + "/.gradle/caches", "cache:derived-data", "cache:pnpm", "worktree:" + W + "pushed", "worktree:" + W + "con spazi è"]:
+    du = int(subprocess.run(["du", "-skHx", f[i]["place"]], capture_output=True, text=True).stdout.split("\t")[0])
+    check(abs(size[i]["bytes"] - du * 1024) < 1024 and size[i]["why"] == "", f"{i.replace(T, '')}: du says {du} KB, got {size[i]['bytes'] / 1024}")
+check(size["cache:npm"]["bytes"] > 0 and "At least" in size["cache:npm"]["why"], "a folder with a closed one inside says it's only a part")
 check(all(i in size for i in f if not i.startswith("running:")), "every worktree and cache has its size line")
 
 pid = lambda n: open(f"{T}/pid-{n}").read().strip()

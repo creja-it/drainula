@@ -3,5 +3,7 @@ Package {
     version: "0.1.0"
     entry: "drainula.main"
     caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
+    // Questions to macOS that would otherwise take a program each: see src/mac/disk.blood.
+    ffi: Ffi { symbols: ["getattrlist", "getattrlistbulk", "getfsstat", "sysctlbyname"] }
     deps: [Dep { name: "toml", source: .Blood }]
 }

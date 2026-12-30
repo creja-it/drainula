@@ -63,7 +63,11 @@ pub fn ask_git(env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer 
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(path) {
+        if Disk.look_up(path) is .Some(spot) { return spot.path }
+        return path.clone()
+    }
     let a = ask(env, path, "/bin/pwd", ["-P"], 5)
     let line = a.out.strip_suffix("\n") ?? a.out.clone()
     if a.ok && line.starts_with("/") { return line }
@@ -80,9 +84,9 @@ pub fn text_of(path: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text(path) ?? ""
 }
 
-/// The size of a folder, or why it couldn't be measured. A partial size comes with its reason too.
-pub fn measure(env: Vec<str>, id: str, path: str) -> Line needs { std.sys.Process } {
-    let a = ask(env, "/", "du", ["-skHx", path.clone()], 120)
+/// The size of a folder as `du` tells it. A partial size comes with its reason too.
+pub fn ask_du(env: Vec<str>, id: str, path: str) -> Line needs { std.sys.Process } {
+    let a = ask(env, "/", "du", ["-skHx", path.clone()], SIZE_SECONDS)
     if !a.trouble.is_empty() { return size_line(id, 0, "Couldn't be measured: ${a.trouble}") }
     match read_du(a.out) {
         // A folder that can't be opened measures nothing, which isn't the same as being empty.

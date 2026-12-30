@@ -21,7 +21,7 @@ Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything tha
 | Folder | What belongs there |
 |---|---|
 | `src/core` | Decisions. Reads what the system's tools printed, judges, edits the configuration. No effects, tested. |
-| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `du`, `xcrun simctl`, `sqlite3`. |
+| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `xcrun simctl`, `sqlite3`, and asks macOS itself for sizes and paths (`disk.blood`, the only file with calls to C). |
 | `src/app` | The command line. |
 | `window` | The app's window, a package and a program of its own. It starts the command line and reads its answers. |
 
@@ -55,7 +55,7 @@ Never show the command line: only the kind and the folder it works in.
 Found by walking `look.folders` and the folders agents use (`~/.t3/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`,
 those that exist), five levels deep, never into `node_modules`, `.git`, `build` and the like, then `git worktree list --porcelain`
 of each repository found. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
-Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (`pwd -P`; `realpath` keeps the caller's case).
+Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (as `pwd -P` does; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
@@ -103,7 +103,8 @@ A build folder is a find only if git ignores it and has no file of it under cont
 Those inside a worktree aren't finds: they go with it, and would be counted twice.
 `stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`.
-Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
+Sizes are those of `du -skHx`: the space taken on disk, a file with two names once, the link itself followed but not those inside, without leaving the disk. They come from `getattrlistbulk`, which tells many entries at a time, with as many workers as the fast cores, four at most. Each find has a time limit.
+A disk that isn't of this Mac (a network one, or one mounted by a program) could keep whoever asks waiting for ever: there, and where a folder doesn't open by its number, `du` and `pwd -P` are started instead, with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
 
 ## Configuration
 

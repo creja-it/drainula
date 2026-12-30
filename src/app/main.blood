@@ -18,9 +18,9 @@ priv const USAGE: str = """
 
     """
 
-/// Everything the program may touch. There is no network here, and the package's `caps` make the
-/// compiler refuse one.
-priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live }
+/// Everything the program may touch. There is no network here: the package's `caps` make the compiler
+/// refuse one, and its `ffi` names every other call to macOS.
+priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, MacDisk, MacCalls, std.os.Libc }
 
 pub fn main() -> u8 {
     provide { System, std.tasks.PoolTasks } {

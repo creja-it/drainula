@@ -1,0 +1,60 @@
+namespace drainula
+
+priv const DEV: u32 = 7
+
+/// An entry as macOS writes it: how long it is, what was answered, then the answers.
+priv fn entry(mut b: std.bytes.Bytes, common: u32, dev: u32, kind: u32, inode: u64, first: u32, second: u64) {
+    b.push_u32_le(64)
+    b.push_u32_le(common)
+    b.push_u32_le(0)
+    b.push_u32_le(ENTRY_FOLDER)
+    b.push_u32_le(ENTRY_FILE)
+    b.push_u32_le(0)
+    b.push_u64_le(0)
+    b.push_u32_le(dev)
+    b.push_u32_le(kind)
+    b.push_u64_le(inode)
+    b.push_u32_le(first)
+    b.push_u64_le(second)
+    b.push_u32_le(0)
+}
+
+priv const FINE: u32 = 0x8200000B
+
+test "files, folders, second names and other disks" {
+    let b = std.bytes.Bytes.new()
+    entry(mut b, FINE, DEV, 1, 10, 1, 4096)
+    entry(mut b, FINE, DEV, 5, 11, 1, 0)
+    entry(mut b, FINE, DEV, 1, 12, 2, 8192)
+    entry(mut b, FINE, DEV, 2, 13, 3, 0)
+    // Nothing in it, another disk mounted on it, another disk altogether.
+    entry(mut b, FINE, DEV, 2, 14, 0, 0)
+    entry(mut b, FINE, DEV, 2, 15, 3, 1)
+    entry(mut b, FINE, 8, 1, 16, 1, 4096)
+    let f = Folder {}
+    assert read_entries(b.view_of(), 7, DEV, mut f) == b.len()
+    assert f == Folder { bytes: 4096, entries: 7, folders: [Place { inode: 13, entries: 3 }], linked: [Linked { inode: 12, bytes: 8192 }] }
+}
+
+test "what can't be read is said, and never read past the end" {
+    let b = std.bytes.Bytes.new()
+    entry(mut b, FINE + 0x20000000, DEV, 1, 10, 1, 4096)
+    entry(mut b, FINE, DEV, 1, 11, 1, 4096)
+    let f = Folder {}
+    let _ = read_entries(b.view_of(), 2, DEV, mut f)
+    assert f.partial && f.bytes == 4096
+    let g = Folder {}
+    let _ = read_entries(b.view_of(), 3, DEV, mut g)
+    assert g.partial && g.entries == 2
+    let h = Folder {}
+    b.put_u32_le(0, 5000)
+    assert read_entries(b.view_of(), 2, DEV, mut h) == 0 && h.partial
+}
+
+test "disks that aren't of this Mac" {
+    let b = std.bytes.Bytes.zeroed(MOUNT_SIZE * 2)
+    b.put_u32_le(64, 0x1000)
+    b.put_u32_le(88, 0x61612f)
+    b.put_u32_le(MOUNT_SIZE + 88, 0x62622f)
+    assert read_far_folders(b.view_of(), 2) == ["/bb"] && read_far_folders(b.view_of(), 9) == ["/bb"]
+}

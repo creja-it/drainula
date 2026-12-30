@@ -4,14 +4,14 @@ namespace drainula
 /// The folders agents make worktrees in.
 priv const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
 
-pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<str> = []
     for f in AGENT_FOLDERS { if is_there("${a.home}/$f") is .Some(yes) && yes { all.push(real_path(a.env, "${a.home}/$f")) } }
     all
 }
 
 /// The paths of all worktrees, as the disk spells them, and the repositories git couldn't list.
-pub fn list_worktrees(a: Around, w: Walked) -> (Vec<str>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+pub fn list_worktrees(a: Around, w: Walked) -> (Vec<str>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
     let answers = std.tasks.for_n_bounded(w.repositories.len(), WIDTH) { i =>
         // The repository of an orphan is gone: that's for the find to say.
         if is_there(w.repositories[i]) is .Some(yes) && !yes { return (Vec.new<str>(), "") }
@@ -32,7 +32,7 @@ pub fn list_worktrees(a: Around, w: Walked) -> (Vec<str>, Vec<str>) needs { std.
 
 /// The find about the worktree at `path`, spelled as the disk does. `.None` when it isn't one: a main
 /// checkout, a submodule, a plain folder.
-pub fn look_at_worktree(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs } {
+pub fn look_at_worktree(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .None }
     let common = common_folder(dir)
     let branch = read_branch(text_of("$dir/HEAD"))
@@ -72,7 +72,7 @@ priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.s
     .Some(if now > then { (now - then) / 60 } else { 0 })
 }
 
-priv fn ask_inside(a: Around, path: str, dir: str, common: str) -> Inside needs { std.sys.Process, std.sys.Fs } {
+priv fn ask_inside(a: Around, path: str, dir: str, common: str) -> Inside needs { std.sys.Process, std.sys.Fs, Disk } {
     let g = Inside { unpushed: .None, changes: .None, only_here: .None, hidden: .None }
     // A copied or moved folder still points to the first one's place in the repository, and git would
     // answer about that one.

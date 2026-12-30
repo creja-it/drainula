@@ -6,19 +6,40 @@ pub struct Settings { folders: Vec<str> = [], keep_folders: Vec<str> = [], keep_
 /// The lists one adds to by writing, in the order they're shown.
 pub const LISTS: [str; 3] = ["look.folders", "keep.folders", "keep.programs"]
 pub const WAITS: [str; 2] = ["wait.worktree_minutes", "wait.program_hours"]
+pub const KEYS: [str; 6] = ["look.folders", "keep.folders", "keep.programs", "keep.caches", "wait.worktree_minutes", "wait.program_hours"]
+
+/// Whether a key that isn't one of `ours` changed.
+pub fn Settings.differs(a: Settings, b: Settings, ours: Vec<str>) -> bool {
+    let same = [
+        a.folders == b.folders, a.keep_folders == b.keep_folders, a.keep_programs == b.keep_programs, a.keep_caches == b.keep_caches
+        a.minutes == b.minutes, a.hours == b.hours,
+    ]
+    for i in 0..KEYS.len() { if !same[i] && !ours.contains(KEYS[i]) { return true } }
+    false
+}
 
 pub fn read_settings(text: str) -> Option<Settings> {
     let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return .None }
-    if !v.is_object() { return .None }
-    .Some(Settings {
-        folders: list_of(v, LISTS[0]), keep_folders: list_of(v, LISTS[1]), keep_programs: list_of(v, LISTS[2]), keep_caches: list_of(v, "keep.caches")
-        minutes: number_of(v, WAITS[0]).to_i64(), hours: number_of(v, WAITS[1]).to_i64()
-    })
+    let .Some(rows) = v.get_view("settings") else { return .None }
+    let known = Settings {}
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { continue }
+        match text_of(row, "key") {
+            "look.folders" => known.folders = list_of(row)
+            "keep.folders" => known.keep_folders = list_of(row)
+            "keep.programs" => known.keep_programs = list_of(row)
+            "keep.caches" => known.keep_caches = list_of(row)
+            "wait.worktree_minutes" => known.minutes = number_of(row, "value").to_i64()
+            "wait.program_hours" => known.hours = number_of(row, "value").to_i64()
+            _ => {}
+        }
+    }
+    .Some(known)
 }
 
-priv fn list_of(v: std.json.Value, key: str) -> Vec<str> {
+priv fn list_of(row: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    let .Some(all) = v.get_view(key) else { return out }
+    let .Some(all) = row.get_view("value") else { return out }
     for i in 0..all.len() { if all.at_view(i) is .Some(x) && x.as_str() is .Some(text) { out.push(text) } }
     out
 }

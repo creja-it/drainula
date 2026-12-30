@@ -42,6 +42,43 @@ pub fn sum_text(sum: Sum, memory: bool) -> str {
     "${if memory && sum.bytes > 0 { "about " } else { "" }}${size_text(sum.bytes)}"
 }
 
+/// While the scan is on, what isn't measured yet will be.
+pub fn State.sum_so_far(s: State, sum: Sum, memory: bool) -> str { if s.looking() && !s.again && sum.bytes == 0 && sum.unknown > 0 { "measuring…" } else { sum_text(sum, memory) } }
+
+pub fn State.not_measured(s: State, sum: Sum) -> str { if sum.unknown > 0 && sum.bytes > 0 && !s.looking() { "${sum.unknown} not measured" } else { "" } }
+
+pub fn verdict_text(v: Verdict) -> str { match v { .Goes => "Can go", .Look => "Look first", .Stays => "Stays" } }
+
+/// How things stand, for the foot of a page: a word stamped on it when what is on screen isn't the whole
+/// truth, a sentence, and whether there are exact words to open.
+pub struct Status { stamp: str = "", text: str = "", more: bool = false }
+
+pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
+    let missing = s.now.warnings.len() + (if s.now.garbled > 0 { 1 } else { 0 })
+    if s.looking() {
+        let doing = if s.scan_silent() { "Nothing new for a while. Big folders take long, and you can stop." } else if s.step.is_empty() { "Looking…" } else { "${short(s.step, 60)}…" }
+        return Status { stamp: if s.again { "LOOKING AGAIN" } else { "" }, text: if s.again { "This is from before. $doing" } else { doing } }
+    }
+    if s.scan is .Cut { .. } {
+        return if s.again { Status { stamp: "NOT REFRESHED", text: "The new look stopped early, so this is from before.", more: true } }
+        else { Status { stamp: "NOT FINISHED", text: "The look stopped early: something may be missing.", more: true } }
+    }
+    if s.scan is .Stopped {
+        return if s.again { Status { stamp: "NOT REFRESHED", text: "You stopped the new look, so this is from before." } }
+        else { Status { stamp: "NOT FINISHED", text: "You stopped the look: something may be missing." } }
+    }
+    if s.halfway is .Some((gone, all)) { return Status { text: "The window was closed during a drain: $gone of $all had gone, the others are here again." } }
+    if s.stale { return Status { text: "The settings changed: look again to use them." } }
+    if s.behind { return Status { text: "What came back isn't in the lists yet: look again to see it." } }
+    if missing > 0 { return Status { text: "${many(missing, "thing", "things")} couldn't be checked, so something may be missing.", more: true } }
+    let can = s.sum { f => !(f.verdict is .Stays) && (if only is .Some(k) { k == f.kind } else { true }) }
+    if can.count > 0 && s.ticked(only).count == 0 { return Status { text: "Nothing is ticked, so there's nothing to drain." } }
+    Status { text: usual.clone() }
+}
+
+/// With a full stop, which reasons don't always have.
+pub fn ended(s: str) -> str { if s.is_empty() || s.ends_with(".") || s.ends_with("…") { s.clone() } else { "$s." } }
+
 pub fn find_size(f: Find) -> str {
     match f.size {
         .Waiting => "measuring…"
@@ -59,7 +96,7 @@ pub fn counts_text(s: State, kind: Kind) -> str {
     if goes > 0 { parts.push("$goes can go") }
     if look > 0 { parts.push("$look to look at") }
     if stays > 0 { parts.push("$stays ${if stays == 1 { "stays" } else { "stay" }}") }
-    if parts.is_empty() { if s.looking() { "Looking…" } else { "Nothing found" } } else { std.text.join(parts, ", ") }
+    if parts.is_empty() { if s.looking() { "Looking…" } else if s.partial() { "Nothing found before it stopped" } else { "Nothing found" } } else { std.text.join(parts, ", ") }
 }
 
 pub fn kind_count(kind: Kind, n: u64) -> str {

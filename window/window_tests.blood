@@ -17,49 +17,108 @@ test "ticking a row, and one that stays has nothing to press" {
     let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
     press(mut w, mut s, page().child("header").child("WORKTREES"))
     assert s.page is .Worktrees
-    let list = page().child("Kind.Worktree")
+    let list = page().child("Kind.Worktree").child("rows")
     press(mut w, mut s, list.child("w1").child("press"))
-    assert !s.finds[s.index_of("w1") ?? 99].ticked
+    assert !s.now.finds[s.index_of("w1") ?? 99].ticked
     press(mut w, mut s, list.child("w3").child("press"))
-    assert s.finds[s.index_of("w3") ?? 99].ticked
+    assert s.now.finds[s.index_of("w3") ?? 99].ticked
     press(mut w, mut s, list.child("w4").child("press"))
-    assert !s.finds[s.index_of("w4") ?? 99].ticked
+    assert !s.now.finds[s.index_of("w4") ?? 99].ticked
     assert w.rect_of(list.child("w4")) is .Some(_) && w.rect_of(list.child("w4").child("press")) is .None
 }
 
 test "draining asks once, says how it went, and brings a worktree back" {
     let s = some_finds()
     let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
-    press(mut w, mut s, page().child("foot").child("drain"))
+    press(mut w, mut s, page().child("foot").child("drain").child("press"))
     assert s.sheet is .Ask { .. } && s.errands.is_empty()
     // Nothing behind the sheet can be pressed.
     press(mut w, mut s, page().child("header").child("SETUP"))
     assert s.page is .Tonight
     press(mut w, mut s, first_answer())
     assert s.sheet is .None && s.errands.is_empty()
-    press(mut w, mut s, page().child("foot").child("drain"))
-    press(mut w, mut s, paper().child("answers").child("yes"))
+    press(mut w, mut s, page().child("foot").child("drain").child("press"))
+    press(mut w, mut s, paper().child("answers").child("yes").child("press"))
     assert s.drain.running() && s.errands.len() == 1
     for _ in 0..4 { let _ = answer(mut s, 0, "", "") }
     assert s.drain.over
     let _ = answer(mut s, 0, "{\"n\":7,\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\"}", "")
-    press(mut w, mut s, paper().child("list").child("back7").child("back").child("press"))
+    press(mut w, mut s, paper().child("list").child("rows").child("back7").child("back").child("press").child("press"))
     assert s.past[0].back == Back.Asked
 }
 
-test "every page and every trouble can be drawn, also with nothing in it" {
-    for page in [Page.Tonight, Page.Running, Page.Worktrees, Page.Caches, Page.Setup] {
-        for i in 0..5 {
-            let s = if i == 0 { some_finds() } else { State {} }
-            s.page = page
-            if i == 1 { s.start_scan() }
-            if i == 2 { s.scan = .Cut { why: "git stopped answering" } }
-            if i == 3 { s.missing = true }
-            if i == 4 { s.broken = "line 4: expected a whole number" }
-            let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
-            let sh = ui.FakeShell {}
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-            assert w.node_count() > 10
+/// Every state there is a picture of, by its name.
+priv fn states() -> Vec<(str, State)> {
+    let all: Vec<(str, State)> = [("fresh", State {}), ("done", some_finds())]
+    let looking = State {}
+    looking.start_scan()
+    all.push(("looking", looking.clone()))
+    looking.scan_ended(1, "git stopped answering")
+    all.push(("cut", looking))
+    let again = some_finds()
+    again.start_scan()
+    all.push(("again", again.clone()))
+    again.stop_look()
+    all.push(("stopped", again))
+    let warned = some_finds()
+    warned.now.warnings.push("git didn't answer")
+    warned.now.garbled = 2
+    warned.sheet = .Details
+    all.push(("details", warned))
+    all.push(("missing", State { missing: true }))
+    all.push(("dead", State { dead: "Permission denied" }))
+    all.push(("broken", State { broken: "/c/config.toml: line 4: expected a whole number" }))
+    all.push(("unread", State { unread: "It didn't answer.", books: .Failed }))
+    let known = State { settings: .Some(Settings {}), scan: .Done, books: .Read, wrong: ["no", "no", "no", "no", "no", "no"], drafts: ["/", "", ""] }
+    all.push(("no folders", known))
+    let going = some_finds()
+    going.change(.Ask(.None))
+    all.push(("ask", going.clone()))
+    going.change(.Drain)
+    all.push(("draining", going.clone()))
+    for _ in 0..4 { let _ = answer(mut going, 1, "", "it's in use") }
+    all.push(("nothing went", going))
+    all
+}
+
+test "every page can be drawn in every state, at the smallest size too" {
+    let sizes: [(f32, f32); 2] = [(760.0, 560.0), (860.0, 640.0)]
+    for (_, s) in states() {
+        for page in [Page.Tonight, Page.Running, Page.Worktrees, Page.Caches, Page.Setup] {
+            for (width, height) in sizes {
+                let shown = s.clone()
+                shown.page = page
+                let w = ui.Scene.open<Msg>(512, width, height)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(shown, mut sh, ui.OutlineText {}, draw)
+                assert w.node_count() > 10
+            }
         }
     }
+}
+
+test "on the first page nothing moves while the finds come in" {
+    let s = State {}
+    s.start_scan()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let rows = page().child("tonight").child("numbers").child("rows")
+    let places = [w.rect_of(rows), w.rect_of(page().child("tonight").child("flask")), w.rect_of(page().child("foot"))]
+    for next in [some_finds(), State { scan: .Cut { why: "no" }, halfway: .Some((3, 11)) }] {
+        w.invalidate()
+        let _ = w.step_with(next, mut sh, ui.OutlineText {}, draw)
+        assert [w.rect_of(rows), w.rect_of(page().child("tonight").child("flask")), w.rect_of(page().child("foot"))] == places
+    }
+}
+
+test "while it looks again no row can be ticked, and looking can be stopped" {
+    let s = some_finds()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    press(mut w, mut s, page().child("header").child("CACHES"))
+    s.start_scan()
+    press(mut w, mut s, page().child("Kind.Cache").child("rows").child("c1").child("press"))
+    assert s.now.finds[s.index_of("c1") ?? 99].ticked
+    press(mut w, mut s, page().child("foot").child("look").child("press"))
+    assert s.scan is .Stopped && s.again
 }

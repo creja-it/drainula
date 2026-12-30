@@ -13,7 +13,7 @@ priv const TITLES: [(str, str, str); 3] = [
 priv const CACHE_ROWS: u64 = 3
 
 pub fn setup(s: State, mut v: ui.View<Msg>) {
-    v.scroll("setup", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 32.0, top: 4.0, right: 32.0, bottom: 20.0 } }) { mut v =>
+    scrolled(mut v, "setup", .Fill, ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 32.0, top: 4.0, right: 32.0, bottom: MIST + 4.0 } }, PAPER, MIST) { mut v =>
         head(mut v, "ai-head", "TELL IT HOW YOU WORK", false, 0.0)
         let panel = v.style(ui.Style { bg: .Some(PANEL), border_w: 1.0, border: .Some(LINE), radius: 5.0, pad: ui.Insets.xy(14.0, 12.0) })
         v.col("ai", ui.Box { gap: 3.0, style: panel }) { mut v =>
@@ -23,19 +23,39 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
         if s.settings is .Some(known) {
             let lists: [Vec<str>; 3] = [known.folders.clone(), known.keep_folders.clone(), known.keep_programs.clone()]
             for i in 0..3 { list(s, i, lists[i], mut v) }
-            caches(known, mut v)
+            caches(s, known, mut v)
             head(mut v, "waits-head", "HOW LONG BEFORE IT'S FORGOTTEN", false, 0.0)
             wait(mut v, 0, "Worktrees", "Untouched for this long.", s.slides[0] ?? known.minutes, MINUTES)
+            v.col("wait0", ui.Box {}) { mut v => refused(s, 4, mut v) }
             wait(mut v, 1, "Programs", "Running for this long.", s.slides[1] ?? known.hours, HOURS)
-        } else { words(mut v, "reading", "Reading the settings…", 13.0, DIM) }
+            v.col("wait1", ui.Box {}) { mut v => refused(s, 5, mut v) }
+        } else if s.unread.is_empty() { words(mut v, "reading", "Reading the settings…", 13.0, DIM) }
+        else {
+            stamp(mut v, "unread", "THE SETTINGS COULDN'T BE READ", 12.5, INK, LIT, 8)
+            words(mut v, "how", "Nothing was changed. Try again, and if it's the same look at config.toml.", 13.0, BONE)
+            v.row("do", ui.Box { gap: 10.0 }) { mut v => button(mut v, "again", "Try again", .Red, .Settings) }
+            words(mut v, "why", short(s.unread, 200), 12.0, DIM)
+        }
     }
-    line(mut v, "foot-line")
-    v.row("foot", ui.Box { h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
-        words(mut v, "say", if !s.notice.is_empty() { short(s.notice, 130) } else if s.stale { "Saved. The next look uses it." } else { "Changes are saved right away, in config.toml." }, 12.0, if s.notice.is_empty() { DIM } else { EMBER })
-        v.describe_live_polite()
-        if s.stale { button(mut v, "look", "Look again", press_if(!s.looking(), .Plain), .Look) }
+    let now = if !s.notice.is_empty() { s.notice.clone() } else if s.saving() { "Saving…" }
+        else if s.elsewhere { "config.toml was changed outside this window too. This is how it is now." }
+        else if s.wrong.find_index({ w => !w.is_empty() }) is .Some(_) { "Not saved: the reason is next to it." }
+        else if !s.unread.is_empty() && s.settings is .Some(_) { "The settings couldn't be read again, so this is from before." }
+        else if s.saved { "Saved. The next look uses it." } else if s.stale { "The settings changed: look again to use them." } else { "Changes are saved right away, in config.toml." }
+    foot(mut v, Status { text: now }) { mut v =>
+        if !s.unread.is_empty() && s.settings is .Some(_) { button(mut v, "again", "Try again", .Plain, .Settings) }
+        if s.stale || s.looking() { look_button(s, mut v) }
         button(mut v, "file", "Open config.toml", .Plain, .OpenFile)
     }
+}
+
+pub fn folders_field() -> ui.Id { ui.key("root").child("page").child("setup").child("rows").child(LISTS[0]).child("new").child("field") }
+
+/// Why a change was refused, right where it was made.
+priv fn refused(s: State, at: u64, mut v: ui.View<Msg>) {
+    if s.wrong[at].is_empty() { return }
+    words(mut v, "wrong", "Not saved. ${ended(short(at_home(s.wrong[at], s.home), 200))}", 12.5, EMBER)
+    v.describe_live_polite()
 }
 
 priv fn list(s: State, which: u64, values: Vec<str>, mut v: ui.View<Msg>) {
@@ -43,6 +63,7 @@ priv fn list(s: State, which: u64, values: Vec<str>, mut v: ui.View<Msg>) {
     v.col(LISTS[which], ui.Box { gap: 6.0 }) { mut v =>
         head(mut v, "list-head", name, false, 0.0)
         words(mut v, "about", about, 12.0, DIM)
+        if values.is_empty() && which == 0 { words(mut v, "none", "None yet, so no project is looked at. Write one here below.", 13.0, BONE) }
         for value in values {
             v.row("value-$value", ui.Box { h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center }) { mut v =>
                 words(mut v, "text", short(at_home(value, s.home), 90), 13.5, BONE)
@@ -52,14 +73,16 @@ priv fn list(s: State, which: u64, values: Vec<str>, mut v: ui.View<Msg>) {
         v.row("new", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             field(mut v, "field", example, s.drafts[which]) { move text => .Draft { field: which, text } }
             v.on_key(.Enter, ui.Mods {}, .Add(which))
-            button(mut v, "add", "Add", press_if(!s.drafts[which].trim().is_empty(), .Plain), .Add(which))
+            button(mut v, "add", "Add", press_if(!s.drafts[which].trim().is_empty() && !s.saving(), .Plain), .Add(which))
         }
+        refused(s, which, mut v)
     }
 }
 
-priv fn caches(known: Settings, mut v: ui.View<Msg>) {
+priv fn caches(s: State, known: Settings, mut v: ui.View<Msg>) {
     v.col("caches", ui.Box { gap: 6.0 }) { mut v =>
         head(mut v, "caches-head", "ALWAYS KEEP THESE CACHES", false, 0.0)
+        refused(s, 3, mut v)
         for row in 0..(CACHES.len() + CACHE_ROWS - 1) / CACHE_ROWS {
             v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
                 for i in row * CACHE_ROWS..(row + 1) * CACHE_ROWS {
@@ -67,12 +90,12 @@ priv fn caches(known: Settings, mut v: ui.View<Msg>) {
                     let name = CACHES[i]
                     let on = known.keep_caches.contains(name)
                     v.stack(name, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
-                        let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), font: ui.Font.sized(0.0, 0) })
+                        let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), font: ui.Font.sized(0.0, 0) })
                         v.button_box("press", "Keep $name", .Fill, .Fill, bare, .Cache { name: name.clone(), keep: !on })
                         v.describe_switch(on)
                         v.row("row", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                             v.decorative()
-                            tick(mut v, on)
+                            tick(mut v, on, i)
                             words(mut v, "name", name, 13.0, if on { BONE } else { DIM })
                         }
                     }

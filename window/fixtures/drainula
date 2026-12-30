@@ -1,16 +1,26 @@
 #!/bin/sh
 # Stands in for the command line, to try the window without touching anything: it prints the lines of
 # docs/design.md about made-up projects, and only ever writes in $FAKE_HOME.
-# FAKE is what to play: normal, empty, cut, broken, many, slow. PACE is the wait between lines, in seconds.
+# FAKE is what to play, one or more words with commas between them; the file $FAKE_HOME/mode, if there,
+# wins over it, to change the play while the window is open. PACE is the wait between lines, in seconds.
+#   what is found    empty lookonly unmeasured many nofolders
+#   how a scan goes  cut (stops with a reason) nodone (stops saying nothing) error (refuses at once)
+#                    silent (never goes on) garbled (lines nobody can read) warnings slow
+#   settings         broken nosettings (no answer that makes sense) slowconfig deafconfig (never answers)
+#   removals         cleanfail (each refused) cleanhang (never ends) slowclean
+#   coming back      nohistory restorefail restorehang slowrestore
 set -u
 FAKE=${FAKE:-normal}
 PACE=${PACE:-0.08}
 FAKE_HOME=${FAKE_HOME:-${TMPDIR:-/tmp}/drainula-fake}
 mkdir -p "$FAKE_HOME"
+[ -f "$FAKE_HOME/mode" ] && FAKE=$(cat "$FAKE_HOME/mode")
+plays() { case ",$FAKE," in *",$1,"*) return 0;; esac; return 1; }
+forever() { while :; do sleep 1; done; }
 gone="$FAKE_HOME/gone"; past="$FAKE_HOME/history"; conf="$FAKE_HOME/config"
 touch "$gone" "$past"
 [ -f "$conf" ] || printf '%s\n' 'look.folders|/Users/sam/Developer' 'look.folders|/Volumes/work/projects' 'keep.folders|*-routine-*' 'keep.caches|npm' 'wait.worktree_minutes|120' 'wait.program_hours|6' >"$conf"
-[ "$FAKE" = slow ] && PACE=0.6
+plays slow && PACE=0.6
 
 GB=1000000000; MB=1000000
 
@@ -44,41 +54,58 @@ goes|cache:device-support:/Users/sam/Library/Developer/Xcode/iOS DeviceSupport/i
 look|cache:huggingface|cache|Hugging Face models|/Users/sam/.cache/huggingface/hub|Downloading them again takes long|$((9100 * MB))
 stays|cache:npm|cache|npm|/Users/sam/.npm/_cacache|You asked to keep it|$((2200 * MB))
 LIST
-  if [ "$FAKE" = many ]; then
+  if plays many; then
     i=0
     while [ $i -lt 500 ]; do
       case $((i % 5)) in 0|1) v=goes; w='Every commit is on the remote';; 2) v=look; w='Only lockfiles changed, and git has never seen them on any remote or in any main branch';; *) v=stays; w='12 commits are only here';; esac
-      n="a-repository-with-a-rather-long-name / feature-$i-that-explains-everything-it-does-in-its-own-branch-name-up-to-the-very-end"
+      n="a-repository-with-a-rather-long-name / feature-$i-that-explains-everything-it-does-in-its-own-branch-name-up-to-the-very-end-$i"
       echo "$v|worktree:$t/many/$i|worktree|$n|$t/a-repository-with-a-rather-long-name/feature-$i-that-explains-everything|$w|$((i * 7 * MB + 9 * MB))"
       i=$((i + 1))
     done
   fi
 }
 
-list() { finds | while IFS='|' read -r v id rest; do grep -qxF -- "$id" "$gone" || printf '%s|%s|%s\n' "$v" "$id" "$rest"; done; }
+list() { finds | chosen | while IFS='|' read -r v id rest; do grep -qxF -- "$id" "$gone" || printf '%s|%s|%s\n' "$v" "$id" "$rest"; done; }
 
-complain() { echo "drainula: config.toml, line 4: wait.worktree_minutes must be between 30 and 10080, not 5" >&2; }
+chosen() {
+  if plays lookonly; then grep -v '^goes'; elif plays nofolders; then grep -v '|worktree|'; elif plays unmeasured; then sed -E '/\|running\|/!s/[0-9]+$/?/'; else cat; fi
+}
+
+# What went since the beginning is free now.
+free() { finds | while IFS='|' read -r v id k n p w b; do [ "$k" != running ] && [ "$b" != '?' ] && grep -qxF -- "$id" "$gone" && echo "$b"; done | awk '{ s += $1 } END { printf "%.0f", 36000000000 + s }'; }
+
+refuse() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 1; }
 
 scan() {
-  [ "$FAKE" = broken ] && { complain; exit 1; }
-  say disk "" "" "" "" "" "" $((36 * GB)) $((460 * GB))
-  step "Looking for what is running"
-  if [ "$FAKE" = empty ]; then sleep 1; say 'done' "" "" "" "" "" "" 0 0; return; fi
+  plays broken && refuse "$HOME/.config/drainula/config.toml: line 4, column 20: expected a value"
+  say disk "" "" "" "" "" "" "$(free)" $((460 * GB))
+  step "Looking at what is running"
+  plays error && refuse "HOME doesn't say where your home is"
+  if plays empty; then sleep 1; say 'done' "" "" "" "" "" "" 0 0; return; fi
   all=$(list)
-  pause=$PACE; [ "$FAKE" = many ] && pause=0
+  pause=$PACE; plays many && pause=0
+  was=running
   echo "$all" | while IFS='|' read -r v id k n p w b; do
     [ "$k" = running ] || b=0
+    [ "$k" = "$was" ] || { [ "$k" = worktree ] && step "Looking for worktrees"; [ "$k" = cache ] && step "Looking at caches"; was=$k; }
     say found "$id" "$k" "$v" "$n" "$p" "$w" "$b" 0
     [ $pause = 0 ] || sleep "$pause"
   done
-  [ "$FAKE" = cut ] && { echo "drainula: git stopped answering" >&2; exit 1; }
-  step "Measuring worktrees and caches"
+  plays garbled && printf '%s\n' '{"t":"found","id":"worktree:/half' 'Segmentation fault'
+  plays cut && { echo "drainula: git stopped answering" >&2; exit 1; }
+  plays nodone && exit 0
+  plays silent && forever
+  step "Measuring"
   echo "$all" | while IFS='|' read -r v id k n p w b; do
     [ "$k" = running ] && continue
     if [ "$b" = '?' ]; then say size "$id" "$k" "$v" "$n" "$p" "It took too long" 0 0; else say size "$id" "$k" "$v" "$n" "$p" "" "$b" 0; fi
     [ $pause = 0 ] || sleep "$pause"
   done
-  say warning "" "" "" "" "" "xcrun didn't answer, so old simulators weren't looked for." 0 0
+  if plays warnings; then
+    say warning "" "" "" "" "" "Git couldn't list the worktrees of notes" 0 0
+    say warning "" "" "" "" "" "lsof didn't answer in 20 seconds, so a folder in use can't be told from another" 0 0
+    say warning "" "" "" "" "" "The T3 Code database is locked, so its threads weren't asked" 0 0
+  fi
   say 'done' "" "" "" "" "" "" 0 0
 }
 
@@ -91,6 +118,9 @@ clean() {
 $row
 ROW
   step "Checking $n again"; sleep "$PACE"
+  plays slowclean && sleep 2
+  plays cleanhang && forever
+  plays cleanfail && { say kept "$id" "$k" stays "$n" "$p" "A program is using it now" 0 0; exit 1; }
   case $id in
     */dark-mode) say kept "$id" "$k" stays "$n" "$p" "2 files changed since you looked" 0 0; exit 1;;
     running:513:*) say kept "$id" "$k" look "$n" "$p" "It's still there after 10 seconds" 0 0; exit 1;;
@@ -105,9 +135,12 @@ ROW
 restore() {
   row=$(sed -n "${1}p" "$past")
   sleep "$PACE"
+  plays slowrestore && sleep 3
+  plays restorehang && forever
+  plays restorefail && refuse "Git couldn't make it again: its repository isn't there any more"
   case $row in
-    *pricing*) echo "drainula: there's a folder there already" >&2; exit 1;;
-    '') echo "drainula: nothing has that number" >&2; exit 1;;
+    *pricing*) refuse "There's a folder there already. Move it away first";;
+    '') refuse "Nothing has that number";;
   esac
   id=$(echo "$row" | sed 's/.*"id":"\([^"]*\)".*/\1/')
   grep -vxF -- "$id" "$gone" >"$gone.new"; mv "$gone.new" "$gone"
@@ -118,13 +151,18 @@ listed() { # a list of the configuration, as JSON
 }
 
 config() {
-  [ "$FAKE" = broken ] && { complain; exit 1; }
+  plays deafconfig && forever
+  plays slowconfig && sleep 2
+  plays nosettings && { echo "Illegal instruction" >&2; exit 132; }
+  plays broken && refuse "$HOME/.config/drainula/config.toml: line 4, column 20: expected a value"
   case $1 in
     list)
-      printf '{"look.folders":[%s],"keep.folders":[%s],"keep.programs":[%s],"keep.caches":[%s],"wait.worktree_minutes":%s,"wait.program_hours":%s}\n' \
-        "$(listed look.folders)" "$(listed keep.folders)" "$(listed keep.programs)" "$(listed keep.caches)" \
-        "$(awk -F'|' '$1 == "wait.worktree_minutes" { print $2 }' "$conf")" "$(awk -F'|' '$1 == "wait.program_hours" { print $2 }' "$conf")";;
-    add) case $3 in /|'~'|/System|/Library|/Users|/Volumes) echo "drainula: look.folders can't be $3 itself: it's too much" >&2; exit 1;; esac; echo "$2|$3" >>"$conf";;
+      printf '{"ok":true,"file":"%s","settings":[' "$conf"
+      plays nofolders && sed -i '' '/^look.folders/d' "$conf"
+      for k in look.folders keep.folders keep.programs keep.caches; do printf '{"key":"%s","value":[%s],"type":"list","about":""},' $k "$(listed $k)"; done
+      printf '{"key":"wait.worktree_minutes","value":%s,"type":"integer","min":30,"max":10080,"about":""},' "$(awk -F'|' '$1 == "wait.worktree_minutes" { print $2 }' "$conf")"
+      printf '{"key":"wait.program_hours","value":%s,"type":"integer","min":1,"max":168,"about":""}]}\n' "$(awk -F'|' '$1 == "wait.program_hours" { print $2 }' "$conf")";;
+    add) case $3 in /|'~'|/System|/Library|/Users|/Volumes) refuse "$2: $3 is too much to look through";; esac; echo "$2|$3" >>"$conf";;
     remove) grep -vxF -- "$2|$3" "$conf" >"$conf.new"; mv "$conf.new" "$conf";;
     set) grep -v "^$2|" "$conf" >"$conf.new"; echo "$2|$3" >>"$conf.new"; mv "$conf.new" "$conf";;
   esac
@@ -134,7 +172,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
   scan) scan;;
   clean) clean "$@";;
-  history) cat "$past";;
+  history) plays nohistory && exit 1; cat "$past";;
   restore) restore "$@";;
   config) config "$@";;
   *) echo "usage: drainula scan" >&2; exit 2;;

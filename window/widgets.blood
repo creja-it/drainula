@@ -59,20 +59,33 @@ pub fn press_if(on: bool, how: Press) -> Press { if on { how } else { .Off } }
 
 pub fn button(mut v: ui.View<Msg>, key: str, text: str, how: Press, move msg: Msg) {
     let red = how is .Red
-    let face = if red { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let base = ui.Style { pad: ui.Insets.xy(14.0, 8.0), radius: 4.0, font: ui.Font.sized(12.5, face) }
-    if how is .Off {
-        let off = v.style(ui.Style { bg: .Some(PANEL), color: .Some(DIM.with_alpha(0.55)), ..base })
-        v.text_box(key, text, .Hug, .Hug, off)
-        v.describe(ui.DISABLED, "")
-        return
+    let off = how is .Off
+    let font = ui.Font.aligned(12.5, if red { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+    let w = std.f32.ceil(v.measure_text(text, font)) + 28.0
+    let hot = !off && v.is_hovered(v.scope_id().child(key).child("press"))
+    let ink = if off { LINE.with_alpha(0.35) } else if red { if hot { HOT } else { INK } } else if hot { LINE } else { RAISED }
+    let written = v.style(ui.Style { font, color: .Some(if off { DIM.with_alpha(0.7) } else if red { LIT } else { BONE }) })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let high = BUTTON_H.to_f64()
+        fill(mut v, inked(box_shape(1.5, 1.5, w.to_f64() - 3.0, high - 3.0), 2.0, 0.0, text.len() + 3), Point { x: w.to_f64() / 2.0, y: high / 2.0 }, 1.0, ink)
+        if off {
+            v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.text_box("text", text, .Fill, .Hug, written)
+                v.describe(ui.DISABLED, "")
+            }
+            return
+        }
+        // Pressed, or reached with the keyboard, it's darker.
+        let over = v.style(ui.Style { pressed_bg: .Some(PAPER.with_alpha(0.28)), ..bare() })
+        v.button_box("press", text, .Fill, .Fill, over, move msg)
+        v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text_box("text", text, .Fill, .Hug, written)
+        }
     }
-    let style = v.style(ui.Style {
-        bg: .Some(if red { INK } else { RAISED }), hover_bg: .Some(if red { ui.Color.srgb(238, 48, 76, 1.0) } else { LINE })
-        color: .Some(if red { ui.Color.srgb(255, 255, 255, 1.0) } else { BONE }), ..base
-    })
-    v.button_box(key, text, .Hug, .Hug, style, move msg)
 }
+priv const BUTTON_H: f32 = 32.0
+priv const HOT: ui.Color = ui.Color.srgb(196, 24, 50, 1.0)
 
 /// A button with a symbol instead of words, which `about` says.
 pub fn symbol_button(mut v: ui.View<Msg>, key: str, symbol: str, about: str, move msg: Msg) {
@@ -86,12 +99,60 @@ pub fn symbol_button(mut v: ui.View<Msg>, key: str, symbol: str, about: str, mov
     }
 }
 
-/// The box of a row that can be ticked. The row is what is pressed.
-pub fn tick(mut v: ui.View<Msg>, on: bool) {
-    let style = v.style(ui.Style { radius: 3.0, border_w: 1.5, border: .Some(if on { INK } else { DIM }), bg: .Some(if on { INK } else { ui.Color.clear() }) })
-    v.row("box", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style }) { mut v =>
+/// The box of a row that can be ticked, drawn by the same hand; `seed` makes it a little unlike the next
+/// one. The row is what is pressed.
+pub fn tick(mut v: ui.View<Msg>, on: bool, seed: u64) {
+    v.stack("box", ui.Box { w: .Fixed { pt: TICK }, h: .Fixed { pt: TICK } }) { mut v =>
         v.decorative()
-        if on { v.system_symbol("mark", "checkmark", 12.0, 9.0, 2, .Color { color: PAPER }) }
+        let side = TICK.to_f64()
+        let outer = rough_box(side, 1.0, seed)
+        if on { fill(mut v, outer, Point { x: side / 2.0, y: side / 2.0 }, 1.0, INK) } else { ring(mut v, outer, rough_box(side, 2.8, seed), DIM) }
+        if on {
+            v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("mark", "checkmark", 12.0, 9.5, 3, .Color { color: LIT }) }
+        }
+    }
+}
+priv const TICK: f32 = 17.0
+
+/// Only what is between two outlines of as many points: filled one over the other, they'd show through
+/// when the row is faded.
+priv fn ring(mut v: ui.View<Msg>, outer: Vec<Point>, inner: Vec<Point>, color: ui.Color) {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(outer.len() * 2)
+    for i in 0..outer.len() {
+        let j = (i + 1) % outer.len()
+        tris.push(tri(outer[i], outer[j], inner[j], color))
+        tris.push(tri(outer[i], inner[j], inner[i], color))
+    }
+    v.tris(tris)
+}
+
+priv fn tri(a: Point, b: Point, c: Point, color: ui.Color) -> ui.engine.TriInst {
+    ui.engine.tri_inst(a.x.to_f32(), a.y.to_f32(), b.x.to_f32(), b.y.to_f32(), c.x.to_f32(), c.y.to_f32(), color, color, color, 1.0, ui.engine.NO_CLIP, ALL_EDGES)
+}
+
+/// How much of the end of a list is misted over.
+pub const MIST: f32 = 34.0
+
+/// A list that shows there's more below: its last `mist` points fade into the `paper`. Give it as
+/// much empty room at its bottom, so that once it's scrolled to the end nothing is faded any more; and no
+/// mist when all of it can be seen.
+pub fn scrolled(mut v: ui.View<Msg>, key: str, h: ui.Sizing, inside: ui.Box, paper: ui.Color, mist: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { h }) { mut v =>
+        v.scroll("rows", inside) { mut v => body(mut v) }
+        if mist <= 0.0 { return }
+        v.col("mist", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            let style = v.style(ui.Style { gradient: .Some(ui.Gradient { from: paper.with_alpha(0.0), to: paper, vertical: true }) })
+            v.rect("fade", ui.Box { h: .Fixed { pt: mist }, style })
+        }
+    }
+}
+
+/// The upper edge of a sheet, `w` wide and `pad` above what is being declared: torn, and wet with ink.
+pub fn torn(mut v: ui.View<Msg>, w: f64, pad: f64) {
+    v.stack("torn", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.decorative()
+        fill(mut v, inked(box_shape(-pad, -pad - 3.0, w, 6.0), 2.4, 0.0, 11), Point { x: w / 2.0 - pad, y: -pad }, 1.0, INK)
     }
 }
 

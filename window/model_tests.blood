@@ -43,7 +43,7 @@ test "a scan ticks what can go and nothing else" {
     assert s.after() == 48_000_000_000
     assert s.level() == 0.25
     // Biggest first, once they're all measured.
-    assert s.finds[0].id == "c1"
+    assert s.now.finds[0].id == "c1"
 }
 
 test "a word nobody knows is no permission" {
@@ -52,7 +52,7 @@ test "a word nobody knows is no permission" {
     s.take(found("w1", "worktree", "sure", 0))
     s.take(found("x1", "volume", "goes", 0))
     s.tick("w1")
-    assert s.finds.len() == 1 && s.finds[0].verdict is .Stays && !s.finds[0].ticked
+    assert s.now.finds.len() == 1 && s.now.finds[0].verdict is .Stays && !s.now.finds[0].ticked
 }
 
 test "what stays can't be ticked, and what was unticked stays so at the next scan" {
@@ -63,21 +63,26 @@ test "what stays can't be ticked, and what was unticked stays so at the next sca
     s.start_scan()
     s.take(found("w1", "worktree", "goes", 0))
     s.take(found("w2", "worktree", "goes", 0))
+    s.take(told("done", "", "", 0, 0))
     assert s.ticked(.None).count == 1
     s.tick("w1")
     s.start_scan()
     s.take(found("w1", "worktree", "goes", 0))
+    s.take(told("done", "", "", 0, 0))
     assert s.ticked(.None).count == 1
 }
 
 test "a tick doesn't outlive the verdict it was given to" {
-    let s = some_finds()
-    s.tick("w3")
-    assert s.finds[s.index_of("w3") ?? 99].ticked
+    let s = State {}
+    s.start_scan()
+    s.take(found("w1", "worktree", "goes", 0))
     s.take(found("w3", "worktree", "look", 0))
-    assert !s.finds[s.index_of("w3") ?? 99].ticked
+    s.tick("w3")
+    assert s.now.finds[s.index_of("w3") ?? 99].ticked
+    s.take(found("w3", "worktree", "look", 0))
+    assert !s.now.finds[s.index_of("w3") ?? 99].ticked
     s.take(found("w1", "worktree", "look", 0))
-    assert !s.finds[s.index_of("w1") ?? 99].ticked
+    assert !s.now.finds[s.index_of("w1") ?? 99].ticked
 }
 
 test "a scan without its last line was cut short" {
@@ -86,7 +91,7 @@ test "a scan without its last line was cut short" {
     s.take(found("w1", "worktree", "goes", 0))
     s.scan_ended(1, "git stopped answering")
     assert s.scan is .Cut { why } && why == "git stopped answering"
-    assert s.finds.len() == 1 && s.finds[0].size is .Unknown
+    assert s.now.finds.len() == 1 && s.now.finds[0].size is .Unknown
     // And one that got to its end wasn't, whatever its code.
     let done = some_finds()
     done.scan_ended(1, "")
@@ -165,24 +170,61 @@ test "one that is there again isn't offered back" {
     let _ = answer(mut s, 0, HISTORY, "")
     assert s.drained().is_empty()
     s.start_scan()
+    s.take(told("done", "", "", 0, 0))
     assert s.drained().len() == 1
 }
 
-priv const LISTED: str = "{\"look.folders\":[\"/Users/sam/Developer\"],\"keep.folders\":[],\"keep.programs\":[],\"keep.caches\":[\"npm\"],\"wait.worktree_minutes\":120,\"wait.program_hours\":6}"
+/// As `drainula config list --json` answers.
+pub fn listed(folder: str, minutes: i64) -> str {
+    "{\"ok\":true,\"file\":\"/c\",\"settings\":[{\"key\":\"look.folders\",\"value\":[\"$folder\"],\"type\":\"list\",\"about\":\"\"},{\"key\":\"keep.caches\",\"value\":[\"npm\"],\"type\":\"list\",\"about\":\"\"},{\"key\":\"wait.worktree_minutes\",\"value\":$minutes,\"type\":\"integer\",\"min\":30,\"max\":10080,\"about\":\"\"}]}"
+}
+priv fn no_because(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}\n" }
 
 test "a change goes through the command line, and is read back" {
     let s = State {}
     s.errands.push(.Settings)
-    let _ = answer(mut s, 0, LISTED, "")
+    let _ = answer(mut s, 0, listed("/Users/sam/Developer", 120), "")
     assert s.settings is .Some(known) && known.keep_caches == ["npm"] && known.minutes == 120
     s.change(.Draft { field: 1, text: " *-routine-* " })
     s.change(.Add(1))
     assert answer(mut s, 0, "", "") == ["config", "add", "keep.folders", "*-routine-*", "--json"]
     assert s.stale && s.drafts[1].is_empty()
-    assert answer(mut s, 0, LISTED, "") == ["config", "list", "--json"]
+    assert answer(mut s, 0, listed("/Users/sam/Developer", 120), "") == ["config", "list", "--json"]
     s.change(.Cache { name: "npm", keep: false })
-    assert answer(mut s, 1, "", "no") == ["config", "remove", "keep.caches", "npm", "--json"]
-    assert s.notice == "no"
+    assert answer(mut s, 1, no_because("no"), "") == ["config", "remove", "keep.caches", "npm", "--json"]
+    assert s.wrong[3] == "no"
+}
+
+test "a refused value is said next to its field, and what was typed is still there" {
+    let s = State {}
+    s.change(.Draft { field: 0, text: "/" })
+    s.change(.Add(0))
+    assert s.saving()
+    let _ = answer(mut s, 1, no_because("look.folders: / is too much"), "")
+    assert s.wrong[0] == "/ is too much" && s.drafts[0] == "/" && !s.saving() && !s.stale
+    // Written again, it's another value.
+    s.change(.Draft { field: 0, text: "/a" })
+    assert s.wrong[0].is_empty()
+    s.change(.Slide { which: 1, value: 12 })
+    s.change(.Slid(s.slide_turn))
+    s.errands.retain { e => e is .Change { .. } }
+    let _ = answer(mut s, 1, no_because("no"), "")
+    assert s.slides[1] is .None && s.wrong[5] == "no"
+}
+
+test "a change made by someone else is told from one's own" {
+    let s = State {}
+    s.errands.push(.Settings)
+    let _ = answer(mut s, 0, listed("/a", 120), "")
+    s.change(.Slide { which: 0, value: 240 })
+    s.change(.Slid(s.slide_turn))
+    let _ = answer(mut s, 0, "", "")
+    let _ = answer(mut s, 0, listed("/a", 240), "")
+    assert !s.elsewhere
+    s.page = .Setup
+    s.change(.Front(true))
+    let _ = answer(mut s, 0, listed("/b", 240), "")
+    assert s.elsewhere && s.stale
 }
 
 test "a slider is saved once, when it's still" {
@@ -194,18 +236,144 @@ test "a slider is saved once, when it's still" {
     s.change(.Slid(2))
     assert answer(mut s, 0, "", "") == ["config", "set", "wait.worktree_minutes", "480", "--json"]
     assert s.slides[0] is .Some(480)
-    let _ = answer(mut s, 0, LISTED, "")
+    let _ = answer(mut s, 0, listed("/Users/sam/Developer", 120), "")
     assert s.slides[0] is .None
 }
 
 test "a configuration with a mistake is said, and forgotten once it's right" {
     let s = State {}
     s.errands.push(.Settings)
-    let _ = answer(mut s, 1, "", "line 4: expected a whole number")
-    assert s.broken == "line 4: expected a whole number"
+    let _ = answer(mut s, 1, no_because("/c/config.toml: line 4, column 9: expected a whole number"), "")
+    assert file_and_reason(s.broken) == ("/c/config.toml", "line 4, column 9: expected a whole number")
     s.errands.push(.Settings)
-    let _ = answer(mut s, 0, LISTED, "")
+    let _ = answer(mut s, 0, listed("/a", 120), "")
     assert s.broken.is_empty()
+}
+
+test "settings that can't be read aren't settings with a mistake" {
+    let answers: [(i64, str); 3] = [(127, ""), (0, "what?"), (1, "")]
+    for (code, printed) in answers {
+        let s = State {}
+        s.errands.push(.Settings)
+        let _ = answer(mut s, code, printed, "drainula: bad luck")
+        assert s.broken.is_empty() && s.unread == "bad luck"
+        s.change(.Settings)
+        assert s.unread.is_empty() && s.errands.len() == 1
+    }
+}
+
+test "a new look keeps the old finds until it's whole, and nothing can be changed meanwhile" {
+    let s = some_finds()
+    s.start_scan()
+    s.take(told("disk", "", "", 50, 100))
+    s.take(found("n1", "worktree", "goes", 0))
+    assert s.now.finds.len() == 6 && s.now.free == 50
+    assert !s.can_drain(.None)
+    s.tick("w1")
+    assert s.now.finds[s.index_of("w1") ?? 99].ticked
+    s.change(.Ask(.None))
+    assert s.sheet is .None
+    assert s.status(.None, "").stamp == "LOOKING AGAIN"
+    s.take(told("done", "", "", 0, 0))
+    assert s.now.finds.len() == 1 && s.now.free == 50 && s.can_drain(.None) && s.status(.None, "").stamp.is_empty()
+}
+
+test "a new look cut short leaves the old finds, said to be old" {
+    let s = some_finds()
+    s.start_scan()
+    s.take(found("n1", "worktree", "goes", 0))
+    s.scan_ended(1, "drainula: git stopped answering")
+    assert s.now.finds.len() == 6 && s.can_drain(.None) && !s.partial()
+    assert s.status(.None, "").stamp == "NOT REFRESHED" && s.status(.None, "").more
+    // Half a look, instead, gives way to any newer one.
+    let half = State {}
+    half.start_scan()
+    half.take(found("w1", "worktree", "goes", 0))
+    half.stop_look()
+    assert half.partial() && half.status(.None, "").stamp == "NOT FINISHED"
+    half.start_scan()
+    half.take(found("w2", "worktree", "goes", 0))
+    half.take(found("w3", "worktree", "goes", 0))
+    half.stop_look()
+    assert half.partial() && half.now.finds.len() == 2
+}
+
+test "an engine that can't start is no scan cut short" {
+    let s = State {}
+    s.start_scan()
+    s.scan_ended(126, "sh: drainula: Permission denied")
+    assert s.dead == "sh: drainula: Permission denied"
+    s.start_scan()
+    assert s.dead.is_empty()
+    s.take(told("step", "", "Looking", 0, 0))
+    s.scan_ended(137, "")
+    assert s.dead.is_empty() && s.partial()
+    s.start_scan()
+    s.scan_says("{\"ok\":false,\"error\":\"no home\"}")
+    s.scan_ended(1, "")
+    assert s.scan is .Cut { why } && why == "no home"
+}
+
+test "what couldn't be read, checked or measured is said, and never counts as nothing" {
+    let s = State {}
+    s.start_scan()
+    s.scan_says("{\"t\":\"found\",")
+    s.take(told("warning", "", "git didn't answer", 0, 0))
+    s.take(found("p1", "running", "goes", 0))
+    s.take(found("c1", "cache", "goes", 0))
+    assert s.sum_so_far(s.can_go(), false) == "measuring…"
+    s.take(told("done", "", "", 0, 0))
+    assert s.now.garbled == 1 && s.status(.None, "").more
+    assert s.status(.None, "").text == "2 things couldn't be checked, so something may be missing."
+    for f in s.now.finds { assert find_size(f) == "size unknown" }
+    assert headline(s) == "2 can go" && s.sum_so_far(s.can_go(), false) == "size unknown"
+}
+
+test "silence is said, and nothing is waited for without a way out" {
+    let s = State {}
+    s.start_scan()
+    for _ in 0..200 { s.beat() }
+    assert s.scan_silent()
+    s.scan_says(std.json.encode(told("step", "", "Measuring", 0, 0)))
+    assert !s.scan_silent()
+    s.errands.push(.Settings)
+    let _ = s.next_errand()
+    for _ in 0..100 { s.beat() }
+    assert s.errand_lost() && !s.errand_silent()
+    s.leave()
+    assert !s.unread.is_empty() && s.busy is .None
+}
+
+test "a removal that never ends can be left, and the others don't begin" {
+    let s = some_finds()
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    let _ = s.next_errand()
+    for _ in 0..200 { s.beat() }
+    assert s.errand_silent() && !s.errand_lost()
+    s.change(.Leave)
+    assert s.drain.over && s.drain.items[0].end is .Kept { .. } && s.drain.items[1].end is .Skipped
+}
+
+test "a drain says the space before it, and after it once it's measured again" {
+    let s = some_finds()
+    s.change(.Ask(.Some(.Cache)))
+    s.change(.Drain)
+    let _ = answer(mut s, 0, "", "")
+    assert s.drain.over && s.drain.before == 36_000_000_000 && s.drain.after == 0
+    s.start_scan()
+    s.take(told("disk", "", "", 44_000_000_000, 460_000_000_000))
+    assert s.drain.after == 44_000_000_000
+}
+
+test "a history that can't be read isn't an empty one" {
+    let s = State {}
+    s.errands.push(.History)
+    let _ = answer(mut s, 1, "", "")
+    assert s.books is .Failed
+    s.change(.Books)
+    let _ = answer(mut s, 0, "", "")
+    assert s.books is .Read && s.past.is_empty()
 }
 
 test "words and numbers" {

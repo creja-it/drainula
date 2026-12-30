@@ -48,6 +48,24 @@ pub fn box_shape(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
     [Point { x, y }, Point { x: x + w, y }, Point { x: x + w, y: y + h }, Point { x, y: y + h }]
 }
 
+/// A square `side` wide, `inset` points smaller all around, with three points a side: there may be hundreds.
+pub fn rough_box(side: f64, inset: f64, seed: u64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let far = side - inset
+    let step = (far - inset) / 3.0
+    for i in 0..12 {
+        let t = inset + step * (i % 3).to_f64()
+        let p = match i / 3 {
+            0 => Point { x: t, y: inset }
+            1 => Point { x: far, y: t }
+            2 => Point { x: side - t, y: far }
+            _ => Point { x: inset, y: side - t }
+        }
+        out.push(Point { x: p.x + hash(i, seed) * 0.7, y: p.y + hash(i + 40, seed) * 0.7 })
+    }
+    out
+}
+
 /// The flask drinks are kept in: `FLASK_W` by `FLASK_H`, a short neck on a round belly.
 pub const FLASK_W: f64 = 150.0
 pub const FLASK_H: f64 = 210.0

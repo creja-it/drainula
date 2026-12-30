@@ -18,13 +18,17 @@ REAL_HOME=$("$PY" -c 'import os, pwd; print(os.path.realpath(pwd.getpwuid(os.get
 
 T=$(cd "$(mktemp -d)" && pwd -P)
 finish() {
+  local code=$?
+  # Whatever fails here, the rest has to be tidied up too.
+  set +e
   # INT for the one that doesn't listen to TERM.
   cat "$T"/*/pids 2>/dev/null | while read -r p; do kill -TERM "$p" 2>/dev/null || true; kill -INT "$p" 2>/dev/null || true; done
   mount | grep -F " on $T/" | sed "s/ on .*//" | while read -r d; do hdiutil detach -quiet -force "$d" 2>/dev/null || true; done
-  if mount | grep -qF " on $T/"; then echo "a disk image is still mounted in $T" >&2; return; fi
+  if mount | grep -qF " on $T/"; then echo "a disk image is still mounted in $T" >&2; exit 1; fi
   chflags -R nouchg "$T" 2>/dev/null || true
   chmod -R u+rwx "$T" 2>/dev/null || true
   rm -rf "$T"
+  exit "$code"
 }
 trap finish EXIT
 

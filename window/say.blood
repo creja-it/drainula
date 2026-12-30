@@ -53,7 +53,7 @@ pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
         return if s.again { Status { stamp: "NOT REFRESHED", text: "You stopped the new look, so this is from before." } }
         else { Status { stamp: "NOT FINISHED", text: "You stopped the look: something may be missing." } }
     }
-    if s.halfway is .Some((gone, all)) { return Status { text: "The window was closed during a drain: $gone of $all had gone, the others are here again." } }
+    if s.halfway is .Some((gone, all)) { return Status { text: "The window was closed during a drain: $gone of $all had gone by then, the others are here again." } }
     if s.stale { return Status { text: "The settings changed: look again to use them." } }
     if s.behind { return Status { text: "What came back isn't in the lists yet: look again to see it." } }
     if missing > 0 { return Status { text: "${many(missing, "thing", "things")} couldn't be checked, so something may be missing.", more: true } }

@@ -33,8 +33,10 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
         else {
             stamp(mut v, "unread", "THE SETTINGS COULDN'T BE READ", 12.5, INK, LIT, 8)
             words(mut v, "how", "Nothing was changed. Try again, and if it's the same look at config.toml.", 13.0, BONE)
-            v.row("do", ui.Box { gap: 10.0 }) { mut v => button(mut v, "again", "Try again", .Red, .Settings) }
-            words(mut v, "why", short(s.unread, 200), 12.0, DIM)
+            v.row("do", ui.Box { gap: 10.0 }) { mut v =>
+                button(mut v, "again", "Try again", .Red, .Settings)
+                button(mut v, "more", "Details", .Plain, .Details)
+            }
         }
     }
     let now = if !s.notice.is_empty() { s.notice.clone() } else if s.saving() { "Saving…" }
@@ -91,7 +93,7 @@ priv fn caches(s: State, known: Settings, mut v: ui.View<Msg>) {
                     let name = names[i]
                     let on = known.keep_caches.contains(name)
                     v.stack(name, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
-                        let bare = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), font: ui.Font.sized(0.0, 0) })
+                        let bare = v.style(ui.Style { hover_bg: .Some(PANEL), pressed_bg: .Some(RAISED), ..bare() })
                         v.button_box("press", "Keep $name", .Fill, .Fill, bare, .Cache { name: name.clone(), keep: !on })
                         v.describe_switch(on)
                         v.row("row", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>

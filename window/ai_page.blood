@@ -1,0 +1,258 @@
+/// The part of SETUP where one says how one works: every step of the talk has its own words and its way out.
+namespace drainula.window
+
+priv fn ai_panel() -> ui.Id { ui.key("root").child("page").child("setup").child("rows").child("ai") }
+
+/// Steps that follow each other in the same place share a name, so that nothing jumps between them.
+priv fn step_name(a: Ai) -> str {
+    match a.step {
+        .Tell => if a.sought && a.agents.is_empty() { "nobody" } else { "tell" }
+        .Thinking => "thinking"
+        .Asked { .. } => "asked"
+        .Failed { .. } => "failed"
+        .Review | .Checking | .Saving => "review"
+        .NotSaved { .. } => "not-saved"
+        .Saved | .Undoing => "saved"
+        .Undone => "undone"
+    }
+}
+
+priv fn answer_id(a: Ai, key: str) -> ui.Id { ai_panel().child(step_name(a)).child("answers").child(key).child("press") }
+
+/// Where the keyboard goes when a step comes: what was pressed before isn't there any more.
+pub fn Ai.first_control(a: Ai) -> ui.Id {
+    let here = ai_panel().child(step_name(a))
+    match a.step {
+        .Tell => if a.agents.is_empty() { answer_id(a, "seek") } else { here.child("write").child("field") }
+        .Thinking => answer_id(a, "stop")
+        .Asked { .. } => here.child("option0").child("press")
+        .Failed { .. } => answer_id(a, "again")
+        .Review => if a.rows.is_empty() { answer_id(a, "back") } else { here.child("row0") }
+        .Checking | .Saving | .NotSaved { .. } => answer_id(a, "accept")
+        .Saved | .Undoing => answer_id(a, if a.moved.is_empty() { "finish" } else { "undo" })
+        .Undone => answer_id(a, "finish")
+    }
+}
+
+/// Why something of this part can't be pressed now.
+pub fn ai_hint(s: State, id: ui.Id) -> str {
+    if id == ai_panel().child("tell").child("write").child("ask").child("press") { return s.why_not_ask() }
+    if id == answer_id(s.ai, "accept") && s.ai.step is .Review && s.ai.ticked() == 0 { return "Every change is switched off." }
+    ""
+}
+
+pub fn by_words(s: State, mut v: ui.View<Msg>) {
+    head(mut v, "ai-head", "TELL IT HOW YOU WORK", false, 0.0)
+    let panel = v.style(ui.Style { bg: .Some(PANEL), border_w: 1.0, border: .Some(LINE), radius: 5.0, pad: ui.Insets.xy(16.0, 16.0) })
+    v.col("ai", ui.Box { style: panel }) { mut v =>
+        let comes = v.style(coming())
+        v.col(step_name(s.ai), ui.Box { gap: 12.0, style: comes }) { mut v =>
+            match s.ai.step {
+                .Tell => if s.ai.sought && s.ai.agents.is_empty() { nobody(mut v) } else { tell(s, mut v) }
+                .Thinking => thinking(s, mut v)
+                .Asked { text, options } => asked(s, text, options, mut v)
+                .Failed { how, said } => failed(s, how, said, mut v)
+                .Review | .Checking | .Saving => review(s, mut v)
+                .NotSaved { why } => not_saved(s, why, mut v)
+                .Saved | .Undoing => saved(s, mut v)
+                .Undone => {
+                    stamped(mut v, "UNDONE", "The settings are as they were before.", "")
+                    way_out(mut v) { mut v => button(mut v, "finish", "Done", .Plain, .Ai(.Finish)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn way_out(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.row("answers", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// A word stamped, what happened, and what to do about it.
+priv fn stamped(mut v: ui.View<Msg>, mark: str, what: str, how: str) {
+    stamp(mut v, "mark", mark, 12.5, INK, LIT, 8)
+    words(mut v, "what", what, 14.0, BONE)
+    v.describe_live_polite()
+    if !how.is_empty() { words(mut v, "how", how, 12.5, DIM) }
+}
+
+priv fn nobody(mut v: ui.View<Msg>) {
+    stamped(mut v, "NO AI ON THIS MAC", "Claude Code or Codex could turn a few words into the settings below, but neither was found.", "Install one and sign in, then look for it again. Everything below works without it.")
+    way_out(mut v) { mut v => button(mut v, "seek", "Look for them again", .Plain, .Ai(.Seek)) }
+}
+
+/// Room for three examples, or for what was written when it's longer than its field: what is below never moves.
+priv const ROOM: f32 = 84.0
+
+priv fn tell(s: State, mut v: ui.View<Msg>) {
+    let name = s.ai.agent_title()
+    words(mut v, "what", "Say it your way. $name proposes changes to the settings below, and you accept the ones you want.", 13.5, BONE)
+    if s.ai.agents.len() > 1 {
+        v.row("who", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            for i in 0..s.ai.agents.len() { choice(mut v, s.ai.agents[i].kind.title(), i == s.ai.chosen, .Ai(.Use(i))) }
+        }
+    }
+    v.row("write", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        field(mut v, "field", "How do you work, and what must always stay?", s.ai.words) { move text => .Ai(.Say(text)) }
+        v.on_key(.Enter, ui.Mods {}, .Ai(.Ask))
+        button(mut v, "ask", "Ask $name", press_if(s.why_not_ask().is_empty(), .Red), .Ai(.Ask))
+    }
+    words(mut v, "sent", sent_words(s), 12.0, DIM)
+    v.col("room", ui.Box { h: .Fixed { pt: ROOM } }) { mut v =>
+        if s.ai.words.is_empty() {
+            for i in 0..EXAMPLES.len() {
+                let bare = v.style(ui.Style { hover_bg: .Some(RAISED), pressed_bg: .Some(LINE), ..bare() })
+                v.row("example$i", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, style: bare, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.Ai(.Say(EXAMPLES[i].clone())))
+                    words(mut v, "text", "“${EXAMPLES[i]}”", 12.5, DIM)
+                }
+            }
+        } else if s.ai.words.len() > 80 {
+            v.col("whole", ui.Box { pad: ui.Insets.xy(12.0, 0.0) }) { mut v => words(mut v, "text", short(s.ai.words, 400), 12.5, DIM) }
+        }
+    }
+}
+
+/// One of a few, stamped when it's the one.
+priv fn choice(mut v: ui.View<Msg>, name: str, on: bool, move msg: Msg) {
+    let font = ui.Font.aligned(12.0, ui.FACE_MONO, .Center)
+    let w = std.f32.ceil(v.measure_text(name, font)) + 20.0
+    let style = v.style(bare())
+    v.stack(name, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, style }) { mut v =>
+        v.on_click(msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        patch(mut v, 1.0, 2.0, w.to_f64() - 2.0, 22.0, 9, if on { INK } else { RAISED })
+        let style = v.style(ui.Style { font, color: .Some(if on { LIT } else { DIM }), hover_color: .Some(if on { LIT } else { BONE }), inherit_hover: true })
+        v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("text", name, .Fill, .Hug, style) }
+    }
+}
+
+/// After this long it's said that it knows.
+priv const LONG: u64 = 40
+
+priv fn thinking(s: State, mut v: ui.View<Msg>) {
+    v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        words(mut v, "what", "${s.ai.agent_title()} is thinking it over…", 15.0, BONE)
+        v.describe_live_polite()
+        rolled(mut v, "time", "${s.thought()} s", 12.5, ui.FACE_MONO, DIM)
+    }
+    words(mut v, "said", "“${short(s.ai.words.trim(), 400)}”", 12.5, DIM)
+    if !s.ai.reply.is_empty() { words(mut v, "reply", "“${short(s.ai.reply, 120)}”", 12.5, DIM) }
+    words(mut v, "how", if s.thought() < LONG { "Nothing changes until you accept it." } else { "It's taking long. If there's no answer after ${PATIENCE / 60} minutes, it's stopped by itself." }, 12.5, DIM)
+    way_out(mut v) { mut v => button(mut v, "stop", "Stop", .Plain, .Ai(.Stop)) }
+}
+
+priv fn asked(s: State, question: str, options: Vec<str>, mut v: ui.View<Msg>) {
+    caps(mut v, "who", "ONE QUESTION FROM ${s.ai.agent_title().upper()}", EMBER)
+    words(mut v, "question", short(question, 300), 15.0, BONE)
+    v.describe_live_polite()
+    for i in 0..options.len() { button(mut v, "option$i", short(options[i], 80), .Plain, .Ai(.Reply(options[i].clone()))) }
+    way_out(mut v) { mut v =>
+        button(mut v, "any", "You choose", .Plain, .Ai(.Reply(YOU_CHOOSE.clone())))
+        button(mut v, "back", "Change what I wrote", .Plain, .Ai(.Back))
+    }
+}
+
+/// What to stamp, what happened, and what to do.
+pub fn trouble_words(how: Trouble, kind: AgentKind) -> (str, str, str) {
+    let name = kind.title()
+    match how {
+        .SignedOut => ("NOT SIGNED IN", "$name is here, but it isn't signed in to an account.", "Open a terminal, type ${kind.program()} and sign in, then try again. What you wrote is still here.")
+        .NoQuota => ("OUT OF QUOTA", "Your $name plan has nothing left for now.", "Try again when it's back. Meanwhile everything below can be changed by hand.")
+        .TooSlow => ("TOO SLOW", "There was no answer in ${PATIENCE / 60} minutes, so $name was stopped.", "Look at the connection and try again. What you wrote is still here.")
+        .Unreadable => ("CAN'T BE READ", "$name answered, but not with changes to the settings.", "Try again, or say it in another way. Nothing was changed.")
+        .Stopped => ("NO ANSWER", "$name stopped before it answered.", "Try again, and if it's the same type ${kind.program()} in a terminal to see if it works there.")
+    }
+}
+
+priv fn failed(s: State, how: Trouble, said: str, mut v: ui.View<Msg>) {
+    let (mark, what, todo) = trouble_words(how, s.ai.agent() ?? .Claude)
+    stamped(mut v, mark, what, todo)
+    // Its own words may say more, like when the quota is back.
+    if !said.is_empty() {
+        let mono = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(DIM) })
+        v.text_box("said", short(at_home(said, s.home), 240), .Fill, .Hug, mono)
+    }
+    way_out(mut v) { mut v =>
+        button(mut v, "again", "Try again", .Red, .Ai(.Ask))
+        if s.ai.other() is .Some(i) { button(mut v, "other", "Ask ${s.ai.agents[i].kind.title()}", .Plain, .Ai(.AskOther)) }
+        button(mut v, "back", "Change what I wrote", .Plain, .Ai(.Back))
+    }
+}
+
+priv fn review(s: State, mut v: ui.View<Msg>) {
+    let n = s.ai.rows.len()
+    let name = s.ai.agent_title()
+    if n == 0 { stamped(mut v, "NOTHING TO CHANGE", if s.ai.left.is_empty() { "The settings already do what you said, or they can't." } else { "Nothing in the answer of $name fits the settings." }, "") }
+    else {
+        words(mut v, "what", "${many(n, "change", "changes")} from $name. Nothing is saved until you accept.", 14.0, BONE)
+        v.describe_live_polite()
+    }
+    if !s.ai.why.is_empty() { words(mut v, "why", "“${short(s.ai.why, 300)}”", 12.5, DIM) }
+    if s.ai.shifted { words(mut v, "shifted", "The settings changed meanwhile, so these were checked again. Look at them once more.", 12.5, EMBER); v.describe_live_polite() }
+    for i in 0..n { offer_row(s, i, mut v) }
+    if !s.ai.left.is_empty() {
+        head(mut v, "left-head", "LEFT OUT · ${s.ai.left.len()}", false, 0.0)
+        for i in 0..s.ai.left.len() {
+            let l = s.ai.left[i]
+            v.col("left$i", ui.Box { gap: 4.0 }) { mut v =>
+                words(mut v, "what", short(at_home(l.what, s.home), 100), 13.0, DIM)
+                words(mut v, "why", "It can't be done: ${ended(short(at_home(l.why, s.home), 200))}", 12.0, DIM)
+            }
+        }
+    }
+    if s.ai.same > 0 && n > 0 { words(mut v, "same", "${many(s.ai.same, "more change is", "more changes are")} already so.", 12.0, DIM) }
+    way_out(mut v) { mut v =>
+        let on = s.ai.ticked()
+        let label = if !(s.ai.step is .Review) { "Saving…" } else if on == n && n > 1 { "Accept all $n" } else if n > 1 { "Accept $on of $n" } else { "Accept" }
+        if n > 0 { button(mut v, "accept", label, press_if(on > 0 && s.ai.step is .Review, .Red), .Ai(.Accept)) }
+        button(mut v, "back", "Change what I wrote", press_if(s.ai.step is .Review, .Plain), .Ai(.Back))
+        button(mut v, "finish", if n > 0 { "Discard" } else { "Done" }, press_if(s.ai.step is .Review, .Plain), .Ai(.Finish))
+    }
+}
+
+/// An edit with its switch: what it does, why, and what it stops protecting.
+priv fn offer_row(s: State, i: u64, mut v: ui.View<Msg>) {
+    let r = s.ai.rows[i]
+    let e = r.offer.edit
+    let value = e.values[0]
+    let title = edit_words(e.key, e.op, value, r.offer.was, s.home)
+    let style = v.style(ui.Style { hover_bg: .Some(RAISED), pressed_bg: .Some(LINE), ..bare() })
+    v.row("row$i", ui.Box { gap: 12.0, align: .Center, style, min_h: 44.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+        v.on_click(.Ai(.Switch(i)))
+        v.describe_switch(r.on)
+        tick(mut v, r.on, i)
+        v.col("what", ui.Box { gap: 4.0 }) { mut v =>
+            words(mut v, "title", title, 13.5, if r.on { BONE } else { DIM })
+            if r.offer.loosens { words(mut v, "loose", loose_words(e.key, value, r.offer.was, s.home), 12.0, EMBER) }
+            if !r.offer.why.is_empty() { words(mut v, "why", short(r.offer.why, 240), 12.0, DIM) }
+        }
+    }
+}
+
+priv fn not_saved(s: State, why: str, mut v: ui.View<Msg>) {
+    stamped(mut v, "NOT SAVED", sentence(short(at_home(why, s.home), 240)), "Nothing was changed. Put that right and try again: what you accepted is still here.")
+    way_out(mut v) { mut v =>
+        button(mut v, "accept", "Try again", .Red, .Ai(.Accept))
+        button(mut v, "back", "Change what I wrote", .Plain, .Ai(.Back))
+    }
+}
+
+priv fn saved(s: State, mut v: ui.View<Msg>) {
+    let lines: Vec<str> = []
+    for m in s.ai.moved { for one in moved_words(m, s.home) { lines.push(one.clone()) } }
+    stamped(mut v, "SAVED", if lines.is_empty() { "The settings were so already." } else if lines.len() == 1 { "This is how it is now:" } else { "These are how it is now:" }, "")
+    for i in 0..lines.len() {
+        v.row("line$i", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.system_symbol("mark", "checkmark", 14.0, 11.0, 1, .Color { color: DIM })
+            words(mut v, "text", lines[i], 13.5, BONE)
+        }
+    }
+    words(mut v, "how", if s.ai.stuck.is_empty() { "The next look uses them. If it isn't what you meant, undo it now." } else { "It couldn't be undone. ${sentence(short(at_home(s.ai.stuck, s.home), 200))}" }, 12.5, if s.ai.stuck.is_empty() { DIM } else { EMBER })
+    v.describe_live_polite()
+    way_out(mut v) { mut v =>
+        let still = s.ai.step is .Undoing
+        if !lines.is_empty() { button(mut v, "undo", if still { "Undoing…" } else { "Undo" }, press_if(!still, .Plain), .Ai(.Undo)) }
+        button(mut v, "finish", "Done", press_if(!still, .Red), .Ai(.Finish))
+    }
+}

@@ -1,0 +1,82 @@
+/// Starts the owner's own AI, listens to it and stops it. It has nothing to run, nothing to read and an empty
+/// folder to be in; what it answers is only ever text for `State.ai_answered`.
+namespace drainula.window
+
+/// `$1` is a folder only for this, `$2` which program, `$3` where it is, `$4` the instructions, `$5` the schema.
+/// The request comes in from a file: the list of what is running shows arguments to anybody.
+///
+/// Claude Code: no tools, none of the owner's MCP servers, settings, instructions, hooks or skills, and nothing
+/// kept. Codex has no such switch for everything: its shell is taken away with `shell_tool` and `unified_exec`,
+/// and what is left can only read, from inside its own sandbox. A version that doesn't know one of these names
+/// refuses to start, which is better than starting with a shell.
+priv const ASK: str = """
+    mkdir "$$1/empty" && cd "$$1/empty" || exit 1
+    PATH="$$(dirname "$$3"):$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    export PATH
+    case $$2 in
+      claude)
+        exec "$$3" -p --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence \\
+          --system-prompt "$$4" --output-format json --json-schema "$$5" ;;
+      codex)
+        printf '%s' "$$5" >../schema.json
+        { printf '%s\\n\\n' "$$4"; cat; } | "$$3" exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules \\
+          -s read-only --color never --web-search disabled --no-subagents --no-read-memories \\
+          --disable shell_tool --disable unified_exec --disable apps --disable plugins --disable hooks --disable memories \\
+          --disable multi_agent --disable browser_use --disable computer_use --disable image_generation --disable view_image \\
+          -c skills.include_instructions=false -c include_environment_context=false \\
+          --output-schema ../schema.json -o ../answer - >/dev/null
+        code=$$?
+        [ -f ../answer ] && cat ../answer
+        exit $$code ;;
+    esac
+
+    """
+
+/// An app opened from the Finder gets a short PATH, so the usual places are looked in too.
+pub fn find_agents(home: str, path: str) -> Vec<Agent> needs { std.sys.Fs } {
+    let dirs: Vec<str> = ["$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "$home/.claude/local", "$home/.bun/bin", "$home/.volta/bin", "$home/.npm-global/bin"]
+    for d in path.split(":") { if d.starts_with("/") { dirs.push(d.clone()) } }
+    let found: Vec<Agent> = []
+    for kind in [AgentKind.Claude, AgentKind.Codex] {
+        for d in dirs {
+            let at = "$d/${kind.program()}"
+            if std.sys.Fs.exists(at) ?? false { found.push(Agent { kind, path: at }); break }
+        }
+    }
+    found
+}
+
+pub fn ask_agent(a: Agent, desk: str, number: u64, request: str) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+    start("/bin/sh", desk, number, ["-c", ASK, "sh", "$desk/$number", a.kind.program(), a.path.clone(), drainula.AI_INSTRUCTIONS, drainula.AI_SCHEMA.trim()], request)
+}
+
+/// The talk that is out, and what it has written so far.
+pub struct Talk { job: Job, text: str = "" }
+
+/// Makes what is running the same as what the state says: starts what was asked, hears it, and stops it as soon
+/// as nobody waits for it any more.
+pub fn tend(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !s.ai.sought { s.ai.found(find_agents(s.home, std.sys.Env.var("PATH") ?? "")) }
+    s.ai_waited()
+    let request = std.mem.replace(mut s.ai.outgoing, .None)
+    let out = std.mem.replace(mut talk, .None)
+    if out is .Some(t) && (request is .Some(_) || !s.ai.thinking()) { hang_up(t); out = .None }
+    if request is .Some(text) && s.ai.thinking() {
+        count += 1
+        if ask_agent(s.ai.agents[s.ai.chosen], desk, count, text) is .Some(job) { talk = .Some(Talk { job }) }
+        else { s.ai_answered(CANT_RUN, "", "It couldn't be started.") }
+        return
+    }
+    let .Some(t) = out else { return }
+    let heard = t.job.listen()
+    for text in heard.lines { t.text.push("$text\n") }
+    if heard.code is .Some(code) {
+        let _ = sweep(t.job.dir)
+        s.ai_answered(code, t.text, heard.said)
+    } else { talk = .Some(t) }
+}
+
+pub fn hang_up(t: Talk) needs { std.sys.Fs, std.sys.Process } {
+    t.job.stop()
+    let _ = sweep(t.job.dir)
+}

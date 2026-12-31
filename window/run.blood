@@ -13,11 +13,12 @@ pub struct Job {
 /// What there was to hear since the last time.
 pub struct Heard { lines: Vec<str> = [], code: Option<i64> = .None, said: str = "" }
 
-/// `$1` is where to write, the rest is the program and its arguments.
+/// `$1` is where to write, and where what the program reads may be; the rest is the program and its arguments.
 priv const START: str = """
     set -m
     d=$$1; shift
-    { "$$@" >"$$d/out" 2>"$$d/err" </dev/null; echo $$? >"$$d/end.tmp"; mv "$$d/end.tmp" "$$d/end"; } >/dev/null 2>&1 &
+    in=/dev/null; [ -e "$$d/in" ] && in="$$d/in"
+    { "$$@" >"$$d/out" 2>"$$d/err" <"$$in"; echo $$? >"$$d/end.tmp"; mv "$$d/end.tmp" "$$d/end"; } >/dev/null 2>&1 &
     echo $$!
 
     """
@@ -40,9 +41,12 @@ pub fn find_engine() -> str needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists(path) ?? false { path } else { "" }
 }
 
-pub fn start(engine: str, desk: str, number: u64, args: Vec<str>) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+pub fn start(engine: str, desk: str, number: u64, args: Vec<str>, input: str = "") -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
     let dir = "$desk/$number"
-    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { .. } => return .None }
+    try {
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        if !input.is_empty() { std.sys.Fs.write_atomic("$dir/in", input)? }
+    } catch { std.sys.IoError { .. } => return .None }
     let all: Vec<str> = ["-c", START, "sh", dir.clone(), engine.clone()]
     for a in args { all.push(a.clone()) }
     let .Some(pid) = attempt("/bin/sh", all) else { return .None }

@@ -1,0 +1,330 @@
+/// Setting up by words: what the owner wrote, where the conversation with their own AI is, and what came of
+/// it. Pure: the program is started and heard in `ai_run`, and only `drainula config apply` changes anything.
+namespace drainula.window
+
+@derive(Copy, Eq) pub enum AgentKind { Claude, Codex }
+
+/// An AI program found on this Mac.
+@derive(Eq) pub struct Agent { kind: AgentKind, path: str }
+
+pub fn AgentKind.title(k: AgentKind) -> str { match k { .Claude => "Claude Code", .Codex => "Codex" } }
+/// What to type in a terminal to sign in.
+pub fn AgentKind.program(k: AgentKind) -> str { match k { .Claude => "claude", .Codex => "codex" } }
+
+/// What went wrong with an answer. Each has its own words and its own way out.
+@derive(Copy, Eq, Show) pub enum Trouble { SignedOut, NoQuota, TooSlow, Unreadable, Stopped }
+
+@derive(Eq) pub enum AiStep {
+    Tell
+    Thinking
+    /// It asked something back.
+    Asked { text: str, options: Vec<str> }
+    Failed { how: Trouble, said: str }
+    /// The rows to accept. With none, there was nothing to change.
+    Review
+    /// Accepted: the settings are read once more, in case they changed meanwhile.
+    Checking
+    Saving
+    Saved
+    /// Nothing was changed, and why.
+    NotSaved { why: str }
+    Undoing
+    Undone
+}
+
+pub struct AiRow { offer: drainula.Offer, on: bool }
+
+/// A setting that was just changed: what came in and what went out, as the command line told it.
+@derive(Eq) pub struct Moved { key: str, came: Vec<str>, went: Vec<str> }
+
+pub struct Ai {
+    /// Whether the programs were looked for already.
+    sought: bool = false
+    agents: Vec<Agent> = []
+    chosen: u64 = 0
+    words: str = ""
+    step: AiStep = .Tell
+    /// What is to be sent, until it is.
+    outgoing: Option<str> = .None
+    /// In seconds since 1970, as `State.clock`.
+    since: u64 = 0
+    question: str = ""
+    reply: str = ""
+    /// All that came back as edits, to be judged again whenever the settings change.
+    proposed: Vec<drainula.Proposed> = []
+    unread: Vec<drainula.LeftOut> = []
+    why: str = ""
+    rows: Vec<AiRow> = []
+    left: Vec<drainula.LeftOut> = []
+    /// How many were so already.
+    same: u64 = 0
+    /// The rows aren't those that were accepted any more.
+    shifted: bool = false
+    moved: Vec<Moved> = []
+    /// Why the last change couldn't be undone.
+    stuck: str = ""
+}
+
+pub enum AiMsg {
+    Say(str)
+    Use(u64)
+    /// Look for the programs again.
+    Seek
+    Ask
+    /// The other of the two.
+    AskOther
+    Reply(str)
+    Stop
+    /// Back to what was written.
+    Back
+    Switch(u64)
+    Accept
+    Undo
+    /// Done with it: a new sentence can be written.
+    Finish
+}
+
+/// Pressed, they're written in the field, to be made one's own.
+pub const EXAMPLES: [str; 3] = [
+    "I go back to old branches. Call a worktree forgotten only after a week."
+    "Never touch anything of the client called acme."
+    "Keep my Storybook servers and the Hugging Face models."
+]
+
+pub const YOU_CHOOSE: str = "You choose"
+
+/// In seconds. Most answers take less than half a minute.
+pub const PATIENCE: u64 = 120
+
+pub fn Ai.agent(a: Ai) -> Option<AgentKind> { if a.chosen < a.agents.len() { .Some(a.agents[a.chosen].kind) } else { .None } }
+pub fn Ai.other(a: Ai) -> Option<u64> { if a.agents.len() == 2 { .Some(1 - a.chosen) } else { .None } }
+pub fn Ai.agent_title(a: Ai) -> str { if a.agent() is .Some(k) { k.title() } else { "Your AI" } }
+pub fn Ai.thinking(a: Ai) -> bool { a.step is .Thinking }
+pub fn Ai.ticked(a: Ai) -> u64 { [0u64 for r in a.rows if r.on].len() }
+
+pub fn Ai.found(mut a: Ai, move agents: Vec<Agent>) {
+    let was = a.agent()
+    a.sought = true
+    a.agents = agents
+    a.chosen = 0
+    for i in 0..a.agents.len() { if was is .Some(k) && a.agents[i].kind == k { a.chosen = i } }
+}
+
+/// Why it can't be asked now, or "".
+pub fn State.why_not_ask(s: State) -> str {
+    if s.settings is .None { "The settings must be read first." } else if s.ai.words.trim().is_empty() { "Write a few words first." } else { "" }
+}
+
+pub fn State.ai_change(mut s: State, msg: AiMsg) {
+    match msg {
+        .Say(text) => s.ai.words = text.clone()
+        .Use(i) => if i < s.ai.agents.len() { s.ai.chosen = i }
+        // Looked for by `ai_run`, before anything is drawn again.
+        .Seek => s.ai.sought = false
+        .Ask => if s.ai.step is .Tell | .Failed { .. } | .Review {
+            s.ai.question = ""
+            s.ai.reply = ""
+            s.ask()
+        }
+        .AskOther => if s.ai.other() is .Some(i) { s.ai.chosen = i; s.ai_change(.Ask) }
+        .Reply(text) => if s.ai.step is .Asked { text: question, .. } {
+            s.ai.question = question.clone()
+            s.ai.reply = text.clone()
+            s.ask()
+        }
+        .Stop => if s.ai.step is .Thinking { s.ai.step = .Tell }
+        .Back => if s.ai.step is .Asked { .. } | .Failed { .. } | .Review | .NotSaved { .. } { s.ai.step = .Tell }
+        .Switch(i) => if s.ai.step is .Review && i < s.ai.rows.len() { s.ai.rows[i].on = !s.ai.rows[i].on }
+        .Accept => if s.ai.step is .Review | .NotSaved { .. } && s.ai.ticked() > 0 {
+            s.ai.step = .Checking
+            s.ai.shifted = false
+            // Not `read_again`: one that is already out may have read the file before it changed.
+            s.errands.push(.Settings)
+        }
+        .Undo => if s.ai.step is .Saved && !s.ai.moved.is_empty() {
+            s.ai.step = .Undoing
+            s.ai.stuck = ""
+            s.errands.push(.Apply { edits: drainula.write_edits(undoing(s.ai.moved)) })
+        }
+        .Finish => if s.ai.step is .Review | .Saved | .Undone { s.ai = Ai { sought: true, agents: s.ai.agents.clone(), chosen: s.ai.chosen } }
+    }
+}
+
+priv fn State.ask(mut s: State) {
+    let .Some(known) = s.settings else { return }
+    if s.ai.agent() is .None || s.ai.words.trim().is_empty() { return }
+    let finds = [drainula.AiFind { kind: kind_word(f.kind), name: f.name.clone(), bytes: f.bytes } for f in s.now.finds]
+    s.ai.outgoing = .Some(drainula.ai_request(drainula.AiRequest { words: s.ai.words.trim(), config: as_config(known), finds, question: s.ai.question.clone(), reply: s.ai.reply.clone() }, s.home))
+    s.ai.step = .Thinking
+    s.ai.since = s.clock
+}
+
+priv fn kind_word(k: Kind) -> str { match k { .Running => drainula.RUNNING.clone(), .Worktree => drainula.WORKTREE.clone(), .Cache => drainula.CACHE.clone() } }
+
+/// The settings on this page, as the code that judges them wants them.
+pub fn as_config(k: Settings) -> drainula.Config {
+    drainula.Config {
+        look_folders: .Some(k.folders.clone()), keep_folders: k.keep_folders.clone(), keep_programs: k.keep_programs.clone(), keep_caches: k.keep_caches.clone()
+        worktree_minutes: std.num.max(k.minutes, 0).to_u64(), program_hours: std.num.max(k.hours, 0).to_u64()
+    }
+}
+
+/// How long it has been thinking, in seconds.
+pub fn State.thought(s: State) -> u64 { if s.clock > s.ai.since { s.clock - s.ai.since } else { 0 } }
+
+pub fn State.ai_waited(mut s: State) { if s.ai.step is .Thinking && s.thought() >= PATIENCE { s.ai.step = .Failed { how: .TooSlow, said: "" } } }
+
+/// Its program is over: `text` is all it wrote, `said` the last thing it complained of.
+pub fn State.ai_answered(mut s: State, code: i64, text: str, said: str) {
+    if !(s.ai.step is .Thinking) { return }
+    s.ai.step = match drainula.read_ai_answer(text) {
+        // It was told not to: the owner would be asked for ever.
+        .Question { text: question, options } => if s.ai.question.is_empty() { .Asked { text: question.clone(), options: options.clone() } } else { .Failed { how: .Unreadable, said: "It asked again: $question" } }
+        .Edits { edits, left, why } => {
+            s.ai.proposed = edits.clone()
+            s.ai.unread = left.clone()
+            s.ai.why = why.clone()
+            s.ai.rows = []
+            s.ai.shifted = false
+            s.judge()
+            .Review
+        }
+        .Failed { said: words } => .Failed { how: trouble_in(words), said: words.clone() }
+        .Unreadable => if code == 0 { .Failed { how: .Unreadable, said: "" } } else { .Failed { how: trouble_in(said), said: if said.is_empty() { "It ended with code $code." } else { said.clone() } } }
+    }
+}
+
+/// Only for what a program said of itself, never for the words of an answer.
+pub fn trouble_in(said: str) -> Trouble {
+    let low = std.text.ascii_lower_str(said)
+    for sign in ["not logged in", "/login", "log in", "login", "sign in", "unauthorized", "401", "authenticat", "api key", "token has expired"] { if low.contains(sign) { return .SignedOut } }
+    for sign in ["limit", "quota", "429", "credit", "billing"] { if low.contains(sign) { return .NoQuota } }
+    .Stopped
+}
+
+/// Judges again all that was proposed, on the settings as they are. A switch stays as it was left, unless what
+/// it does to the protection is another thing now.
+priv fn State.judge(mut s: State) {
+    let .Some(known) = s.settings else { return }
+    let judged = drainula.judge_edits(as_config(known), s.ai.proposed, s.home)
+    let rows: Vec<AiRow> = []
+    for o in judged.offers {
+        let on = !o.loosens
+        for r in s.ai.rows { if r.offer.edit == o.edit && r.offer.loosens == o.loosens { on = r.on } }
+        rows.push(AiRow { offer: o.clone(), on })
+    }
+    s.ai.rows = rows
+    s.ai.left = s.ai.unread.clone()
+    for l in judged.left { s.ai.left.push(l.clone()) }
+    s.ai.same = judged.same
+}
+
+/// The settings were read, or couldn't be.
+pub fn State.ai_settings_read(mut s: State, well: bool) {
+    let checking = s.ai.step is .Checking
+    if !(checking || s.ai.step is .Review) { return }
+    if !well { if checking { s.ai.step = .NotSaved { why: "The settings couldn't be read again." } }; return }
+    let before = [r.offer.clone() for r in s.ai.rows]
+    s.judge()
+    let same = [r.offer.clone() for r in s.ai.rows] == before
+    if !same { s.ai.shifted = true }
+    if !checking { return }
+    if !same { s.ai.step = .Review; return }
+    s.ai.step = .Saving
+    s.errands.push(.Apply { edits: drainula.write_edits([r.offer.edit.clone() for r in s.ai.rows if r.on]) })
+}
+
+/// `config apply` is over: all of it was saved, or nothing.
+pub fn State.ai_applied(mut s: State, code: i64, printed: str, why: str) {
+    let undoing = s.ai.step is .Undoing
+    let reason = if why.is_empty() { "Drainula didn't say why." } else { why.clone() }
+    if code == 0 {
+        s.stale = true
+        s.saved = true
+        s.elsewhere = false
+        for k in KEYS { s.touched.push(k.clone()) }
+        if !undoing { s.ai.moved = read_moved(printed) }
+        s.ai.step = if undoing { .Undone } else { .Saved }
+    } else if undoing { s.ai.step = .Saved; s.ai.stuck = reason } else { s.ai.step = .NotSaved { why: reason } }
+    s.errands.push(.Settings)
+}
+
+/// The `changes` of a `config apply`: `from` and `to` are lists, or numbers.
+pub fn read_moved(printed: str) -> Vec<Moved> {
+    let all: Vec<Moved> = []
+    let v = try { std.json.Value.parse(printed.trim())? } catch { std.json.Bad { .. } => return all }
+    let .Some(changes) = v.get_view("changes") else { return all }
+    for i in 0..changes.len() {
+        let .Some(c) = changes.at_view(i) else { continue }
+        let (from, to) = (values_of(c, "from"), values_of(c, "to"))
+        all.push(Moved { key: text_of(c, "key"), came: [x.clone() for x in to if !from.contains(x)], went: [x.clone() for x in from if !to.contains(x)] })
+    }
+    all
+}
+
+priv fn values_of(v: std.json.Value, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(x) = v.get_view(name) else { return out }
+    if x is .List { items } { for i in 0..items.len() { if items[i].as_str() is .Some(text) { out.push(text) } } } else { out.push("${x.as_u64() ?? 0}") }
+    out
+}
+
+/// What takes back exactly what changed, and nothing somebody else changed since.
+pub fn undoing(moved: Vec<Moved>) -> Vec<drainula.Edit> {
+    let all: Vec<drainula.Edit> = []
+    for m in moved {
+        if is_wait(m.key) { if !m.went.is_empty() { all.push(drainula.Edit { key: m.key.clone(), op: .Set, values: m.went.clone() }) }; continue }
+        for x in m.came { all.push(drainula.Edit { key: m.key.clone(), op: .Remove, values: [x.clone()] }) }
+        for x in m.went { all.push(drainula.Edit { key: m.key.clone(), op: .Add, values: [x.clone()] }) }
+    }
+    all
+}
+
+pub fn is_wait(key: str) -> bool { key.starts_with("wait.") }
+
+// In plain words
+
+/// What an edit would do. `was` is the number it changes.
+pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) -> str {
+    let out = op is .Remove
+    let v = short(at_home(value, home), 60)
+    let n = std.num.parse_i64(value) ?? 0
+    match key {
+        "look.folders" => if out { "Don't look in $v any more" } else { "Look in $v too" }
+        "keep.folders" => if out { "Stop keeping the folder $v" } else if v.contains("*") { "Always keep folders like $v" } else { "Always keep the folder $v" }
+        "keep.programs" => if out { "Stop keeping programs started with “$v”" } else { "Always keep programs started with “$v”" }
+        "keep.caches" => if out { "Stop keeping ${cache_title(value)}" } else { "Always keep ${cache_title(value)}" }
+        "wait.worktree_minutes" => "Leave worktrees alone for ${minutes_text(n)}, not ${minutes_text(was.to_i64())}"
+        _ => "Leave programs alone for ${hours_text(n)}, not ${hours_text(was.to_i64())}"
+    }
+}
+
+/// What an edit that loosens stops protecting.
+pub fn loose_words(key: str, value: str, was: u64, home: str) -> str {
+    let v = short(at_home(value, home), 60)
+    let n = std.num.parse_i64(value) ?? 0
+    match key {
+        "keep.folders" => "Protects less: what is in $v could be removed like the rest."
+        "keep.programs" => "Protects less: programs started with “$v” could be stopped like the rest."
+        "keep.caches" => "Protects less: ${cache_title(value)} could be emptied like the rest."
+        "wait.worktree_minutes" => "Protects less: a worktree untouched for ${minutes_text(n)} could already go."
+        _ => "Protects less: a program running for ${hours_text(n)} could already go."
+    }
+}
+
+/// What changed, a line for each thing, and whether it came in or went out.
+pub fn moved_words(m: Moved, home: str) -> Vec<str> {
+    if is_wait(m.key) { return [edit_words(m.key, .Set, m.came[0], std.num.parse_u64(m.went[0]) ?? 0, home) for _ in 0..std.num.min(std.num.min(m.came.len(), m.went.len()), 1)] }
+    let all = [edit_words(m.key, .Add, x, 0, home) for x in m.came]
+    for x in m.went { all.push(edit_words(m.key, .Remove, x, 0, home)) }
+    all
+}
+
+/// What is sent, and to whom. It's said before anything is.
+pub fn sent_words(s: State) -> str {
+    let n = s.now.finds.len()
+    let finds = if n == 0 { "" } else if s.looking() { ", and the name, kind and size of what was found so far" } else { ", and the name, kind and size of ${many(n, "find", "finds")}" }
+    let link = if n == 0 { " and" } else { "," }
+    let more = if s.ai.agent() is .Some(.Codex) { " Codex adds your own AGENTS.md, as it always does." } else { "" }
+    "${s.ai.agent_title()} gets, on your own account: what you write$link the settings on this page$finds. Never where a find is, a command line or what is in a file.$more"
+}

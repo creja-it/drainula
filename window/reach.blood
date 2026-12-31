@@ -131,6 +131,7 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
     if id == foot.child("look").child("press") { return "⌘R" }
     for i in 0..5 { if id == page.child("header").child(PAGES[i].1) { return "⌘${i + 1}" } }
     if s.page is .Setup {
+        if !ai_hint(s, id).is_empty() { return ai_hint(s, id) }
         for i in 0..3 {
             if id == page.child("setup").child("rows").child(LISTS[i]).child("new").child("add").child("press") {
                 return if s.drafts[i].trim().is_empty() { "Write it here first." } else { "The change before this one is still being saved." }

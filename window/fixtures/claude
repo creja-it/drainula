@@ -1,0 +1,62 @@
+#!/bin/sh
+# Stands in for `claude`, and for `codex` through the script with that name, to try the window without asking
+# anybody. FAKE_AI is what to play; the file $FAKE_HOME/ai, if there, wins over it.
+#   good fenced question refused loose nothing nonsense empty signedout quota error silence slow
+# It refuses to play without the arguments that take everything away from the real one, and leaves what it
+# was sent in $FAKE_HOME/asked.
+set -u
+play=${FAKE_AI:-good}
+FAKE_HOME=${FAKE_HOME:-${TMPDIR:-/tmp}/drainula-fake}
+mkdir -p "$FAKE_HOME"
+[ -f "$FAKE_HOME/ai" ] && play=$(cat "$FAKE_HOME/ai")
+me=${AS:-claude}
+out=
+all=" $* "
+needs() { for one in "$@"; do case "$all" in *" $one "*) ;; *) echo "fake $me: started without $one" >&2; exit 64;; esac; done; }
+case $me in
+  claude)
+    needs -p --strict-mcp-config --disable-slash-commands --no-session-persistence --json-schema
+    case "$all" in *" --tools  --strict-mcp-config --setting-sources  --disable"*) ;; *) echo "fake claude: it was given tools or settings" >&2; exit 64;; esac;;
+  codex)
+    needs exec --ephemeral --ignore-user-config --ignore-rules "-s read-only" "--disable shell_tool" "--disable unified_exec" "--web-search disabled" --output-schema
+    while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done;;
+esac
+[ -z "$(ls -A .)" ] || { echo "fake $me: the folder isn't empty" >&2; exit 64; }
+cat >"$FAKE_HOME/asked"
+
+edit() { printf '{"key":"%s","op":"%s","value":"%s","why":"%s"}' "$@"; }
+answer() { # edits, why, question, options
+  body="{\"question\":\"${3:-}\",\"options\":[${4:-}],\"edits\":[$1],\"why\":\"$2\"}"
+  if [ "$me" = codex ]; then printf '%s' "$body" >"$out"; echo "tokens used" >&2
+  else printf '{"type":"result","subtype":"success","is_error":false,"result":"Done","structured_output":%s}\n' "$body"; fi
+}
+fails() { # what it says
+  if [ "$me" = codex ]; then printf 'OpenAI Codex\n--------\nERROR: %s\n' "$1" >&2
+  else printf '{"type":"result","subtype":"success","is_error":true,"result":"%s"}\n' "$1"; fi
+  exit 1
+}
+says() { if [ "$me" = codex ]; then printf '%s' "$1" >"$out"; else printf '%s\n' "$1"; fi; }
+
+acme=$(edit keep.folders add '*acme*' 'Whatever belongs to acme stays, wherever it is.')
+week=$(edit wait.worktree_minutes set 10080 'You go back to old branches, so a week must pass first.')
+story=$(edit keep.programs add storybook 'Your Storybook servers are never touched.')
+[ "$play" = slow ] && { sleep 4; play=good; }
+case $play in
+  good) answer "$acme,$week,$story" "Three changes that keep what you go back to.";;
+  fenced) says "Sure, here it is:
+\`\`\`json
+{\"question\":\"\",\"options\":[],\"edits\":[$acme],\"why\":\"One change.\"}
+\`\`\`
+Enjoy!";;
+  question) if grep -q '^They answered' "$FAKE_HOME/asked"; then answer "$acme" "Only the folders, as you said."
+    else answer "" "" "Should everything of acme stay, or only its worktrees?" '"Everything","Only its worktrees"'; fi;;
+  refused) answer "$acme,$(edit look.folders add / 'Your projects are everywhere.'),$(edit keep.caches add photos 'You asked to keep your photos.'),$(edit clean.now set all 'You wanted it clean.')" "The rest isn't something the settings can do.";;
+  loose) answer "$story,$(edit keep.folders remove '*-routine-*' 'You said the routines are over.'),$(edit wait.worktree_minutes set 60 'You want old ones gone sooner.')" "One thing more to keep, two less.";;
+  nothing) answer "" "Your settings already keep npm, and that is all you asked for.";;
+  nonsense) says "I think you should buy a bigger disk.";;
+  empty) exit 0;;
+  signedout) if [ "$me" = codex ]; then fails "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"; else fails "Not logged in · Please run /login"; fi;;
+  quota) fails "You've hit your usage limit · resets 3pm";;
+  error) echo "dyld: Library not loaded" >&2; exit 134;;
+  silence) while :; do sleep 1; done;;
+esac

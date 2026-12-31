@@ -1,0 +1,268 @@
+namespace drainula.window
+
+priv fn words_of(s: State) -> str { std.text.join([edit_words(r.offer.edit.key, r.offer.edit.op, r.offer.edit.values[0], r.offer.was, s.home) for r in s.ai.rows], "; ") }
+
+/// SETUP, read, with both programs there and something written.
+pub fn ready_to_ask() -> State {
+    let s = some_finds()
+    s.page = .Setup
+    s.settings = .Some(Settings { folders: ["/Users/sam/Developer"], keep_folders: ["*-routine-*"], keep_caches: ["npm"] })
+    s.ai.found([Agent { kind: .Claude, path: "/x/claude" }, Agent { kind: .Codex, path: "/x/codex" }])
+    s.ai.words = "Never touch acme"
+    s
+}
+
+priv fn answered(edits: str) -> State {
+    let s = ready_to_ask()
+    s.ai_change(.Ask)
+    s.ai_answered(0, "{\"question\":\"\",\"options\":[],\"edits\":[$edits],\"why\":\"Because.\"}", "")
+    s
+}
+priv const ACME: str = "{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\",\"why\":\"w\"}"
+priv const HOUR: str = "{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"60\",\"why\":\"w\"}"
+
+priv fn read_as(mut s: State, known: str) { let _ = s.next_errand(); s.errand_ended(0, known, "") }
+priv fn kept_now(folders: str, minutes: u64) -> str {
+    "{\"ok\":true,\"settings\":[{\"key\":\"look.folders\",\"value\":[\"/Users/sam/Developer\"]},{\"key\":\"keep.folders\",\"value\":[$folders]},{\"key\":\"keep.programs\",\"value\":[]},{\"key\":\"keep.caches\",\"value\":[\"npm\"]},{\"key\":\"wait.worktree_minutes\",\"value\":$minutes},{\"key\":\"wait.program_hours\",\"value\":6}]}"
+}
+
+test "what is asked has the finds by name, and nothing else of them" {
+    let s = ready_to_ask()
+    s.ai_change(.Ask)
+    assert s.ai.thinking() && s.ai.outgoing is .Some(text) && text.contains("\"name of w1\", 1.0 GB") && !text.contains("why of") && !text.contains("/a/")
+}
+
+test "nothing is asked without words, settings or a program" {
+    let s = ready_to_ask()
+    s.ai.words = "  "
+    s.ai_change(.Ask)
+    assert s.ai.step is .Tell && !s.why_not_ask().is_empty()
+    s = ready_to_ask()
+    s.settings = .None
+    s.ai_change(.Ask)
+    assert s.ai.step is .Tell
+    s = ready_to_ask()
+    s.ai.agents = []
+    s.ai_change(.Ask)
+    assert s.ai.step is .Tell && s.ai.outgoing is .None
+}
+
+test "what loosens starts off, and only what is on is accepted, all in one go" {
+    let s = answered("$ACME,$HOUR")
+    assert words_of(s) == "Always keep folders like *acme*; Leave worktrees alone for 1 hour, not 2 hours"
+    assert [r.on for r in s.ai.rows] == [true, false]
+    assert s.errands.is_empty()
+    s.ai_change(.Accept)
+    assert s.ai.step is .Checking
+    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    assert s.ai.step is .Saving && s.errands.len() == 1
+    let args = s.next_errand() ?? []
+    assert args == ["config", "apply", "-", "--json"]
+    assert s.busy is .Some(e) && e.input() == "[{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\"}]"
+}
+
+test "nothing can come of an answer but edits: no clean, and no tick" {
+    let s = answered("{\"clean\":\"w3\"},{\"key\":\"keep.folders\",\"op\":\"tick\",\"value\":\"w3\"},{\"key\":\"clean\",\"op\":\"set\",\"value\":\"w3\"}")
+    assert s.ai.step is .Review && s.ai.rows.is_empty() && s.ai.left.len() == 3
+    s.ai_change(.Accept)
+    assert s.ai.step is .Review && s.errands.is_empty() && !s.now.finds[s.index_of("w3") ?? 99].ticked && s.drain.items.is_empty()
+}
+
+test "settings that changed meanwhile are judged again, and have to be accepted again" {
+    let s = answered("$ACME,$HOUR")
+    s.ai_change(.Switch(1))
+    s.ai_change(.Accept)
+    // Somebody else made the same change, and another one.
+    read_as(mut s, kept_now("\"*-routine-*\",\"*acme*\"", 30))
+    assert s.ai.step is .Review && s.ai.shifted && s.errands.is_empty()
+    assert words_of(s) == "Leave worktrees alone for 1 hour, not 30 min"
+    // It was allowed to protect less. Now it protects more, and starts as such.
+    assert !s.ai.rows[0].offer.loosens && s.ai.rows[0].on
+    s.ai_change(.Accept)
+    read_as(mut s, kept_now("\"*-routine-*\",\"*acme*\"", 30))
+    assert s.ai.step is .Saving
+}
+
+test "a switch that would now protect less goes off by itself" {
+    let s = answered("{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"240\",\"why\":\"\"}")
+    assert s.ai.rows[0].on
+    s.ai_change(.Accept)
+    read_as(mut s, kept_now("", 480))
+    assert s.ai.step is .Review && s.ai.rows[0].offer.loosens && !s.ai.rows[0].on
+}
+
+priv const CHANGED: str = "{\"ok\":true,\"file\":\"/c\",\"changes\":[{\"key\":\"keep.folders\",\"from\":[\"old\",\"b\"],\"to\":[\"b\",\"*acme*\"]},{\"key\":\"wait.worktree_minutes\",\"from\":120,\"to\":60}],\"loosens\":true}"
+
+test "what was saved is told as it was saved, and undone exactly" {
+    let s = answered(ACME)
+    s.ai_change(.Accept)
+    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    let _ = s.next_errand()
+    s.errand_ended(0, CHANGED, "")
+    assert s.ai.step is .Saved && s.stale
+    let lines: Vec<str> = []
+    for m in s.ai.moved { for x in moved_words(m, "") { lines.push(x.clone()) } }
+    assert lines == ["Always keep folders like *acme*", "Stop keeping the folder old", "Leave worktrees alone for 1 hour, not 2 hours"]
+    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    s.ai_change(.Undo)
+    let _ = s.next_errand()
+    assert s.busy is .Some(e) && e.input() == "[{\"key\":\"keep.folders\",\"op\":\"remove\",\"value\":\"*acme*\"},{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"old\"},{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"120\"}]"
+    s.errand_ended(1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
+    assert s.ai.step is .Saved && s.ai.stuck == "can't write /c"
+    s.errands = []
+    s.ai_change(.Undo)
+    let _ = s.next_errand()
+    s.errand_ended(0, "{\"ok\":true,\"changes\":[]}", "")
+    assert s.ai.step is .Undone
+    s.ai_change(.Finish)
+    assert s.ai.step is .Tell && s.ai.words.is_empty() && s.ai.agents.len() == 2
+}
+
+test "what couldn't be saved is still there to be tried again" {
+    let s = answered(ACME)
+    s.ai_change(.Accept)
+    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    let _ = s.next_errand()
+    s.errand_ended(1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
+    assert s.ai.step == AiStep.NotSaved { why: "can't write /c" }
+    s.errands = []
+    s.ai_change(.Accept)
+    assert s.ai.step is .Checking && s.errands.len() == 1
+    // The settings themselves can't be read now.
+    let _ = s.next_errand()
+    s.errand_ended(1, "", "no")
+    assert s.ai.step is .NotSaved { .. }
+}
+
+test "it may ask once" {
+    let s = ready_to_ask()
+    s.ai_change(.Ask)
+    let question = "{\"question\":\"Which?\",\"options\":[\"a\",\"b\"],\"edits\":[],\"why\":\"\"}"
+    s.ai_answered(0, question, "")
+    assert s.ai.step is .Asked { .. }
+    s.ai_change(.Reply("b"))
+    assert s.ai.thinking() && s.ai.outgoing is .Some(text) && text.contains("They answered: \"b\"")
+    s.ai_answered(0, question, "")
+    assert s.ai.step is .Failed { how, .. } && how is .Unreadable
+}
+
+test "each way of failing is told from the others" {
+    for (code, text, said, want) in [
+        (1i64, "{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in · Please run /login\"}", "", Trouble.SignedOut)
+        (1, "", "ERROR: unexpected status 401 Unauthorized", Trouble.SignedOut), (1, "", "ERROR: You've hit your usage limit.", Trouble.NoQuota)
+        (1, "{\"is_error\":true,\"result\":\"You've hit your limit · resets 3pm\"}", "", Trouble.NoQuota), (0, "Buy a disk. Not logged in.", "", Trouble.Unreadable)
+        (0, "", "", Trouble.Unreadable), (134, "", "dyld: Library not loaded", Trouble.Stopped), (127, "", "", Trouble.Stopped),
+    ] {
+        let s = ready_to_ask()
+        s.ai_change(.Ask)
+        s.ai_answered(code, text, said)
+        assert s.ai.step is .Failed { how, .. } && how == want
+        assert s.ai.words == "Never touch acme"
+    }
+}
+
+test "it isn't waited for more than two minutes, and an answer nobody waits for is nothing" {
+    let s = ready_to_ask()
+    s.clock = 1000
+    s.ai_change(.Ask)
+    s.clock = 1000 + PATIENCE - 1
+    s.ai_waited()
+    assert s.ai.thinking()
+    s.clock += 1
+    s.ai_waited()
+    assert s.ai.step is .Failed { how, .. } && how is .TooSlow
+    s.ai_answered(0, "{\"edits\":[$ACME]}", "")
+    assert s.ai.step is .Failed { .. } && s.ai.rows.is_empty()
+    s.ai_change(.Ask)
+    s.ai_change(.Stop)
+    assert s.ai.step is .Tell
+}
+
+/// Every step there is a picture of.
+priv fn steps() -> Vec<State> {
+    let all: Vec<State> = [ready_to_ask(), answered("$ACME,$HOUR,{\"clean\":1}"), answered("")]
+    let nobody = ready_to_ask()
+    nobody.ai.agents = []
+    all.push(nobody)
+    let steps: Vec<AiStep> = [.Thinking, .Asked { text: "Which?", options: ["a", "b"] }, .Checking, .Saving, .NotSaved { why: "can't write /c" }, .Saved, .Undoing, .Undone]
+    for step in steps {
+        let s = answered("$ACME,$HOUR")
+        s.ai.step = step.clone()
+        s.ai.moved = read_moved(CHANGED)
+        all.push(s)
+    }
+    for how in [Trouble.SignedOut, Trouble.NoQuota, Trouble.TooSlow, Trouble.Unreadable, Trouble.Stopped] {
+        let s = ready_to_ask()
+        s.ai.step = .Failed { how, said: "its own words" }
+        all.push(s)
+    }
+    all
+}
+
+test "every step can be drawn, and the keyboard finds its first control" {
+    for s in steps() {
+        for (width, height) in [(760.0f32, 560.0f32), (860.0, 640.0)] {
+            let w = ui.Scene.open<Msg>(1024, width, height)
+            let sh = ui.FakeShell {}
+            for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+            assert w.rect_of(s.ai.first_control()) is .Some(at) && at.w > 0.0
+        }
+    }
+}
+
+test "a row is switched by pressing it, and with none on nothing can be accepted" {
+    let s = answered(ACME)
+    let w = ui.Scene.open<Msg>(1024, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let row = s.ai.first_control()
+    let accept = ui.key("root").child("page").child("setup").child("rows").child("ai").child("review").child("answers").child("accept").child("press")
+    for id in [row, accept] {
+        for _ in 0..2 { w.invalidate(); let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+        w.input_with(mut s, .Activate { id }, draw) { mut s, move m, move c => s.change(m); move c }
+    }
+    assert !s.ai.rows[0].on && s.ai.step is .Review && s.errands.is_empty()
+    assert hint_for(s, accept) == "Every change is switched off."
+}
+
+// With the programs that stand in for the real ones
+
+/// Waits for `talk` as the window does, some seconds at most.
+priv fn hear(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    for _ in 0..200 {
+        tend(mut s, mut talk, desk, mut count)
+        if !s.ai.thinking() { return }
+        let _ = attempt("/bin/sleep", ["0.05"])
+    }
+}
+
+priv fn step_told(s: State) -> str {
+    match s.ai.step { .Asked { options, .. } => "asked ${options.len()}", .Failed { how, .. } => "$how", .Review => "${s.ai.rows.len()} rows, ${s.ai.ticked()} on, ${s.ai.left.len()} left out", _ => "?" }
+}
+
+test "a fake claude and a fake codex, through the script that starts the real ones" {
+    provide { std.sys.Host } {
+        let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => std.sys.Fs.resolve("fixtures")? }
+        for (play, want) in [
+            ("good", "3 rows, 3 on, 0 left out"), ("fenced", "1 rows, 1 on, 0 left out"), ("question", "asked 2"), ("refused", "1 rows, 1 on, 3 left out"), ("loose", "3 rows, 1 on, 0 left out")
+            ("nothing", "0 rows, 0 on, 0 left out"), ("nonsense", "Trouble.Unreadable"), ("empty", "Trouble.Unreadable"), ("signedout", "Trouble.SignedOut"), ("quota", "Trouble.NoQuota"), ("error", "Trouble.Stopped"),
+        ] {
+            for i in 0..2 {
+                let desk = new_desk()
+                let s = ready_to_ask()
+                s.ai.chosen = i
+                let program = "$desk/fake"
+                std.sys.write_text(program, "#!/bin/sh\nFAKE_AI=$play FAKE_HOME='$desk' exec '$here/${s.ai.agents[i].kind.program()}' \"$$@\"\n")?
+                let _ = attempt("/bin/chmod", ["+x", program.clone()])
+                s.ai.agents[i].path = program
+                let talk: Option<Talk> = .None
+                let count: u64 = 0
+                s.ai_change(.Ask)
+                hear(mut s, mut talk, desk, mut count)
+                if step_told(s) != want { std.sys.Stdio.eprintln("$play $i: ${step_told(s)}") }
+                assert step_told(s) == want
+                assert !(std.sys.Fs.exists("$desk/1") ?? true)
+                let _ = sweep(desk)
+            }
+        }
+    }
+}

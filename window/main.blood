@@ -4,7 +4,7 @@ namespace drainula.window
 priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live }
 
 /// What is running and where it writes.
-priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, printed: str = "" }
+priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, talk: Option<Talk> = .None, printed: str = "" }
 
 /// How long the pointer stays on something before it's said what it is.
 priv const HINT_MS: i64 = 550
@@ -34,7 +34,7 @@ pub fn main() -> u8 {
                     capacity: 1024
                 })
                 shell.on_change({ i => .Front(i.focused) })
-                if s.looking() || s.busy is .Some(_) { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+                if s.looking() || s.busy is .Some(_) || s.ai.thinking() { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
                 if s.hint.waits() { shell.every("hint", std.time.millis(HINT_MS), .Hinted) }
             },
             { _w, s, mut v => draw(s, mut v) },
@@ -49,6 +49,7 @@ pub fn main() -> u8 {
         }
         // The removal it's on ends by itself, and no other begins; what only reads is of no use to anybody now.
         if w.scan is .Some(job) { job.stop() }
+        if w.talk is .Some(t) { hang_up(t) }
         if s.busy is .Some(.Settings) || s.busy is .Some(.History) { if w.errand is .Some(job) { job.stop() } }
         if s.drain.running() { let _ = write_halfway(s.drain) }
         let _ = sweep(w.desk)
@@ -58,6 +59,7 @@ pub fn main() -> u8 {
 
 priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let draining = s.drain.running()
+    let step_was = s.ai.first_control()
     s.clock = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
     match msg {
         .Beat => {
@@ -89,6 +91,10 @@ priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui
         look(mut s, mut w)
         cmds.focus(first_answer())
     }
+    tend(mut s, mut w.talk, w.desk, mut w.count)
+    // What the keyboard was on went with the step before.
+    let first = s.ai.first_control()
+    if first != step_was && (reached == step_was || msg is .Ai(_)) { cmds.focus(first) }
     run_next(mut s, mut w)
 }
 
@@ -111,16 +117,16 @@ priv fn end_scan(mut w: Work) needs { std.sys.Fs, std.sys.Process } {
     w.scan = .None
 }
 
-priv fn Work.run(mut w: Work, args: Vec<str>) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+priv fn Work.run(mut w: Work, args: Vec<str>, input: str = "") -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
     w.count += 1
-    start(w.engine, w.desk, w.count, args)
+    start(w.engine, w.desk, w.count, args, input)
 }
 
 priv fn run_next(mut s: State, mut w: Work) needs { std.sys.Fs, std.sys.Process } {
     if s.missing { return }
     while s.next_errand() is .Some(args) {
         w.printed = ""
-        w.errand = w.run(args)
+        w.errand = w.run(args, if s.busy is .Some(e) { e.input() } else { "" })
         if w.errand is .Some(_) { return }
         s.errand_ended(1, "", "It couldn't be started.")
     }

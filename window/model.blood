@@ -60,6 +60,8 @@ pub enum Errand {
     Clean { id: str, seen: Option<str> }
     Restore { n: u64 }
     Change { op: str, key: str, value: str }
+    /// What was accepted of an AI's proposal, or what undoes it: all of it or nothing.
+    Apply { edits: str }
 }
 
 pub enum End {
@@ -189,6 +191,8 @@ pub struct State {
     /// Where it was on the control before, and how many times it moved to another one.
     ring_was: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     ring_moves: u64 = 0
+    /// Setting up by words, as in `ai`.
+    ai: Ai = Ai {}
     errands: Vec<Errand> = []
     busy: Option<Errand> = .None
     /// For showing places the short way.
@@ -238,6 +242,7 @@ pub enum Msg {
     Front(bool)
     OpenFile
     Show(str)
+    Ai(AiMsg)
 }
 
 // The scan
@@ -383,7 +388,7 @@ pub fn State.scan_silent(s: State) -> bool { s.looking() && s.scan_quiet > QUIET
 /// What goes or comes back is taking long: the person may stop waiting for it.
 pub fn State.errand_silent(s: State) -> bool { s.errand_quiet > QUIET && s.busy is .Some(.Clean { .. } | .Restore { .. }) }
 /// It can be stopped without asking: nothing depends on its end.
-pub fn State.errand_lost(s: State) -> bool { s.errand_quiet > SMALL_QUIET && s.busy is .Some(.Settings | .History | .Change { .. }) }
+pub fn State.errand_lost(s: State) -> bool { s.errand_quiet > SMALL_QUIET && s.busy is .Some(.Settings | .History | .Change { .. } | .Apply { .. }) }
 
 // Sums
 
@@ -625,8 +630,12 @@ pub fn Errand.args(e: Errand) -> Vec<str> {
         .Clean { id, seen } => if seen is .Some(why) { ["clean", "--looked", id.clone(), why.clone(), "--json"] } else { ["clean", id.clone(), "--json"] }
         .Restore { n } => ["restore", "$n", "--json"]
         .Change { op, key, value } => ["config", op.clone(), key.clone(), value.clone(), "--json"]
+        .Apply { .. } => ["config", "apply", "-", "--json"]
     }
 }
+
+/// What it reads from its standard input.
+pub fn Errand.input(e: Errand) -> str { if e is .Apply { edits } { edits.clone() } else { "" } }
 
 /// Stops waiting for the errand that is out. What it was doing may still end well by itself.
 pub fn State.leave(mut s: State) {
@@ -634,7 +643,7 @@ pub fn State.leave(mut s: State) {
     let what = match s.busy {
         .Some(.Clean { .. }) => "It was still going when you stopped waiting. The next look says if it went."
         .Some(.Restore { .. }) => "It was still going when you stopped waiting. Look again to see if it's back."
-        .Some(.Change { .. }) => "Drainula didn't answer, so this may not be saved."
+        .Some(.Change { .. } | .Apply { .. }) => "Drainula didn't answer, so this may not be saved."
         _ => "It didn't answer."
     }
     s.errand_ended(LEFT, "", what)
@@ -676,7 +685,9 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
             else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
             s.touched = []
             if !s.saving() { s.wished = [] }
+            s.ai_settings_read(s.broken.is_empty() && s.unread.is_empty())
         }
+        .Apply { .. } => s.ai_applied(code, printed, why)
         .History => s.books = if code == 0 && s.take_past(printed) { .Read } else { .Failed }
         .Clean { .. } => s.item_ended(code, why, printed)
         .Restore { n } => { if code == 0 { s.behind = true }; for p in mut s.past {
@@ -711,7 +722,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
 }
 
 /// A change is on its way to the file.
-pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. }) || s.errands.find_index({ e => e is .Change { .. } }) is .Some(_) }
+pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. } | .Apply { .. }) || s.errands.find_index({ e => e is .Change { .. } | .Apply { .. } }) is .Some(_) }
 
 /// Whether a cache is kept, as it was just asked: the hand mustn't wait for the file.
 pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
@@ -835,7 +846,7 @@ pub fn State.change(mut s: State, msg: Msg) {
             s.elsewhere = false
             s.saved = false
             // The file may have been changed by hand meanwhile.
-            if page is .Setup { s.read_again() }
+            if page is .Setup { s.read_again(); s.ai_change(.Seek) }
         }
         .Turn(pages) => s.turned = pages
         .Front(on) => if on && s.page is .Setup { s.read_again() }
@@ -875,6 +886,7 @@ pub fn State.change(mut s: State, msg: Msg) {
                 if s.slides[i] is .Some(value) { s.errands.push(.Change { op: "set", key: WAITS[i].clone(), value: "$value" }) }
             }
         }
+        .Ai(m) => s.ai_change(m)
         .Beat | .Look | .OpenFile | .Show(_) | .Step(_) => {}
     }
 }

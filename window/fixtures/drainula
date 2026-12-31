@@ -32,7 +32,7 @@ step() { say step "" "" "" "" "" "$1" 0 0; }
 # Every reason to look, as the scan joins them. With `newreason` there's one more once somebody drains.
 keys_why() {
   printf '%s' "Git ignores .env.local, and the main checkout doesn't have the same; Only lockfiles changed: 1; 2 commits it left behind are nowhere else"
-  plays newreason && [ -e "$FAKE_HOME/drained" ] && printf '%s' "; lsof couldn't say whether a program is working in it"
+  plays newreason && [ -e "$FAKE_HOME/drained" ] && printf '%s' "; Git was told not to look at config.json, and there are changes there"
   :
 }
 
@@ -139,7 +139,10 @@ ROW
     */dark-mode) ended 1 refused "$id" "$k" stays "$n" "$p" "2 files changed" 0 0;;
     running:513:*) ended 1 failed "$id" "$k" goes "$n" "$p" "It's still there after 10 seconds" 0 0;;
   esac
-  [ "$v" = look ] && [ "$seen" != "$w" ] && ended 1 refused "$id" "$k" look "$n" "$p" "Look first: $w" 0 0
+  if [ "$v" = look ] && [ "$seen" != "$w" ]; then
+    first="Look first: "; [ $looked = yes ] && first="Look again, it isn't the reason you saw: "
+    ended 1 refused "$id" "$k" look "$n" "$p" "$first$w" 0 0
+  fi
   plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they belong to somebody else, and are where they were. The rest went" $((b / 2)) "$b"
   sleep "$PACE"
   echo "$id" >>"$gone"

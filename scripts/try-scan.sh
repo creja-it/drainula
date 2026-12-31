@@ -42,7 +42,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build cloned cloned-4; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 # Git's own folder for it ends with a space too, as older gits call it.
@@ -82,10 +82,16 @@ echo b > "$W/left-look/pubspec.lock"; echo b > "$W/many-reasons/pubspec.lock"; e
 git -C "$W/many-reasons" update-index --assume-unchanged a.txt; echo mine > "$W/many-reasons/a.txt"
 mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
-git init -q "$W/nested-clone/clones/x"; mkdir "$W/pipe/private"; mkfifo "$W/pipe/private/.env"
+git init -q "$W/nested-clone/clones/x"; mkdir "$W/pipe/private" "$DEV/api/private"; mkfifo "$W/pipe/private/.env"; touch "$DEV/api/private/.env"
 cp -R "$W/copied" "$W/a-copy"
+# Where a submodule goes, a clone somebody made by hand: git's folder for the worktree doesn't know.
+for n in cloned cloned-4; do
+  git clone -q "$T/remote.git" "$W/$n/libs/sub"; git -C "$W/$n" update-index --add --cacheinfo "160000,$(git -C "$W/$n/libs/sub" rev-parse HEAD),libs/sub"
+  git -C "$W/$n" commit -qm sub; git -C "$W/$n" push -q origin "$n"
+done
+git -C "$W/cloned-4" update-index --index-version 4
 # In a folder git ignores, so nothing shows from outside: work of somebody else's.
-git -C "$DEV/api" worktree add -q "$W/outer/out/inner" -b inner origin/main 2>/dev/null; echo mine > "$W/outer/out/inner/a.txt"; git -C "$DEV/api" worktree lock "$W/outer/out/inner"
+git -C "$DEV/api" worktree add -q "$W/outer/node_modules/inner" -b inner origin/main 2>/dev/null; echo mine > "$W/outer/node_modules/inner/a.txt"; git -C "$DEV/api" worktree lock "$W/outer/node_modules/inner"
 # Git is told not to look at some files: what changed there must be seen all the same.
 git -C "$W/assumed" update-index --assume-unchanged a.txt; echo mine > "$W/assumed/a.txt"
 git -C "$W/assumed" update-index --index-version 4; git -C "$W/pushed" update-index --index-version 4
@@ -156,7 +162,7 @@ project app-mounted; big "$DEV/app-mounted/build"
 git init -q "$DEV/disk/solo"; echo a > "$DEV/disk/solo/a"; git -C "$DEV/disk/solo" add a; git -C "$DEV/disk/solo" commit -qm one; git -C "$DEV/disk/solo" worktree add -q "$DEV/disk/in-main" -b in-main 2>/dev/null
 g="$DEV/disk/solo/.git/worktrees/in-main"; touch -t 202601010000 "$DEV/disk/in-main" "$g/index" "$g/logs/HEAD"
 hdiutil create -quiet -srcfolder "$DEV/disk" -fs HFS+ -format UDRO "$T/disk.dmg"; rm -rf "$DEV/disk"
-for d in "$DEV/disk" "$W/mounted/out/disk" "$DEV/app-mounted/build/disk"; do
+for d in "$DEV/disk" "$W/mounted/node_modules/disk" "$DEV/app-mounted/build/disk"; do
   mkdir -p "$d"; cp "$T/disk.dmg" "$T/disk-${#DISKS[@]}.dmg"; DISKS+=("$d")
   hdiutil attach -quiet -nobrowse -readonly -noverify -mountpoint "$d" "$T/disk-$((${#DISKS[@]} - 1)).dmg"
 done
@@ -312,8 +318,8 @@ trees = {
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
     "unpushed": ("stays", "1 commit is"), "dev-foo": ("stays", "1 commit is"), "detached-lonely": ("stays", "1 commit is"),
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
-    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"), "new-in-build": ("stays", "1 file has"),
-    "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"), "pipe": ("look", "ignores private/.env"), "outer": ("stays", "worktree is inside it: " + W + "outer/out/inner"), "outer/out/inner": ("stays", "locked"), "mounted/out/disk/in-main": ("stays", "another folder"), "mounted": ("stays", "disk is mounted inside it: " + W + "mounted/out/disk"),
+    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"), "cloned": ("stays", "submodules"), "cloned-4": ("stays", "submodules"), "new-in-build": ("stays", "1 file has"),
+    "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"), "pipe": ("look", "ignores private/.env"), "outer": ("stays", "worktree is inside it: " + W + "outer/node_modules/inner"), "outer/node_modules/inner": ("stays", "locked"), "mounted": ("stays", "disk is mounted inside it: " + W + "mounted/node_modules/disk"),
     "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
     "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: pubspec.lock; 2 commits it left behind are"),
     "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),

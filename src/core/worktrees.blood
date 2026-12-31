@@ -130,18 +130,27 @@ pub fn read_status(text: str) -> Changes {
 @derive(Eq, Show)
 pub struct Hidden { pub path: str, pub mode: str, pub hash: str }
 
-/// The files with `assume-unchanged` or `skip-worktree` in what `git ls-files -v -s -z` printed:
+/// What git's list of files says that `git status` doesn't.
+@derive(Eq, Show)
+pub struct Unseen {
+    pub hidden: Vec<Hidden> = []
+    /// Where submodules are.
+    pub inner: Vec<str> = []
+}
+
+/// The files with `assume-unchanged` or `skip-worktree`, and the submodules, in what `git ls-files -v -s -z` printed:
 /// `h 100644 HASH 0<tab>PATH`, where a small letter is the first and an `S` the second. `.None` when a
 /// line can't be read: it might have been one of them.
-pub fn read_hidden(text: str) -> Option<Vec<Hidden>> {
-    let all: Vec<Hidden> = []
+pub fn read_unseen(text: str) -> Option<Unseen> {
+    let all = Unseen {}
     for entry in text.split("\0") {
         if entry.is_empty() { continue }
         let .Some(tab) = first_at(entry, "\t") else { return .None }
         let words = entry[0..tab].clone().split(" ")
         if words.len() != 4 || words[0].len() != 1 { return .None }
         let tag = words[0].byte(0)
-        if tag == 'S' || (tag >= 'a' && tag <= 'z') { all.push(Hidden { path: entry[tab + 1..].clone(), mode: words[1].clone(), hash: words[2].clone() }) }
+        if tag == 'S' || (tag >= 'a' && tag <= 'z') { all.hidden.push(Hidden { path: entry[tab + 1..].clone(), mode: words[1].clone(), hash: words[2].clone() }) }
+        if words[1] == "160000" { all.inner.push(entry[tab + 1..].clone()) }
     }
     .Some(all)
 }

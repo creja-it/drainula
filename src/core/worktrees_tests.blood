@@ -155,9 +155,10 @@ test "what T3 Code answers" {
 
 test "files git was told not to look at" {
     let text = "H 100644 aa 0\ta.txt\0h 100755 bb 0\tb c.txt\0S 100644 cc 0\td/è\0s 100644 dd 0\te\0"
-    let .Some(all) = read_hidden(text) else { assert false; return }
+    let .Some(Unseen { hidden: all, inner }) = read_unseen("${text}H 160000 ee 0\tlibs/a sub\0") else { assert false; return }
+    assert inner == ["libs/a sub"]
     assert all.len() == 3 && all[0] == Hidden { path: "b c.txt", mode: "100755", hash: "bb" } && all[1].path == "d/è" && all[2].path == "e"
-    assert read_hidden("") == .Some([]) && read_hidden("H 100644 aa 0 a.txt\0") is .None
+    assert read_unseen("") == .Some(Unseen {}) && read_unseen("H 100644 aa 0 a.txt\0") is .None
 }
 
 test "the commits of worktrees" {

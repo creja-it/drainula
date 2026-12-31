@@ -303,13 +303,15 @@ priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.s
     .Some(if now > then { (now - then) / 60 } else { 0 })
 }
 
+priv const SUBMODULES: str = "It has submodules, with a history of their own"
+
 priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) -> Inside needs { std.sys.Process, std.sys.Fs, Disk } {
     let g = Inside { unpushed: .None, changes: .None, only_here: .None, hidden: .None, behind: .None }
     // A copied or moved folder still points to the first one's place in the repository, and git would
     // answer about that one.
     if real_path_of(a, worktree_of(dir)) != path { g.doubt = "Git knows it under another folder" }
     // Their history lives in git's folder for this worktree, and goes with it.
-    if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = "It has submodules, with a history of their own" }
+    if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = SUBMODULES.clone() }
 
     let past = known.past ?? ask_past(a, path)
     g.unpushed = past.unpushed
@@ -322,7 +324,11 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) ->
         let main = if last_name(common) == ".git" { folder_of(common) } else { "" }
         g.only_here = only_here(path, c.ignored, main)
         g.behind = if known.behind is .Some(b) { .Some(b.clone()) } else { left_behind(a, path, dir) }
-        g.hidden = if hides_nothing("$dir/index") { .Some([]) } else { hidden_changes(a, path) }
+        if unseen_in(a, path, "$dir/index") is .Some(u) {
+            g.hidden = hidden_changes(a, path, u.hidden)
+            // One that somebody cloned there by hand has nothing in git's folder for this worktree.
+            for sub in u.inner { if !(is_there("$path/$sub/.git") is .Some(yes) && !yes) { g.doubt = SUBMODULES.clone() } }
+        }
     }
     g.changes = .Some(c)
     g
@@ -349,24 +355,27 @@ priv fn ask_past(a: Around, path: str) -> Past needs { std.sys.Process } {
     past
 }
 
-/// Whether git's list of files surely hides none of them from `git status`.
-priv fn hides_nothing(index: str) -> bool needs { std.sys.Fs } {
+/// What `git status` doesn't say. Git is asked only when some file is hidden, or its list can't be read here.
+priv fn unseen_in(a: Around, path: str, index: str) -> Option<Unseen> needs { std.sys.Process, std.sys.Fs } {
+    if listing_of(index) is .Some(l) && !l.hides { return .Some(Unseen { inner: l.inner.clone() }) }
+    let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
+    if list.ok { read_unseen(list.out) } else { .None }
+}
+
+priv fn listing_of(index: str) -> Option<Listing> needs { std.sys.Fs } {
     // Git never writes in this file: it puts another one in its place, so it can be read where it is.
-    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(index))? } catch { std.sys.IoError { .. } => return false }
-    let nothing = hides_files(map.view_of()) is .Some(hides) && !hides
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(index))? } catch { std.sys.IoError { .. } => return .None }
+    let l = read_index(map.view_of())
     let _ = try std.ReadMap.close(move map)
-    nothing
+    l
 }
 
 /// How many files are named in one question, so that the command line isn't too long.
 priv const NAMED: u64 = 200
 
-/// The files git was told not to look at (`assume-unchanged`, `skip-worktree`) that are on disk and
+/// Those of `all`, the files git was told not to look at, that are on disk and
 /// aren't as git knows them. In a sparse checkout they aren't on disk, and nothing is lost with them.
-priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
-    let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
-    if !list.ok { return .None }
-    let .Some(all) = read_hidden(list.out) else { return .None }
+priv fn hidden_changes(a: Around, path: str, all: Vec<Hidden>) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
     let changed: Vec<str> = []
     let left: Vec<Hidden> = []
     for h in all {

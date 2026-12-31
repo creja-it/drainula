@@ -42,7 +42,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 # Git's own folder for it ends with a space too, as older gits call it.
@@ -71,10 +71,10 @@ git -C "$W/merging" merge -q other >/dev/null 2>&1 || true
 git -C "$W/rebasing" rebase -q other >/dev/null 2>&1 || true
 git -C "$W/bisecting" bisect start -q >/dev/null 2>&1
 
-echo b > "$W/generated/lib/a.g.dart"; echo x > "$W/generated/build/new.o"
+echo b > "$W/generated/lib/a.g.dart"
 echo b > "$W/lockfile/pubspec.lock"; echo b > "$W/lockfile/lib/a.g.dart"
 echo b > "$W/tracked-build/build/make.sh"
-echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"
+echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"; echo b > "$W/new-in-build/build/new-feature.ts"
 echo 'X=1' > "$W/env-new/production.env"
 echo "OTHER=1" > "$W/env-differs/.env"; echo "SAME=1" > "$W/env-same/.env"; echo "X=1" > "$W/env-only/.env.local"
 ln -s "$DEV/api/.env" "$W/env-link/.env.link"
@@ -312,7 +312,7 @@ trees = {
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
     "unpushed": ("stays", "1 commit is"), "dev-foo": ("stays", "1 commit is"), "detached-lonely": ("stays", "1 commit is"),
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
-    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
+    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"), "new-in-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"), "pipe": ("look", "ignores private/.env"), "outer": ("stays", "worktree is inside it: " + W + "outer/out/inner"), "outer/out/inner": ("stays", "locked"), "mounted/out/disk/in-main": ("stays", "another folder"), "mounted": ("stays", "disk is mounted inside it: " + W + "mounted/out/disk"),
     "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
     "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: pubspec.lock; 2 commits it left behind are"),

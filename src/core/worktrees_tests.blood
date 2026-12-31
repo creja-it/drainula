@@ -32,15 +32,14 @@ test "only a main branch counts as one" {
 }
 
 test "git status" {
-    let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? build/x.o\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
+    let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? .next/x.js\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
     assert c == Changes { theirs: 5, locks: ["pubspec.lock"], ignored: [".env", "node_modules/"] }
     assert read_status("") == Changes {}
 }
 
 test "what a build writes, and what it doesn't" {
-    for p in [".env", "a/.env", "Package.swift", "rebuild/a.c", "x.log", "a.dart", "Cargo.lock", ".DS_Store"] { assert !is_generated(p, false) }
-    for p in ["lib/a.freezed.dart", "a/build/b", ".dart_tool/x", ".next/x", "a/node_modules/b/c"] { assert is_generated(p, false) }
-    assert !is_generated("build/make.sh", true) && is_generated("lib/a.g.dart", true)
+    for p in [".env", "a/.env", "Package.swift", "rebuild/a.c", "x.log", "a.dart", "Cargo.lock", ".DS_Store", "build/make.sh", "tools/build/new-feature.ts"] { assert !is_generated(p) }
+    for p in ["lib/a.freezed.dart", ".dart_tool/x", ".next/x", "a/node_modules/b/c"] { assert is_generated(p) }
 }
 
 test "ignored files that look like somebody's" {

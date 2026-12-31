@@ -25,6 +25,7 @@ Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything tha
 | `src/core` | Decisions. Reads what the system's tools printed, judges, edits the configuration. No effects, tested. |
 | `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `xcrun simctl`, `sqlite3`, and asks macOS itself for folders, sizes, paths and free space (`disk.blood`, the only file with calls to C). |
 | `src/app` | The command line. |
+| `skills` | How the owner's coding agents use the command line. |
 | `window` | The app's window, a package and a program of its own. It starts the command line and reads its answers. |
 
 The window never judges and never deletes by itself. It runs `drainula scan --json` and `drainula clean`,
@@ -244,10 +245,36 @@ Restoring brings back what git had: not the ignored files, nor what was put back
 
 ## Set up with an AI
 
-The window can ask the owner's own `claude` or `codex` to turn a description of how they work into edits. It runs without tools, without the owner's MCP servers, hooks and instructions, in an empty folder,
-and must answer JSON. It's sent what the owner wrote, the configuration, and the names, kinds and sizes of the finds; never command lines. The window says so before asking.
-The answer goes through the same checks as `config apply`. Each edit is a row with a switch; one that `loosens` starts off. Nothing is saved before Accept, and it can never clean.
-The app works fully without it.
+In SETUP the owner says in their own words how they work, their own `claude` or `codex` proposes edits of the configuration, and they switch each
+one on or off and accept. Drainula has no key, no account and no code for the network: it starts a program that is already on this Mac and signed in.
+Everything can be set by hand without it.
+
+**What is sent**, and the window says it before asking:
+
+- what the owner wrote and, if the AI asked something back, its question and their answer;
+- the configuration, with the home folder as `~`;
+- of each find its kind, name and size: at most 40 of each kind, the biggest first. Of a name that is a path, only its last part;
+- Drainula's own instructions: the settings there are, and what an answer looks like.
+
+Never a command line, what is in a file, where a find is, or why it can go. The program adds something of its own that it always sends: Claude Code the
+path of the empty folder it's in, the kind and version of the system, the shell, the date and its model; Codex the owner's global `AGENTS.md`, for which it has no switch, and the
+window says so.
+
+**What it can do.** It answers with JSON, from an empty folder, and the request goes in through a file, since arguments can be seen by everybody on the Mac.
+`claude` starts with no tools, MCP servers, settings, instructions, hooks or skills, and keeps no session. `codex` has no single switch for its tools: its shell is taken away by
+name (`--disable shell_tool --disable unified_exec`, with the other features that reach outside), and its sandbox is read-only for what remains. A version that doesn't know one of these
+names refuses to start: better than starting with a shell. This was checked by reading the requests of version 0.180.0, never yet with a real answer.
+
+**What can come of an answer.** Only a list of edits, at most 24, each judged alone by the code of `config apply`. What isn't an edit, or doesn't fit, is left out and said, and doesn't spoil the rest.
+It can't clean and it can't tick a find: there's nothing in an answer that means that. So a find whose name gives orders can at most lead to a proposal that the owner reads.
+
+- An edit that `loosens` starts off, and says what it stops protecting.
+- Nothing is saved before Accept. Then the settings are read again: if they changed meanwhile, the edits are judged again on the new ones and shown once more.
+- What is on is saved in one go. What really changed is shown, from the reply of `config apply`, and Undo saves its exact opposite. In the lists Undo leaves alone what somebody else changed in between, but a list that wasn't
+  in the file stays there empty, and a comment beside a value taken out is lost.
+- It has 2 minutes, and Stop. Closing the window stops it too.
+
+`skills/drainula/SKILL.md` is for the owner's agents when they use the command line themselves.
 
 ## Look
 

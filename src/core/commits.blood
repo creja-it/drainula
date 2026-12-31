@@ -119,7 +119,7 @@ pub struct Heard {
 /// `git log` with this, some commits, and `ALL_SHARED`, in the main repository, prints those that no
 /// branch, tag, remote or stash holds, now or in its log. The worktrees' own `HEAD`, refs and logs
 /// don't count: each of them may go. A commit that isn't there any more is passed over.
-pub const LEFT_LOG: [str; 6] = ["-c", "log.showSignature=false", "log", "--ignore-missing", "--single-worktree", "--format=%H %P%x00"]
+pub const LEFT: [str; 6] = ["-c", "log.showSignature=false", "log", "--ignore-missing", "--single-worktree", "--format=%H %P%x00"]
 pub const ALL_SHARED: [str; 3] = ["--not", "--all", "--reflog"]
 
 /// The commits named in one of git's logs of where a ref has been: `OLD NEW who, when<tab>why`.

@@ -146,12 +146,6 @@ pub fn volume_of(path: str) -> str {
     if parts.len() < 3 || fold(parts[1]) != "volumes" { "" } else { "/${parts[1]}/${parts[2]}" }
 }
 
-/// The files git was told not to look at (`update-index --assume-unchanged` or `--skip-worktree`), in
-/// what `git ls-files -v -z` printed. A sparse checkout has many, all of them missing from the disk.
-pub fn unwatched_files(text: str) -> Vec<str> {
-    [e[2..].clone() for e in text.split("\0") if e.len() > 2 && (e.byte(0) == 'S' || e.byte(0) >= 'a' && e.byte(0) <= 'z')]
-}
-
 /// Whether a branch is checked out somewhere, in what `git worktree list --porcelain -z` printed.
 pub fn is_checked_out(list: str, branch: str) -> bool {
     for field in list.split("\0") { if field == "branch refs/heads/$branch" { return true } }

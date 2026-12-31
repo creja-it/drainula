@@ -64,8 +64,9 @@ R=\${HOME%/home}; one=; [ "\$1" = -p ] && one=\${2%%,*}
 P
 cat > "$S/lsof" <<P
 #!/bin/bash
-# About the same programs, and itself: with nobody at all it would seem not to work.
-exec /usr/sbin/lsof -a -p "\$(tr '\n' ',' < "\${HOME%/home}/pids")\$\$" "\$@"
+# About the same programs, and this script: with nobody at all it would seem not to work, and who
+# asks doesn't count what it started itself.
+exec /usr/sbin/lsof -a -p "\$(tr '\n' ',' < "\${HOME%/home}/pids")$$" "\$@"
 P
 printf '#!/bin/bash\necho "PID\tStatus\tLabel"\n' > "$S/launchctl"
 cat > "$S/xcrun" <<P

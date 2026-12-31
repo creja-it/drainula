@@ -41,7 +41,7 @@ priv fn config_now(home: str) -> Config needs { std.sys.Fs, std.sys.Env } fails 
     try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
 }
 
-pub fn clean_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, std.os.Libc } {
+pub fn clean_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, Disk, std.os.Libc } {
     let .Some(order) = read_order(args) else { return r.fail_with(MISUSED, CLEAN_USAGE) }
     let trouble = try { let _ = config_now(home)?; "" } catch { ConfigError { msg } => msg }
     if !trouble.is_empty() { return r.fail_with(REFUSED, trouble) }
@@ -73,7 +73,7 @@ priv fn say_disk(home: str, mut v: Voice) needs { std.sys.Process, std.sys.Env, 
 }
 
 /// `history` is `.None` when it's only a rehearsal.
-priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: std.sys.SignalWatcher, mut v: Voice) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, std.os.Libc } {
+priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: std.sys.SignalWatcher, mut v: Voice) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, Disk, std.os.Libc } {
     say_disk(home, mut v)
     let places: Option<Places> = .None
     let stop = false
@@ -94,7 +94,7 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
 }
 
 /// Looks for the find with this id as the scan would, and at nothing the scan wouldn't look at.
-priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     let found: Option<Line> = .None
     if id.starts_with("running:sim:") {
         let (all, _) = find_simulators(a)
@@ -104,8 +104,8 @@ priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line>
     } else if id.starts_with("worktree:") || id.starts_with(BUILD_ID) {
         if places is .None {
             let walked = walk(a.looks, agent_folders(a))
-            let (worktrees, _) = list_worktrees(a, walked)
-            places = .Some(Places { worktrees, builds: walked.builds.clone() })
+            let listed = list_worktrees(a, walked)
+            places = .Some(Places { worktrees: listed.paths.clone(), builds: walked.builds.clone() })
         }
         let .Some(p) = places else { return .None }
         if id.starts_with(BUILD_ID) {
@@ -122,10 +122,10 @@ priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line>
     if found is .Some(l) && l.id == id { .Some(l.clone()) } else { .None }
 }
 
-priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { ConfigError } { look_around(home, config_now(home)?) }
+priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } { look_around(home, config_now(home)?) }
 
 /// From the judgement to the end, for one thing. What comes back is its last line.
-priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: Option<Places>, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: Option<Places>, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     let a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
     let .Some(l) = find_now(a, w.id, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
     let no = refusal(l, w.looked)

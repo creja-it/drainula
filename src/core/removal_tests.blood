@@ -47,7 +47,3 @@ test "branches in use" {
     let list = "worktree /r\0HEAD 1\0branch refs/heads/main\0\0"
     assert is_checked_out(list, "main") && !is_checked_out(list, "mai") && !is_checked_out(list, "")
 }
-
-test "files git was told not to look at" {
-    assert unwatched_files("H a\0h b c\0S d\0s e\0M f\0") == ["b c", "d", "e"]
-}

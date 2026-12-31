@@ -31,7 +31,7 @@ priv fn cut_short(x: Record) -> str needs { std.sys.Fs } {
     }
 }
 
-pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, Disk } {
     let wanted: Option<u64> = if args.len() == 1 { number(args[0]) } else { .None }
     let .Some(n) = wanted else { return r.fail_with(MISUSED, "usage: drainula restore N [--json], with N as in drainula history") }
     let fd = try { open_history(home)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) }

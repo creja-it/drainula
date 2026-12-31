@@ -10,10 +10,16 @@ test "ps" {
 }
 
 test "lsof, with names it couldn't print" {
-    assert read_open_paths("p7\nfcwd\nn/a/caff\\xc3\\xa8 x\nftxt\nn/bin/x\np8\nfcwd\nn/b\\\\c\n") == [
-        OpenPath { pid: 7, path: "/a/caffè x", is_folder: true }, OpenPath { pid: 7, path: "/bin/x", is_folder: false },
-        OpenPath { pid: 8, path: "/b\\c", is_folder: true },
-    ]
+    let cwd = read_folders("p7\nfcwd\nn/a/caff\\xc3\\xa8 x\np8\nfcwd\nn/b\\\\c\np9\nfcwd\nnsomething else\n")
+    assert cwd.lookup(7) == .Some("/a/caffè x") && cwd.lookup(8) == .Some("/b\\c") && cwd.lookup(9) is .None
+}
+
+test "what is open, but for what we opened ourselves" {
+    let text = "p7\nR1\nfcwd\nn/W/Caff\\xc3\\xa8 x\nftxt\nn/bin/x\np8\nR7\nfcwd\nn/bin/x\np5\nR1\nfcwd\nn/mine\np6\nR5\nfcwd\nn/mine/too\np10\nR1\nfcwd\nn/w-other\nftxt\nnpipe\n"
+    let open = read_open_paths(text, 5)
+    assert open == ["/bin/x", "/w-other", "/w/caffè x"]
+    assert is_open_inside(open, "/w") && is_open_inside(open, "/W/caffè x") && is_open_inside(open, "/w-other") && is_open_inside(open, "/")
+    assert !is_open_inside(open, "/w-o") && !is_open_inside(open, "/mine") && !is_open_inside(open, "/x") && !is_open_inside(open, "") && !is_open_inside([], "/")
 }
 
 test "who talks to whom" {

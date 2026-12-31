@@ -8,6 +8,7 @@
 set -euo pipefail
 
 BIN=${1:-"$(cd "$(dirname "$0")/.." && pwd)/dist/drainula"}
+HERE=$(cd "$(dirname "$0")" && pwd)
 [ -x "$BIN" ] || { echo "build it first: blood build drainula.main -o dist/drainula" >&2; exit 2; }
 T=$(cd "$(mktemp -d)" && pwd -P)
 PIDS="$T/pids"; touch "$PIDS"
@@ -105,7 +106,7 @@ project app-routine-1; big "$DEV/app-routine-1/build"
 
 # ---- caches -------------------------------------------------------------------------------------
 L="$HOME/Library"
-mkdir -p "$HOME/.npm/_cacache" "$HOME/.npm/_npx" "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists" "$HOME/.cache/huggingface/hub" \
+mkdir -p "$HOME/.npm/_cacache" "$HOME/.npm/_npx" "$HOME/.gradle/caches" "$HOME/.cache/huggingface/hub" \
   "$L/pnpm/store" "$L/Caches/CocoaPods" "$L/Caches/ms-playwright/x" "$L/Developer/Xcode" "$T/moved/DerivedData" "$HOME/.local/bin"
 echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gradle/gradle.properties"
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
@@ -253,7 +254,7 @@ check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 6, "whole
 check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "whole: the name says repository and branch")
 
 for id, verdict, why in [
-    ("npm", "goes", ""), ("gradle:" + H + "/.gradle/caches", "goes", ""), ("gradle:" + H + "/.gradle/wrapper/dists", "goes", ""), ("derived-data", "goes", ""),
+    ("npm", "goes", ""), ("gradle", "goes", ""), ("derived-data", "goes", ""),
     ("homebrew", "stays", "link"), ("pnpm", "look", ""), ("huggingface", "look", ""), ("cocoapods", "stays", "configuration"), ("playwright", "stays", "program"),
     ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
@@ -305,6 +306,9 @@ other("no-xcrun", "xcrun")
 print(f"scan: {checks} checks, {bad} failed")
 sys.exit(1 if bad else 0)
 P
+
+# ---- versions of tools --------------------------------------------------------------------------
+"$PY" "$HERE/try-versions.py" "$BIN" "$T"
 
 # ---- configuration ------------------------------------------------------------------------------
 export XDG_CONFIG_HOME="$T/config è"

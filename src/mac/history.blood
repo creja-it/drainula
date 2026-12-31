@@ -1,0 +1,62 @@
+/// The file that says what was removed. It's written, and pushed out to the disk, before each thing
+/// is touched.
+namespace drainula
+
+pub struct HistoryError { pub msg: str }
+
+pub fn history_path(home: str) -> str { "$home/Library/Application Support/Drainula/history.jsonl" }
+
+/// Opens the history to write in it, making it when it's missing. Only one program at a time: two
+/// cleanings would judge and remove under each other's feet.
+pub fn open_history(home: str) -> std.os.Fd needs { std.sys.Fs } fails { HistoryError } {
+    let path = history_path(home)
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        // It says where somebody works: for its owner only.
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        fd
+    } catch { std.sys.IoError { kind, .. } => fail HistoryError {
+        msg: if kind is .WouldBlock { "Drainula is already cleaning or restoring something" } else { "can't write the history, $path, so nothing was touched" }
+    } }
+}
+
+/// Adds a line and waits until the disk has it. On its own line even after one that was cut short;
+/// what couldn't be written whole is taken back.
+pub fn add_record(fd: std.os.Fd, r: Record) needs { std.sys.Fs } fails { HistoryError } {
+    try {
+        let end = std.sys.Fs.size(fd)?
+        let last = std.bytes.Bytes.new()
+        if end > 0 { let _ = std.sys.Fs.read_at(fd, end - 1, 1, mut last)? }
+        let line = "${if last.len() == 1 && last.view_of()[0] != '\n' { "\n" } else { "" }}${std.json.encode(r)}\n"
+        try {
+            let _ = std.sys.Fs.write_at(fd, end, std.bytes.of_str(line))?
+            std.sys.Fs.sync(fd, .Stable)?
+        } catch { std.sys.IoError { kind, path } => {
+            let _ = try std.sys.Fs.truncate(fd, end)
+            fail std.sys.IoError { kind, path }
+        } }
+    } catch { std.sys.IoError { .. } => fail HistoryError { msg: "the history couldn't be written" } }
+}
+
+/// What the open history holds.
+pub fn records_in(fd: std.os.Fd) -> History needs { std.sys.Fs } fails { HistoryError } {
+    let b = std.bytes.Bytes.new()
+    try {
+        let size = std.sys.Fs.size(fd)?
+        while b.len() < size && std.sys.Fs.read_at(fd, b.len(), size - b.len(), mut b)? > 0 {}
+    } catch { std.sys.IoError { .. } => fail HistoryError { msg: "the history couldn't be read" } }
+    read_history(std.text.from_utf8_lossy(b.view_of()))
+}
+
+/// The history without writing in it; empty when there's none yet.
+pub fn load_history(home: str) -> History needs { std.sys.Fs } fails { HistoryError } {
+    let path = history_path(home)
+    try {
+        if !std.sys.Fs.exists(path)? { return History {} }
+        let b = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(path, mut b)?
+        read_history(std.text.from_utf8_lossy(b.view_of()))
+    } catch { std.sys.IoError { .. } => fail HistoryError { msg: "can't read $path" } }
+}

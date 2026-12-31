@@ -117,6 +117,12 @@ project() { git init -q "$DEV/$1"; printf '%s' "${2-build/
 }" > "$DEV/$1/.gitignore"; touch "$DEV/$1/pubspec.yaml"; }
 project app; big "$DEV/app/build"; mkdir -p "$DEV/app/.dart_tool"; echo x > "$DEV/app/.dart_tool/x"
 project app-sources; big "$DEV/app-sources/build"; echo s > "$DEV/app-sources/build/make.sh"; git -C "$DEV/app-sources" add -f build/make.sh
+# Git tracks `Build/x` and `Pkg [1] è/Build/x`, and the disk has them in small letters.
+for p in "" "Pkg [1] è/"; do
+  d="app-case${p:+-inside}"; project "$d"; mkdir -p "$DEV/$d/$p"; touch "$DEV/$d/${p}pubspec.yaml"; big "$DEV/$d/${p}Build"; echo s > "$DEV/$d/${p}Build/x"
+  git -C "$DEV/$d" add -f "${p}Build/x"; mv "$DEV/$d/${p}Build" "$DEV/$d/${p}b"; mv "$DEV/$d/${p}b" "$DEV/$d/${p}build"
+done
+mv "$DEV/app-case-inside/Pkg [1] è" "$DEV/app-case-inside/p"; mv "$DEV/app-case-inside/p" "$DEV/app-case-inside/pkg [1] è"
 project app-seen ""; big "$DEV/app-seen/build"
 project app-busy; big "$DEV/app-busy/build"; mkdir "$DEV/app-busy/lib"
 project app-routine-1; big "$DEV/app-routine-1/build"
@@ -290,6 +296,7 @@ for id, verdict, why in [
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
+    ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),
     ("project-builds:" + D + "app-busy/build", "stays", "program"), ("project-builds:" + D + "app-routine-1/build", "stays", "configuration"),
 ]: 
     # A build of somebody else's on this Mac makes them stay, and it would be right.

@@ -45,3 +45,8 @@ test "du and df" {
     assert read_df("${head}/dev/disk3s5   482746452 409999380  38281748    92%    /System/Volumes/Data\n") == .Some((38281748 * 1024, 482746452 * 1024))
     assert read_df("${head}map auto home 10 5 5 50% /My Disk 100%\n") == .Some((5120, 10240)) && read_df("") is .None
 }
+
+test "a path as git is asked about it" {
+    assert pathspecs("app/build") == [":(top,icase)app/build", ":(top,icase)app/build/*"]
+    assert pathspecs("a[1]*?\\/caffè x")[0] == ":(top,icase)a\\[1]\\*\\?\\\\/caff* x"
+}

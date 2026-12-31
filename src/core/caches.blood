@@ -169,6 +169,29 @@ pub fn build_folders(marker: str) -> Vec<str> {
     []
 }
 
+/// How to ask git about the file or folder at `path`, counted from the top of its repository, and all
+/// that is in it, whatever the case git knows it under: the disk may say `build` for what git tracks
+/// as `Build`. Letters with accents have more forms than git compares, so anything may be in their
+/// place: at worst a folder is taken for one with sources.
+pub fn pathspecs(path: str) -> Vec<str> {
+    let p = std.bytes.Bytes.new()
+    let odd = false
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c >= 128 {
+            if !odd { p.push_byte('*') }
+            odd = true
+            continue
+        }
+        odd = false
+        if c == '*' || c == '?' || c == '[' || c == '\\' { p.push_byte('\\') }
+        p.push_byte(c)
+    }
+    let name = p.to_str() ?? "*"
+    // With a sign in it git takes the first as a whole name, so what is inside has to be asked too.
+    [":(top,icase)$name", ":(top,icase)$name/*"]
+}
+
 /// The bytes in what `du -sk` printed.
 pub fn read_du(text: str) -> Option<u64> {
     if text.trim().is_empty() { return .None }

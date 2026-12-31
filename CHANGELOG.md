@@ -2,6 +2,10 @@
 
 All notable changes to Drainula are documented in this file.
 
+## 0.1.1 - 2026-12-31
+
+- A scan no longer waits for ever when macOS asks whether Drainula can look at the installs on iPhone and iPad: it goes on without them, and says so.
+
 ## 0.1.0 - 2026-12-31
 
 First version.

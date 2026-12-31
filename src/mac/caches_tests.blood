@@ -16,3 +16,22 @@ test "a cache on a disk that doesn't answer stays, and says why" {
         for l in all { if l.id != "cache:npm" { assert l.verdict == "stays" && l.why.contains("doesn't answer") } }
     }
 }
+
+@target(os: "macos")
+test "a cache of another app that can't be opened isn't a find" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, MacCalls, MacDisk } {
+        let t = std.r#test.TempDir.with_prefix("drainula")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = std.sys.Fs.resolve(t.path())?
+        let path = "$home/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas"
+        std.sys.Fs.make_dir_all(path)?
+        let env = tools_environment(home)
+        let a = Around { home: home.clone(), env: env.clone(), far: [], config: Config {}, keep: [], looks: [], agents: [], now: 0, folders: Map.new<u64, str>() }
+        assert find_caches(a).len() == 1
+        // As when the owner told macOS no: it's there, and it doesn't open.
+        assert ask(env, "/", "/bin/chmod", ["000", path.clone()], 5).ok
+        let shut = find_caches(a).len()
+        assert ask(env, "/", "/bin/chmod", ["700", path.clone()], 5).ok
+        assert shut == 0
+    }
+}

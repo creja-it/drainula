@@ -1,7 +1,7 @@
 /// The command line.
 namespace drainula
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 priv const USAGE: str = """
     usage: drainula COMMAND [--json]

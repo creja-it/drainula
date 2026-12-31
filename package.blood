@@ -1,6 +1,6 @@
 Package {
     name: "drainula"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "drainula.main"
     caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
     // Questions to macOS that would otherwise take a program each: see src/mac/disk.blood. The

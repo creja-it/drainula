@@ -112,7 +112,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         for w in a.warnings { say(told, warning_line(w)) }
 
         say(told, step_line("Looking at caches"))
-        for l in find_caches(a) { found(told, q, ready, l) }
+        for l in find_caches(a) { if l.t == "found" { found(told, q, ready, l) } else { say(told, l) } }
 
         say(told, step_line("Looking for worktrees"))
         let (walked, listed, git) = trees.join_ok()

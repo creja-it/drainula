@@ -35,13 +35,14 @@ priv fn cache_line(id: str, name: str, path: str, verdict: Verdict, by_builds: b
 }
 
 /// `place` is where its folder really is, if anybody could say.
-priv fn cache_facts(a: Around, name: str, place: Option<str>, apps: Vec<str>, signs: Vec<str>) -> CacheFacts {
+priv fn cache_facts(a: Around, name: str, place: Option<str>, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { Disk } {
     let f = CacheFacts { kept: a.config.keep_caches.contains(name), building: a.building ?? false, known: a.building is .Some(_) && a.open is .Some(_) }
     let .Some(real) = place else {
         f.lost = true
         return f
     }
     f.too_wide = is_too_wide(real, a.home, a.looks)
+    f.holds.disk = disk_inside(real)
     if a.is_busy(real) is .Some(busy) && busy { f.in_use = true }
     if a.programs is .Some(programs) {
         for app in apps { if f.open_app.is_empty() && is_app_open(programs, app) { f.open_app = app.clone() } }
@@ -52,26 +53,31 @@ priv fn cache_facts(a: Around, name: str, place: Option<str>, apps: Vec<str>, si
 
 /// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
 /// sources in `build`. Ignored isn't enough: git says it also of a `build` that it tracks as `Build`.
-priv fn is_only_built(a: Around, path: str) -> bool needs { std.sys.Process } {
+/// When it does, where the repository keeps what is git's; `.None` when it doesn't, or can't say.
+priv fn only_built(a: Around, path: str) -> Option<str> needs { std.sys.Process } {
     let project = folder_of(path)
     let name = last_name(path)
-    if !a.ask_git(project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
+    if !a.ask_git(project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return .None }
     // Counted from the top: git compares the folders above without minding the case only if they're
     // in the question.
-    let above = a.ask_git(project, ["rev-parse", "--show-prefix"], 20)
-    if !above.ok { return false }
+    let above = a.ask_git(project, ["rev-parse", "--show-prefix", "--git-common-dir"], 20)
+    let said = above.out.strip_suffix("\n") ?? ""
+    let .Some(cut) = last_at(said, "\n") else { return .None }
+    if !above.ok { return .None }
     let args: Vec<str> = ["ls-files", "-z", "--"]
-    for spec in pathspecs("${above.out.strip_suffix("\n") ?? above.out.clone()}$name") { args.push(spec.clone()) }
+    for spec in pathspecs("${said[0..cut]}$name") { args.push(spec.clone()) }
     let tracked = a.ask_git(project, args, 20)
-    tracked.ok && tracked.out.is_empty()
+    if tracked.ok && tracked.out.is_empty() { .Some(std.path.normalize(std.path.join(project, said[cut + 1..].clone()))) } else { .None }
 }
 
 /// The find about the build folder at `path`, if it's one.
 pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let project = folder_of(path)
     let name = last_name(path)
-    if !is_only_built(a, path) { return .None }
-    let f = cache_facts(a, PROJECT_BUILDS, find_path(a.env, a.far, path), [], [])
+    let .Some(common) = only_built(a, path) else { return .None }
+    let place = find_path(a.env, a.far, path)
+    let f = cache_facts(a, PROJECT_BUILDS, place, [], [])
+    if place is .Some(real) { f.holds = holds_of(a, real, common) }
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
     .Some(cache_line("cache:$PROJECT_BUILDS:$path", "${last_name(project)} / $name", path, .Goes, true, f))

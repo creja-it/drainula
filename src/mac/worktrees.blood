@@ -92,9 +92,45 @@ priv fn own_folders(common: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     all
 }
 
+/// What `folder`, spelled as the disk does, holds that isn't of it. Asked at each judgement: what a scan
+/// saw may have changed. `common` is where its repository keeps what is git's.
+pub fn holds_of(a: Around, folder: str, common: str) -> Holds needs { std.sys.Fs, Disk } {
+    Holds { worktree: worktree_inside(a, folder, common), disk: disk_inside(folder) }
+}
+
+/// The paths are those of `git worktree list`, read where it reads them, because this is asked of
+/// every find: the main checkout, or the repository itself when it's bare, and git's folder for each of
+/// the others.
+priv fn worktree_inside(a: Around, folder: str, common: str) -> Option<str> needs { std.sys.Fs, Disk } {
+    let all: Vec<str> = [if last_name(common) == ".git" { folder_of(common) } else { common.clone() }]
+    let entries = try { std.sys.Fs.list("$common/worktrees")? } catch { std.sys.IoError { kind, .. } => {
+        if !(kind is .NotFound) { return .None }
+        []
+    } }
+    for e in entries {
+        // Finder leaves its own files anywhere.
+        if e.kind is .File { continue }
+        let dir = "$common/worktrees/${e.name}"
+        let .Some(said) = file_text("$dir/gitdir") else { return .None }
+        let path = worktree_said(dir, said)
+        if !path.is_empty() { all.push(path) }
+    }
+    for path in all {
+        // One on a disk that may not answer is taken as it's written: if that disk is inside, that's
+        // reason enough.
+        let real = if leads_far(path, a.far) { path.clone() } else if Disk.look_up(path) is .Some(spot) { spot.path } else if is_there(path) is .Some(there) && !there { "" } else { path.clone() }
+        if is_inside(real, folder) && !is_inside(folder, real) { return .Some(real) }
+    }
+    .Some("")
+}
+
 /// The worktree that `dir`, git's own folder for one, is about, as git has it; "" when it doesn't say.
 priv fn worktree_of(dir: str) -> str needs { std.sys.Fs } {
-    let said = text_of("$dir/gitdir").trim()
+    worktree_said(dir, text_of("$dir/gitdir"))
+}
+
+priv fn worktree_said(dir: str, gitdir: str) -> str {
+    let said = gitdir.trim()
     // Git writes a relative path when it's told to.
     if said.is_empty() { "" } else { std.path.normalize(std.path.join(dir, folder_of(said))) }
 }
@@ -229,6 +265,7 @@ pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<Work
         // Two of those files are in the tables too.
         for (file, what) in HALFWAY { if file.ends_with("_HEAD") && a.ask_git(path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
     }
+    if stays_outside(o) is .None { o.holds = holds_of(a, path, common) }
     let inside: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common, known ?? Heard {})) }
     let name = "${repository_name(common)} / ${if branch.is_empty() { last_name(path) } else { branch }}"
     .Some(WorktreeFacts { name, outside: o, inside })

@@ -199,6 +199,25 @@ pub struct Outside {
     pub repository_gone: bool = false
     /// `A rebase`, or "".
     pub halfway: str = ""
+    pub holds: Holds = Holds {}
+}
+
+/// What is in a folder and isn't of it, but would go with it. "" is nothing, `.None` is that nobody
+/// could say.
+@derive(Eq, Show)
+pub struct Holds {
+    /// Another worktree of the same repository, or its main checkout.
+    pub worktree: Option<str> = .Some("")
+    /// Where another disk is mounted.
+    pub disk: Option<str> = .Some("")
+}
+
+/// Git, and whoever empties a folder, would go into them without asking.
+pub fn stays_for(h: Holds) -> Option<Judgement> {
+    let .Some(worktree) = h.worktree else { return .Some(stays("Nobody could say whether another worktree is inside it")) }
+    if !worktree.is_empty() { return .Some(stays("Another worktree is inside it: $worktree")) }
+    let .Some(disk) = h.disk else { return .Some(stays("The Mac couldn't say whether another disk is mounted inside it")) }
+    if disk.is_empty() { .None } else { .Some(stays("Another disk is mounted inside it: $disk")) }
 }
 
 /// What git said. `.None` is a question it couldn't answer.
@@ -230,7 +249,7 @@ pub fn stays_outside(o: Outside) -> Option<Judgement> {
     let .Some(m) = o.idle_minutes else { return .Some(stays("The disk couldn't say when it was last touched")) }
     if m < o.wait_minutes { return .Some(stays("Touched less than ${wait_text(o.wait_minutes)} ago")) }
     if !o.halfway.is_empty() { return .Some(stays("${o.halfway} is halfway")) }
-    .None
+    stays_for(o.holds)
 }
 
 /// All the steps, in the order of docs/design.md. `stays` wins wherever it comes. Every reason to look

@@ -49,6 +49,17 @@ test "ignored files that look like somebody's" {
 }
 
 priv fn sure() -> Inside { Inside { unpushed: .Some(0), changes: .Some(Changes {}), only_here: .Some([]), hidden: .Some([]), behind: .Some(Behind {}) } }
+test "what is in a folder and isn't of it keeps it" {
+    assert stays_for(Holds {}) is .None
+    for (h, why) in [(Holds { worktree: .None }, "whether another worktree"), (Holds { worktree: .Some("/w/x/build/y"), disk: .None }, "worktree is inside it: /w/x/build/y"), (Holds { disk: .None }, "whether another disk"), (Holds { disk: .Some("/w/x/d") }, "inside it: /w/x/d")] {
+        assert stays_for(h) is .Some(j) && j.verdict == .Stays && j.why.contains(why)
+        assert judge_worktree(Outside { holds: h.clone(), ..calm() }, .None).why.contains(why)
+        assert judge_worktree(Outside { holds: h.clone(), repository_gone: true, ..calm() }, .None).verdict == .Stays
+        assert judge_cache(.Goes, true, CacheFacts { holds: h.clone() }).why.contains(why)
+        assert judge_cache(.Look, false, CacheFacts { holds: h.clone(), known: false }).verdict == .Stays
+    }
+}
+
 priv fn calm() -> Outside { Outside { busy: .Some(false), idle_minutes: .Some(120), wait_minutes: 120 } }
 priv fn said(o: Outside, g: Inside) -> str {
     let j = judge_worktree(o, .Some(g.clone()))

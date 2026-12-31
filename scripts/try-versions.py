@@ -3,8 +3,10 @@
 Each home differs in what can't be read or is set, and they're scanned at the same time.
 Usage: try-versions.py DRAINULA TEMPORARY_FOLDER
 """
-import json, os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
+
+from dead_disk import dead_disk
 
 BIN, T = sys.argv[1:]
 checks, bad = 0, 0
@@ -144,8 +146,9 @@ def make(name):
 
 
 def scan(name, h, path="", more={}):
+    """`path` goes before the rest of the PATH."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
-    r = subprocess.run([BIN, "scan", "--json"], env={**env, **more, "HOME": h, "PATH": f"{path}{T}/versions-shims:{env['PATH']}"}, capture_output=True, text=True, cwd="/", stdin=subprocess.DEVNULL)
+    r = subprocess.run([BIN, "scan", "--json"], env={**env, **more, "HOME": h, "PATH": f"{path}{T}/versions-shims:{env['PATH']}"}, capture_output=True, text=True, cwd="/", stdin=subprocess.DEVNULL, timeout=100)
     lines = [json.loads(x) for x in r.stdout.splitlines()]
     check(r.returncode == 0 and lines[-1]["t"] == "done", f"{name}: ends with done")
     found = {l["id"]: l for l in lines if l["t"] == "found" and l["id"].split(":")[1] in {f"{t.strip()}-versions" for t in WANTED}}
@@ -168,7 +171,7 @@ def expect(name, get, changed={}):
 # Only launchd, drainula and what is started here: a build of somebody else's on this Mac would count.
 write(f"{T}/versions-shims/ps", f'#!/bin/bash\n/bin/ps "$@" | awk \'$1 == 1 || index($0, "{T}") || index($0, "{BIN}")\'\n', 0o755)
 write(f"{T}/versions-broken/lsof", "#!/bin/bash\nexit 1\n", 0o755)
-homes = {n: make(n) for n in ("plain", "unclear", "shut", "set", "no-lsof", "asked", "bin", "tools", "dead", "agents", "looks")}
+homes = {n: make(n) for n in ("plain", "unclear", "shut", "set", "no-lsof", "asked", "bin", "tools", "dead", "agents", "looks", "bare", "away", "away too", "main", "aliases", "path", "twice", "network")}
 
 # Everything that can't be read: in each home one thing, and what the finds must then say.
 SHUT = {"shut": "Developer/shut", "bin": ".local/bin", "tools": ".local/share/uv/tools", "agents": ".t3/worktrees", "looks": "above/deep"}
@@ -211,14 +214,56 @@ write(f"{homes['engines']}/Developer/odd/package.json", '{"engines": {"node": ""
 homes["dollar"] = make("dollar")
 write(f"{homes['dollar']}/Developer/odd/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://example.com/gradle-${v}-bin.zip\n")
 
+# Nobody ever chose a default.
+h = homes["bare"]
+for d in (".blood/default", "fvm/default"):
+    os.unlink(f"{h}/{d}")
+# The agents' worktrees are on a disk that isn't connected, or all that is an agent's is.
+shutil.rmtree(f"{homes['away']}/.t3/worktrees")
+link("/Volumes/not connected/w", f"{homes['away']}/.t3/worktrees")
+link("/Volumes/not connected/codex", f"{homes['away too']}/.codex")
+# A main checkout that is in no folder that is looked at, known by its worktree and not the same.
+h = homes["main"]
+git(h, "clone", "-q", f"{h}/Developer/app", f"{h}/work/main")
+git(f"{h}/work/main", "worktree", "add", "-q", f"{h}/.t3/worktrees/main/x", "-b", "x")
+write(f"{h}/work/main/android/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://example.com/gradle-7.0-bin.zip\n")
+# Names kept with the other settings of who wrote them: one, and a folder of them.
+h = homes["aliases"]
+write(f"{h}/dotfiles/one", "20\n")
+write(f"{h}/dotfiles/more/old", "18.1\n")
+link(f"{h}/dotfiles/one", f"{h}/.nvm/alias/one")
+link(f"{h}/dotfiles/more", f"{h}/.nvm/alias/more")
+# In a shell, as it is and through a link.
+h = homes["path"]
+link(f"{h}/.pyenv/versions/3.6.1", f"{h}/shell")
+# The same versions in two places, each with a default.
+h = homes["twice"]
+link("../.local/share/fnm/node-versions", f"{h}/.fnm/node-versions")
+link(f"{h}/.fnm/node-versions/v19.0.0/installation", f"{h}/.fnm/aliases/default")
+h, net = homes["network"], f"{T}/versions-net"
+for at in (".codex/worktrees", ".fnm/node-versions", ".local/bin/far", ".nvm/alias/far"):
+    link(f"{net}/{at}", f"{h}/{at}")
+os.unlink(f"{h}/fvm/default")
+link(f"{net}/flutter", f"{h}/fvm/default")
+
 programs = []
 for h in homes.values():
     # Gradle runs on a Java from elsewhere: only its command line says which Gradle it is.
     jar = f"{h}/.gradle/wrapper/dists/gradle-7.2-bin/x/lib/a.jar"
     programs.append(subprocess.Popen(["/usr/bin/tail", "-f", jar], stdout=subprocess.DEVNULL, cwd="/"))
 try:
-    with ThreadPoolExecutor(3) as pool:
-        jobs = {n: pool.submit(scan, n, h, f"{T}/versions-broken:" if n == "no-lsof" else "", {"XDG_CONFIG_HOME": f"{h}/xdg"} if n == "set" else {}) for n, h in homes.items()}
+    # `lsof` itself waits for a dead disk, and that isn't what is tried here.
+    paths = {"no-lsof": f"{T}/versions-broken:", "network": f"{T}/versions-broken:", "path": f"{homes['path']}/.nvm/versions/node/v18.1.0/bin:{homes['path']}/shell/bin:"}
+    def one(n):
+        return scan(n, homes[n], paths.get(n, ""), {"XDG_CONFIG_HOME": f"{homes[n]}/xdg"} if n == "set" else {})
+    def network():
+        with dead_disk(net):
+            began = time.time()
+            get = one("network")
+            check(time.time() - began < 50, "network: a disk that doesn't answer doesn't keep it waiting")
+            return get
+    with ThreadPoolExecutor(4) as pool:
+        jobs = {n: pool.submit(network) if n == "network" else pool.submit(one, n) for n in ["network", *(n for n in homes if n != "network")]}
         got = {n: j.result() for n, j in jobs.items()}
 finally:
     for p in programs:
@@ -232,11 +277,11 @@ for tool, v, who in [("gradle", "gradle-7.0-bin", "web asks"), ("node", "v18.1.0
     check(l["verdict"] == "look" and unclear(who)[1] in l["why"], f"unclear: {tool} {v}: {l['verdict']}: {l['why']}")
 l = g("rust", "1.70.0" + ARM)
 check(l["verdict"] == "look" and "A file of app couldn't be read" in l["why"], f"unclear: a closed file: {l}")
-check(not any(g(t, v)["verdict"] == "goes" for t in ("gradle", "rust") for v in WANTED[t][1]), "unclear: nothing goes")
+check(not any(g("gradle", v)["verdict"] == "goes" for v in WANTED["gradle"][1]), "unclear: nothing goes")
 check(all(g(t, v)["verdict"] == "stays" for t, (_, vs) in WANTED.items() for v, w in vs.items() if w[0] == "stays" and not (t, v) == ("rust", "1.72.1" + ARM)), "unclear: what is used still stays")
 closed = ("look", "1 folder couldn't be read")
 expect("shut", got["shut"], {t: {"goes": closed, "look": closed} for t in WANTED})
-for n in ("agents", "looks"):
+for n in ("agents", "looks", "away", "away too", "network"):
     # What only a folder nobody could read asks for isn't told to be used.
     check(not any(got[n]("gradle", v)["verdict"] == "goes" for v in WANTED["gradle"][1]), f"{n}: nothing goes")
     check("couldn't be read" in got[n]("gradle", "gradle-7.0-bin")["why"], f"{n}: says why: {got[n]('gradle', 'gradle-7.0-bin')}")
@@ -255,6 +300,26 @@ g = got["set"]
 check(all(g("gradle", v)["verdict"] == "stays" and "configuration" in g("gradle", v)["why"] for v in WANTED["gradle"][1]), "set: the configuration keeps Gradle's")
 l = g("python", "cpython-3.10.1-macos-aarch64-none")
 check(l["verdict"] == "stays" and "default" in l["why"], f"set: uv's own choice: {l}")
+# What nobody chose isn't a request.
+for tool, (_, versions) in WANTED.items():
+    for v, (verdict, why) in versions.items():
+        chosen = (tool, v) in (("blood", "v0.0.3"), ("flutter", "3.3.0"))
+        l = got["bare"](tool, v)
+        check(l["verdict"] == ("look" if chosen else verdict) and (UNUSED if chosen else why) in l["why"] and "make out" not in l["why"], f"bare: {tool} {v}: {l}")
+l = got["main"]("gradle", "gradle-7.0-bin")
+check(l["why"] == "Used by main", f"main: a checkout known only by its worktree: {l}")
+for v, name in (("v20.1.0", "one"), ("v18.1.0", "more/old")):
+    l = got["aliases"]("node", v)
+    check(l["verdict"] == "stays" and l["why"] == f"The alias {name} may mean it", f"aliases: {name}: {l}")
+for tool, v in (("node", "v18.1.0"), ("python ", "3.6.1")):
+    l = got["path"](tool, v)
+    check(l["verdict"] == "stays" and l["why"] == "It's on your PATH", f"path: {l}")
+l = got["twice"]("node ", "v19.0.0")
+check(l["verdict"] == "stays" and "default" in l["why"], f"twice: the default of the second place: {l}")
+check(got["twice"]("node ", "v19.1.0")["verdict"] == "stays", "twice: and of the first")
+l = got["network"]("node", "v20.1.0")
+check(l["verdict"] == "look" and "An alias in ~/.nvm/alias couldn't be read" in l["why"] and "The command far couldn't be read" in l["why"], f"network: {l}")
+check("The default couldn't be read" in got["network"]("flutter", "3.0.0")["why"], f"network: {got['network']('flutter', '3.0.0')}")
 g = got["no-lsof"]
 check(g("gradle", "gradle-7.0-bin")["verdict"] == "look" and g("gradle", "gradle-8.0-bin")["verdict"] == "stays", "no-lsof: what would go is only a look")
 g = got["asked"]

@@ -33,9 +33,10 @@ priv fn words_for(l: Line) -> str {
 }
 
 /// What the scan would find by walking. Walked once, when the first id needs it, and the worktrees git
-/// knows are asked for at the first id of one: it only says which paths are finds, and each is then
-/// judged by itself.
-priv struct Places { walked: Option<Walked> = .None, worktrees: Option<Vec<str>> = .None }
+/// knows are asked for at the first id that depends on them: it only says which paths are finds, and
+/// each is then judged by itself. Versions depend on what is in all of them, so for these it's done
+/// again before the last judgement.
+priv struct Places { walked: Option<Walked> = .None, listed: Option<Listed> = .None }
 
 pub fn clean_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, Disk, std.os.Libc } {
     let .Some(order) = read_order(args) else { return r.fail_with(MISUSED, CLEAN_USAGE) }
@@ -158,7 +159,7 @@ priv fn unanswered(a: Around, it: About) -> str {
 }
 
 /// Looks for the find with this id as the scan would, and at nothing the scan wouldn't look at.
-priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } fails { Unsure } {
+priv fn find_now(a: Around, id: str, it: About, last: bool, mut places: Places) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } fails { Unsure } {
     let found: Option<Line> = match it {
         .Simulator => {
             let (all, trouble) = find_simulators(a)
@@ -169,15 +170,14 @@ priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Li
         }
         .Program { pid } => look_at_program(a, pid)
         .Worktree { path } => {
-            if places.worktrees is .None {
-                let listed = list_worktrees(a, walked_in(a, mut places))
-                places.worktrees = .Some(listed.paths.clone())
-            }
-            if places.worktrees is .Some(all) && all.contains(path) { judge_tree(a, path)? } else { .None }
+            if listed_in(a, mut places).paths.contains(path) { judge_tree(a, path)? } else { .None }
         }
         .Build { path } => if walked_in(a, mut places).builds.contains(path) { look_at_build(a, path) } else { .None }
         .Version { tool } => {
-            let (one, unread) = look_at_version(a, tool, id)
+            // A project may have begun to ask for it a moment ago.
+            if last { places = Places {} }
+            let listed = listed_in(a, mut places)
+            let (one, unread) = look_at_version(a, tool, id, walked_in(a, mut places), listed)
             if !unread.is_empty() { fail Unsure { msg: "$unread, so it stays: having looked doesn't change that" } }
             one
         }
@@ -198,19 +198,28 @@ priv fn judge_tree(a: Around, path: str) -> Option<Line> needs { std.sys.Fs, std
 
 priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     if places.walked is .Some(w) { return w.clone() }
-    let w = walk(a.looks, agent_folders(a))
+    let w = walk(a.looks, a.agents)
     places.walked = .Some(w.clone())
     w
+}
+
+priv fn listed_in(a: Around, mut places: Places) -> Listed needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+    if places.listed is .Some(l) { return l.clone() }
+    let b = a.clone()
+    b.git = find_git(a.env, a.far)
+    let l = list_worktrees(b, walked_in(a, mut places), false)
+    places.listed = .Some(l.clone())
+    l
 }
 
 /// A find that may go, and what was known around it.
 priv struct Judged { a: Around, l: Line }
 
-/// Judges one thing, from nothing. When it can't go, what comes back is the line that says why.
-priv fn judge(home: str, w: Choice, it: About, mut places: Places) -> Result<Judged, Line> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
+/// Judges one thing, from nothing; `last` when it goes right after. When it can't go, what comes back is the line that says why.
+priv fn judge(home: str, w: Choice, it: About, last: bool, mut places: Places) -> Result<Judged, Line> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
     try {
         let a = look_now(home, it)?
-        let .Some(l) = find_now(a, w.id, it, mut places)? else { return .Err(id_line(NOT_TOUCHED, w.id, NOT_A_FIND)) }
+        let .Some(l) = find_now(a, w.id, it, last, mut places)? else { return .Err(id_line(NOT_TOUCHED, w.id, NOT_A_FIND)) }
         let no = refusal(l, w.seen)
         if no.is_empty() { .Ok(Judged { a, l }) } else { .Err(ending_line(NOT_TOUCHED, l, no, 0, 0)) }
     } catch { Unsure { msg } => .Err(id_line(NOT_TOUCHED, w.id, msg)) }
@@ -220,7 +229,7 @@ priv fn judge(home: str, w: Choice, it: About, mut places: Places) -> Result<Jud
 /// through the same steps up to the first that would change something.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     let it = about(w.id)
-    let Judged { a, l } = match judge(home, w, it, mut places) {
+    let Judged { a, l } = match judge(home, w, it, false, mut places) {
         .Ok(j) => j
         .Err(no) => return no
     }
@@ -248,7 +257,7 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
     // It was read after the first judgement, and measuring may have taken minutes. Judged and read
     // again, what comes out must be the same: then the judgement was about what is there now.
     if l.kind != RUNNING {
-        match judge(home, w, it, mut places) {
+        match judge(home, w, it, true, mut places) {
             .Ok(again) => {
                 a = again.a.clone()
                 l = again.l.clone()

@@ -750,6 +750,25 @@ def versions():
         check(not there(path), f"{path} is gone")
     same(before, h.picture(*goes), "versions that go")
 
+    # Three more: the projects are looked at once for all, and again right before each goes. Of git
+    # only the worktrees are asked.
+    h.tree("one")
+    for v in ("5.0", "5.1", "5.2"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    write(f"{h.root}/asks/git", f'#!/bin/bash\necho "$*" >> "{h.root}/git-asked"\nexec "{SHIMS}/git" "$@"\n')
+    os.chmod(f"{h.root}/asks/git", 0o755)
+    ends = h.clean(G("5.0"), G("5.1"), G("5.2"), code=0, path=f"{h.root}/asks", where="many versions")
+    asked = read(f"{h.root}/git-asked").splitlines()
+    check(all(l["t"] == "gone" for l in ends.values()) and len(asked) == 4 and all("worktree list" in l for l in asked), f"what git was asked for three versions: {asked}")
+    # A project that begins to ask for one while another goes is still heard.
+    for v in ("5.0", "5.1"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    late = f"{h.dev}/late/gradle/wrapper"
+    h.hook("lsof", f"mkdir -p '{late}' && echo 'distributionUrl=https\\://example.com/gradle-5.1-bin.zip' > '{late}/gradle-wrapper.properties'", turn=4)
+    ends = h.clean(G("5.0"), G("5.1"), code=1, where="asked for at the last moment")
+    h.expect(ends, G("5.0"), "gone")
+    h.expect(ends, G("5.1"), "refused", "Used by late")
+
 
 def sdks():
     h = Home("sdks")
@@ -763,7 +782,7 @@ def sdks():
     write(f"{source}/bin/flutter")
     h.git(source, "add", "-A")
     h.git(source, "commit", "-qm", "one")
-    for v in ("3.0.0", "3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.9.0"):
+    for v in ("3.0.0", "3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.9.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0"):
         h.git(h.root, "clone", "-q", source, f"{fvm}/{v}")
         write(f"{fvm}/{v}/bin/cache/dart")
     write(f"{fvm}/3.1.0/bin/flutter", "patched\n")
@@ -771,6 +790,17 @@ def sdks():
     write(f"{fvm}/3.3.0/bin/flutter", "patched\n")
     h.git(f"{fvm}/3.3.0", "stash", "-q")
     write(f"{fvm}/3.4.0/.git/HEAD", "broken\n")
+    # Changes that git was told not to talk about, for all repositories or for this one.
+    h.git(h.root, "config", "--global", "status.showUntrackedFiles", "no")
+    h.git(h.root, "config", "--global", "core.excludesFile", write(f"{h.home}/ignored", "*.patch\n"))
+    write(f"{fvm}/2.1.0/lib/mine.dart")
+    write(f"{fvm}/2.2.0/mine.patch")
+    write(f"{fvm}/2.3.0/notes")
+    write(f"{fvm}/2.3.0/.git/info/exclude", "notes\n")
+    h.git(f"{fvm}/2.4.0", "update-index", "--assume-unchanged", "bin/flutter")
+    write(f"{fvm}/2.4.0/bin/flutter", "patched\n")
+    # Without it this one would be broken.
+    h.git(f"{fvm}/2.5.0", "worktree", "add", "-q", f"{h.root}/of 2.5.0", "-b", "mine")
     # nvm and pyenv are clones themselves, and what they install is inside.
     for at, sign, versions in ((f"{nvm}", "bin/node", ("versions/node/v20.1.0", "versions/node/v22.1.0")), (pyenv, "bin/python3", ("versions/3.10.1", "versions/3.12.1"))):
         h.git(h.root, "clone", "-q", source, at)
@@ -788,7 +818,7 @@ def sdks():
     rust = f"cache:rust-versions:{h.home}/.rustup/toolchains/1.80.0-aarch64-apple-darwin"
 
     found = h.scan()
-    for id, verdict, why in ((F("3.0.0"), "look", "No project"), (F("3.1.0"), "look", "Somebody changed it: git has 1 file"), (F("3.2.0"), "look", "commits that are nowhere else"), (F("3.3.0"), "look", "commits that are nowhere else"), (F("3.4.0"), "look", "Git couldn't say"), (F("3.9.0"), "stays", "newest"), (N("20.1.0"), "look", ""), (P("3.10.1"), "look", ""), (rust, "look", "")):
+    for id, verdict, why in (*((F(f"2.{i}.0"), "look", "Somebody changed it: git has 1 file") for i in (1, 2, 3, 4)), (F("2.5.0"), "look", "worktrees"), (F("3.0.0"), "look", "No project"), (F("3.1.0"), "look", "Somebody changed it: git has 1 file"), (F("3.2.0"), "look", "commits that are nowhere else"), (F("3.3.0"), "look", "commits that are nowhere else"), (F("3.4.0"), "look", "Git couldn't say"), (F("3.9.0"), "stays", "newest"), (N("20.1.0"), "look", ""), (P("3.10.1"), "look", ""), (rust, "look", "")):
         l = found.get(id, {"verdict": "nothing", "why": ""})
         check(l["verdict"] == verdict and why in l["why"], f"scan: {id}: wanted {verdict} {why!r}, got {l['verdict']}: {l['why']}")
     check("Somebody" not in found[F("3.0.0")]["why"] and "nowhere" not in found[F("3.0.0")]["why"], "one that nobody touched isn't said to be changed")
@@ -828,6 +858,14 @@ def sdks():
         os.chmod(path, mode)
         os.remove(path) if os.path.isfile(path) else shutil.rmtree(path)
     check(there(f"{nvm}/versions/node/v20.1.0") and there(f"{pyenv}/versions/3.10.1"), "and they're still there")
+
+    # An alias that leads nowhere is only a doubt, or nothing could ever go.
+    fnm = f"{h.home}/.local/share/fnm"
+    os.makedirs(f"{fnm}/aliases")
+    os.symlink(f"{fnm}/node-versions/v1.0.0/installation", f"{fnm}/aliases/gone")
+    l = h.scan()[N("20.1.0")]
+    check(l["verdict"] == "look" and "couldn't" not in l["why"], f"scan: an alias that leads nowhere: {l}")
+    h.expect(h.clean("--looked", N("20.1.0"), l["why"], code=0, where="an alias that leads nowhere"), N("20.1.0"), "gone")
 
 
 # ---- links, and folders that aren't what they seem -----------------------------------------------

@@ -119,6 +119,7 @@ pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.s
 /// or the disk it leads to doesn't say.
 pub fn find_path(env: Vec<str>, far: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     if !leads_far(path, far) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
+    if is_there_in_time(env, far, path) is .None { return .None }
     // The shell goes there, and not whoever starts it: we'd wait with it, without a limit.
     let a = ask(env, "/", "/bin/sh", ["-c", "cd -- \"$$1\" && exec /bin/pwd -P", "sh", path.clone()], 5)
     // It may be a file.
@@ -135,8 +136,43 @@ pub fn is_there(path: str) -> Option<bool> needs { std.sys.Fs } {
 /// The same, for a path that may lead to a disk that isn't of this Mac: a dead one would never answer.
 pub fn is_there_in_time(env: Vec<str>, far: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
     if !leads_far(path, far) { return is_there(path) }
-    let a = ask(env, "/", "/bin/test", ["-e", path.clone()], 5)
+    // Who waits for a dead disk can't even be killed, and we'd wait for its end. The shell can, and
+    // whoever it started is left behind, holding nothing of ours.
+    let a = ask(env, "/", "/bin/sh", ["-c", "/bin/test -e \"$$1\" >/dev/null 2>&1 & wait $$!", "sh", path.clone()], 5)
     if a.trouble.is_empty() { .Some(a.ok) } else { .None }
+}
+
+/// Where a path leads.
+@derive(Eq, Show)
+pub enum Reach {
+    At { path: str },
+    /// Nothing has this name.
+    Missing,
+    /// A link on the way leads nowhere, as when its disk isn't connected.
+    Broken,
+    /// It can't be looked into, or its disk doesn't answer.
+    Shut,
+}
+
+/// Follows a path without ever waiting for a disk that doesn't answer, and tells apart the ways of not
+/// getting there: only `Missing` says that there's nothing.
+pub fn reach(env: Vec<str>, far: Vec<str>, path: str) -> Reach needs { std.sys.Process, std.sys.Fs, Disk } {
+    if is_there_in_time(env, far, path) is .None { return .Shut }
+    if find_path(env, far, path) is .Some(real) { return .At { path: real } }
+    // The last part of it that is there: a link, if that's what is wrong.
+    let at = path.clone()
+    while at.len() > 1 {
+        // A link here to another disk is ours to look at, and where that disk begins isn't.
+        let above = folder_of(at)
+        let ours = !leads_far(above, far) && !far.contains(std.path.join(std.sys.Fs.resolve(above) ?? "", last_name(at)))
+        let .Some(yes) = (if ours { is_there(at) } else { is_there_in_time(env, far, at) }) else { return .Shut }
+        if yes { break }
+        at = above
+    }
+    if find_path(env, far, at) is .Some(_) { return .Missing }
+    let to = if leads_far(at, far) { at.clone() } else { std.sys.Fs.resolve(at) ?? "" }
+    let end: Option<bool> = if to.is_empty() { .None } else { is_there_in_time(env, far, to) }
+    if end is .Some(yes) && !yes { .Broken } else { .Shut }
 }
 
 /// The text of a file, or "" when it can't be read.

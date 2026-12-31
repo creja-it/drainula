@@ -4,12 +4,6 @@ namespace drainula
 /// The folders agents make worktrees in.
 pub const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
 
-pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let all: Vec<str> = []
-    for f in AGENT_FOLDERS { if is_there_in_time(a.env, a.far, "${a.home}/$f") is .Some(yes) && yes { all.push(real_path_of(a, "${a.home}/$f")) } }
-    all
-}
-
 /// The worktrees there are.
 pub struct Listed {
     /// Their paths, as the disk spells them.
@@ -24,8 +18,9 @@ pub struct Listed {
 
 priv struct Trees { paths: Vec<str> = [], known: Vec<(str, Heard)> = [], failed: str = "" }
 
-pub fn list_worktrees(a: Around, w: Walked) -> Listed needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
-    let answers = std.tasks.for_n_bounded(w.repositories.len(), WIDTH) { i => ask_repository(a, w.repositories[i]) }
+/// `whole` when what git knows about each is wanted too, which takes it much longer.
+pub fn list_worktrees(a: Around, w: Walked, whole: bool) -> Listed needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
+    let answers = std.tasks.for_n_bounded(w.repositories.len(), WIDTH) { i => ask_repository(a, w.repositories[i], whole) }
     let l = Listed { known: Map.new<str, Heard>() }
     let raw = w.worktrees.clone()
     // By the path as git has it.
@@ -46,9 +41,9 @@ pub fn list_worktrees(a: Around, w: Walked) -> Listed needs { std.sys.Process, s
     l
 }
 
-/// Asks a repository for its worktrees, where the commits of all of them are, and which they'd take
-/// with them.
-priv fn ask_repository(a: Around, common: str) -> Trees needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+/// Asks a repository for its worktrees and, if `whole`, where the commits of all of them are, and which
+/// they'd take with them.
+priv fn ask_repository(a: Around, common: str, whole: bool) -> Trees needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let t = Trees {}
     // The repository of an orphan is gone: that's for the find to say.
     if is_there(common) is .Some(yes) && !yes { return t }
@@ -60,6 +55,7 @@ priv fn ask_repository(a: Around, common: str) -> Trees needs { std.sys.Process,
         return t
     }
     t.paths = read_worktree_list(g.out)
+    if !whole { return t }
     let heads = read_heads(g.out)
     if heads.is_empty() { return t }
     let (pasts, behind) = all { ask_pasts(a, common, heads), ask_behind(a, common, own_folders(common)) }
@@ -309,7 +305,7 @@ priv fn ask_past(a: Around, path: str) -> Past needs { std.sys.Process } {
 }
 
 /// Whether git's list of files surely hides none of them from `git status`.
-priv fn hides_nothing(index: str) -> bool needs { std.sys.Fs } {
+pub fn hides_nothing(index: str) -> bool needs { std.sys.Fs } {
     // Git never writes in this file: it puts another one in its place, so it can be read where it is.
     let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(index))? } catch { std.sys.IoError { .. } => return false }
     let nothing = hides_files(map.view_of()) is .Some(hides) && !hides
@@ -322,7 +318,7 @@ priv const NAMED: u64 = 200
 
 /// The files git was told not to look at (`assume-unchanged`, `skip-worktree`) that are on disk and
 /// aren't as git knows them. In a sparse checkout they aren't on disk, and nothing is lost with them.
-priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
+pub fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
     let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
     if !list.ok { return .None }
     let .Some(all) = read_hidden(list.out) else { return .None }

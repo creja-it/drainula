@@ -5,6 +5,8 @@ namespace drainula
 pub struct Walked {
     /// Folders whose `.git` file says they're worktrees.
     pub worktrees: Vec<str> = []
+    /// Folders that were walked and have a repository of their own.
+    pub checkouts: Vec<str> = []
     /// Where repositories keep what is git's, each once.
     pub repositories: Vec<str> = []
     pub builds: Vec<str> = []
@@ -22,7 +24,7 @@ priv const TOGETHER: u64 = 64
 
 /// `project` is the name of the repository around it, or "".
 priv struct Step { path: str, builds: bool, project: str = "" }
-priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, files: Vec<VersionFile>, closed: bool }
+priv struct Seen { next: Vec<Step>, worktree: str, checkout: str = "", repository: str, builds: Vec<str>, files: Vec<VersionFile>, closed: bool }
 
 /// `looks` are the owner's folders, `agents` those where only worktrees are looked for.
 pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks, Disk } {
@@ -42,6 +44,7 @@ pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std
         } }
         for part in parts { for seen in part {
             if !seen.worktree.is_empty() { w.worktrees.push(seen.worktree.clone()) }
+            if !seen.checkout.is_empty() { w.checkouts.push(seen.checkout.clone()) }
             if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
             for b in seen.builds { w.builds.push(b.clone()) }
             for f in seen.files { w.files.push(f.clone()) }
@@ -70,7 +73,10 @@ priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes
     let wanted: Vec<str> = []
     for e in entries {
         if e.name == ".git" {
-            if e.is_folder { s.repository = "${at.path}/.git" }
+            if e.is_folder {
+                s.repository = "${at.path}/.git"
+                s.checkout = at.path.clone()
+            }
             else if e.is_file {
                 match read_git_file(text_of("${at.path}/.git"), at.path) {
                     .Worktree(dir) => {
@@ -79,7 +85,10 @@ priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes
                         // What is in a worktree goes with it, and mustn't be counted twice.
                         inside = false
                     }
-                    .Main(dir) => s.repository = dir.clone()
+                    .Main(dir) => {
+                        s.repository = dir.clone()
+                        s.checkout = at.path.clone()
+                    }
                     .Submodule | .Unreadable => {}
                 }
             }

@@ -128,13 +128,13 @@ After an update the old version of a tool stays. Each one installed is a find, `
 
 Only Gradle's can be `goes`: it downloads a missing one by itself, and its folders have the very name projects ask for. For the others Drainula reads what people wrote its own way, not the tool's, and that isn't enough to remove anything without somebody looking.
 The projects are those in `look.folders` and in the folders of the agents, with every worktree, also those that could go. The walk that looks for repositories collects these files too, so it has the same limit: five levels deep. The files in the folders above each of `look.folders`, up to the home, count too.
-`stays` when: `keep.caches` has its name; a project asks for it; it may be the default; none of the same kind in that folder is newer for certain; a program runs from it; an alias, a command in `~/.local/bin` or another tool leads to it.
+`stays` when: `keep.caches` has its name; a project asks for it; it may be the default; none of the same kind in that folder is newer for certain; a program runs from it; an alias, a command in `~/.local/bin` or another tool leads to it; a folder of the `PATH` is in it. The last is a help and not a guarantee: an app that is opened from the Finder has a short `PATH`, without what a shell adds to it.
 - A range, an alias or a channel protects every version it could mean, not only the one the tool would choose. So does a default.
 - Only two finished versions of the same maker and for the same machine can be told apart by age. A release candidate, a nightly, a channel or somebody's own build always stays.
 
 What may be about any version is a doubt, and with one all those of that tool that nothing keeps are `look`: a request that can't be made out, also when it's empty or only its beginning makes sense; an alias or a default that leads nowhere; anything that is there and couldn't be read, `look.folders` and the agents' folders included. What couldn't be read isn't something to agree to: `clean` leaves the version, `--looked` or not. Only what isn't there counts as nothing.
-Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, how many global npm packages would go, and for a version that is a clone, as FVM's are, the files somebody changed in it and the commits, stashed ones too, that are nowhere else.
-`clean` walks again for each version: a project may have begun to ask for it after the scan.
+Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, how many global npm packages would go, and for a version that is a clone, as FVM's are, the files somebody changed or added in it, also those git was told to keep quiet about, the commits, stashed ones too, that are nowhere else, and that somebody made worktrees of it.
+`clean` walks once for all the versions it's given, and again right before each goes: a project may have begun to ask for it after the scan.
 
 ## Configuration
 

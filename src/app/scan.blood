@@ -95,11 +95,11 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         let threads = fork { t3_folders(base.env, base.home) }
         let phones = fork { ask_simulators(base) }
         let trees = fork {
-            let (walked, git) = all { walk(base.looks, agent_folders(base)), find_git(base.env, base.far) }
+            let (walked, git) = all { walk(base.looks, base.agents), find_git(base.env, base.far) }
             for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
             let b = base.clone()
             b.git = git.clone()
-            (walked, list_worktrees(b, walked), git)
+            (walked, list_worktrees(b, walked, true), git)
         }
 
         let a = base.clone()

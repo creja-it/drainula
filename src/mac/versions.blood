@@ -4,6 +4,8 @@ namespace drainula
 priv struct Installed {
     tool: Tool
     store: Store
+    /// The folder of `store`, and those of others that lead to the same place.
+    folders: Vec<str>
     path: str
     real: str
     version: Version
@@ -38,13 +40,7 @@ pub fn find_versions(a: Around, w: Walked, listed: Listed) -> Vec<Line> needs { 
 
 /// The find about one version of `tool`, if there's one with this id now, and what couldn't be read
 /// for its judgement, or "".
-pub fn look_at_version(a: Around, tool: Tool, id: str) -> (Option<Line>, str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
-    let (before, _) = installed_of(a, tool)
-    if !(before.any { i => i.id() == id }) { return (.None, "") }
-    // A project may have begun to ask for it a moment ago, so this walk is never an old one.
-    let walked = walk(a.looks, agent_folders(a))
-    let listed = list_worktrees(a, walked)
-    // The walk takes its time, and which version is the newest may have changed meanwhile.
+pub fn look_at_version(a: Around, tool: Tool, id: str, walked: Walked, listed: Listed) -> (Option<Line>, str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
     let (now, warnings) = installed_of(a, tool)
     for (l, unread) in judge_versions(a, now, id, walked, listed) {
         // Among those that couldn't be listed may be a newer one, or a link to it.
@@ -53,22 +49,27 @@ pub fn look_at_version(a: Around, tool: Tool, id: str) -> (Option<Line>, str) ne
     (.None, "")
 }
 
-/// Judges the version with the id `only`, or all when it's "", and tells what couldn't be read for each. `all` has every version of their tools.
+/// Judges the version with the id `only`, or all when it's "", and tells what couldn't be read for each.
+/// `all` has every version of their tools.
 priv fn judge_versions(a: Around, all: Vec<Installed>, only: str, w: Walked, listed: Listed) -> Vec<(Line, str)> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
     if all.is_empty() { return [] }
     let far: Vec<str> = []
-    for p in listed.paths { if !w.worktrees.contains(p) && !w.repositories.contains("$p/.git") { far.push(p.clone()) } }
+    // A repository may be known only by a worktree of it. The home is one for some people, and what is
+    // right in it is read below.
+    for p in listed.paths { if !w.worktrees.contains(p) && !w.checkouts.contains(p) && !is_inside(a.home, p) { far.push(p.clone()) } }
     let beyond = walk([], far)
     let (files, shut) = files_above(a)
     for f in w.files { files.push(f.clone()) }
     for f in beyond.files { files.push(f.clone()) }
     files.retain { f => source_of(last_name(f.path)) is .Some(s) && (all.any { i => i.tool == s.tool() }) }
     let raw: Vec<Ask> = []
-    let read = std.tasks.for_n_bounded(files.len(), WIDTH) { i => asks_in(files[i]) }
+    let read = std.tasks.for_n_bounded(files.len(), WIDTH) { i => asks_in(a, files[i]) }
     for some in read { for x in some { raw.push(x.clone()) } }
     let aliases: Vec<(str, str)> = []
     for t in TOOLS { if (all.any { i => i.tool == t }) { for x in own_asks(a, t, mut aliases) { raw.push(x.clone()) } } }
-    for x in links_in("${a.home}/.local/bin") { raw.push(x.clone()) }
+    // First, so that what says more about it is told instead.
+    for x in path_asks(a) { raw.push(x.clone()) }
+    for x in links_in(a, "${a.home}/.local/bin") { raw.push(x.clone()) }
     let asks: Vec<Ask> = []
     for x in raw {
         // The other tools have no aliases.
@@ -117,7 +118,11 @@ priv fn installed_of(a: Around, t: Tool) -> (Vec<Installed>, Vec<Line>) needs { 
     for s in t.facts().stores {
         let (some, closed) = installed_in(a, t, s)
         if closed { warnings.push(warning_line("The versions of ${t.facts().title} in ~/${s.folder} couldn't be listed")) }
-        for i in some { if !(all.any { x => x.real == i.real }) { all.push(i.clone()) } }
+        for i in some {
+            let known = false
+            for x in mut all { if x.real == i.real { known = true; x.folders.push(s.folder.clone()) } }
+            if !known { all.push(i.clone()) }
+        }
     }
     (all, warnings)
 }
@@ -126,71 +131,93 @@ priv fn installed_of(a: Around, t: Tool) -> (Vec<Installed>, Vec<Line>) needs { 
 priv fn installed_in(a: Around, t: Tool, s: Store) -> (Vec<Installed>, bool) needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<Installed> = []
     let folder = "${a.home}/${s.folder}"
-    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => return (all, !(kind is .NotFound)) }
+    let entries = match list_in(a, folder) { .Ok(e) => e, .Err(why) => return (all, why is .Unread) }
     for e in entries {
         if !(e.kind is .Dir) || e.name.starts_with(".") || (t is .Gradle && !e.name.starts_with("gradle-")) { continue }
         let path = "$folder/${e.name}"
         if !s.sign.is_empty() && is_there("$path/${s.sign}") is .Some(yes) && !yes { continue }
-        all.push(Installed { tool: t, store: s.clone(), path: path.clone(), real: real_path_of(a, path), version: read_version(e.name), names: [e.name.clone()] })
+        all.push(Installed { tool: t, store: s.clone(), folders: [s.folder.clone()], path: path.clone(), real: real_path_of(a, path), version: read_version(e.name), names: [e.name.clone()] })
     }
     // A link is never a find: it's another name of a version, or of something that isn't ours.
     for e in entries {
         if !(e.kind is .Symlink) { continue }
-        let real = std.sys.Fs.resolve("$folder/${e.name}") ?? continue
+        let .At { path: real } = reach(a.env, a.far, "$folder/${e.name}") else { continue }
         for i in mut all { if is_inside(real, i.real) { i.names.push(e.name.clone()) } }
     }
     (all, false)
 }
 
 /// What the file `f` asks for. Its project may have gone since the walk, or never had the file.
-priv fn asks_in(f: VersionFile) -> Vec<Ask> needs { std.sys.Fs } {
+priv fn asks_in(a: Around, f: VersionFile) -> Vec<Ask> needs { std.sys.Process, std.sys.Fs, Disk } {
     let .Some(source) = source_of(last_name(f.path)) else { return [] }
     let all: Vec<Ask> = []
-    for wants in wants_in(f.path, source) { if !(wants is .Nothing) { all.push(Ask { tool: .Some(source.tool()), wants: wants.clone(), who: .Project { name: f.project.clone() } }) } }
+    for wants in wants_in(a, f.path, source) { if !(wants is .Nothing) { all.push(Ask { tool: .Some(source.tool()), wants: wants.clone(), who: .Project { name: f.project.clone() } }) } }
     all
 }
 
-/// The text of a file, or whether it's only that there's none.
-priv fn read_if_there(path: str) -> Result<str, bool> needs { std.sys.Fs } {
+/// What to make of somebody who counts on what isn't at `r`: a link that leads nowhere may have meant
+/// any version.
+priv fn without(r: Reach) -> Wants {
+    match r {
+        .Missing | .At { .. } => .Nothing
+        .Broken => .Unclear
+        .Shut => .Unread
+    }
+}
+
+/// What is in a folder, or what follows from not getting there.
+priv fn list_in(a: Around, folder: str) -> Result<Vec<std.sys.DirEntry>, Wants> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let r = reach(a.env, a.far, folder)
+    let .At { path } = r else { return .Err(without(r)) }
+    try { .Ok(std.sys.Fs.list(path)?) } catch { std.sys.IoError { kind, .. } => .Err(if kind is .NotFound { .Nothing } else { .Unread }) }
+}
+
+/// The same for the text of a file.
+priv fn text_in(a: Around, path: str) -> Result<str, Wants> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let r = reach(a.env, a.far, path)
+    let .At { path: real } = r else { return .Err(without(r)) }
+    text_at(real)
+}
+
+/// The same when it's known where the file is.
+priv fn text_at(path: str) -> Result<str, Wants> needs { std.sys.Fs } {
     try { .Ok(std.sys.Fs.read_text(path)?) } catch {
-        std.sys.IoError { kind, .. } => .Err(kind is .NotFound)
-        std.Malformed { .. } => .Err(false)
+        std.sys.IoError { kind, .. } => .Err(if kind is .NotFound { .Nothing } else { .Unread })
+        std.Malformed { .. } => .Err(.Unread)
     }
 }
 
-priv fn wants_in(path: str, source: Source) -> Vec<Wants> needs { std.sys.Fs } {
-    match read_if_there(path) {
+priv fn wants_in(a: Around, path: str, source: Source) -> Vec<Wants> needs { std.sys.Process, std.sys.Fs, Disk } {
+    match text_in(a, path) {
         // The versions are compared by where they really are.
-        .Ok(text) => [if w is .At { path: p } { wants_at(p, false) } else { w.clone() } for w in read_wants(source, text)]
-        .Err(missing) => if missing { [] } else { [.Unread] }
+        .Ok(text) => [if w is .At { path: p } { wants_at(a, p, false) } else { w.clone() } for w in read_wants(source, text)]
+        .Err(why) => [why.clone()]
     }
 }
 
-/// Where a path leads. `.Nothing` when nothing is there; but a link that leads nowhere may have meant
-/// any version, if `must` says that somebody counts on it.
-priv fn wants_at(path: str, must: bool) -> Wants needs { std.sys.Fs } {
-    try {
-        let real = std.sys.Fs.resolve(path)?
-        if std.sys.Fs.exists(real)? { .At { path: real } } else if must && std.sys.Fs.exists(path)? { .Unclear } else { .Nothing }
-    } catch { std.sys.IoError { kind, .. } => if !(kind is .NotFound) { .Unread } else if must { .Unclear } else { .Nothing } }
+/// The version a path leads to. A link that leads nowhere only counts if `must` says that somebody chose
+/// it.
+priv fn wants_at(a: Around, path: str, must: bool) -> Wants needs { std.sys.Process, std.sys.Fs, Disk } {
+    let r = reach(a.env, a.far, path)
+    if r is .At { path: real } { .At { path: real.clone() } } else if r is .Broken && !must { .Nothing } else { without(r) }
 }
 
 /// What the tool itself chose, and what else is made with a version of it. The names people gave to
 /// versions are added to `aliases`.
-priv fn own_asks(a: Around, t: Tool, mut aliases: Vec<(str, str)>) -> Vec<Ask> needs { std.sys.Fs } {
+priv fn own_asks(a: Around, t: Tool, mut aliases: Vec<(str, str)>) -> Vec<Ask> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<Ask> = []
     for s in t.facts().stores {
         // pyenv and uv may have more than one at a time.
         let chosen: Vec<Wants> = match s.chosen {
             .Nowhere => []
-            .Link { path } => [wants_at("${a.home}/$path", true)]
-            .File { path, source } => wants_in(settings_path(a, path), source)
+            .Link { path } => [wants_at(a, "${a.home}/$path", true)]
+            .File { path, source } => wants_in(a, settings_path(a, path), source)
             .Aliases { folder } => {
                 // Each manager's names mean its own versions first.
                 let own: Vec<(str, str)> = []
-                let whole = read_aliases("${a.home}/$folder", "", mut own)
+                let trouble = read_aliases(a, "${a.home}/$folder", "", mut own)
                 let default: Vec<Wants> = []
-                if !whole { all.push(Ask { tool: .Some(t), wants: .Unread, who: .Other { name: "An alias in ~/$folder", why: "" } }) }
+                if !(trouble is .Nothing) { all.push(Ask { tool: .Some(t), wants: trouble, who: .Other { name: "An alias in ~/$folder", why: "" } }) }
                 for (name, text) in own {
                     aliases.push((name.clone(), text.clone()))
                     for wants in follow(by_name(name), own, HOPS) {
@@ -205,21 +232,24 @@ priv fn own_asks(a: Around, t: Tool, mut aliases: Vec<(str, str)>) -> Vec<Ask> n
         for wants in chosen { all.push(Ask { tool: .Some(t), wants: wants.clone(), who: .Default { folder: s.folder.clone() } }) }
     }
     if t is .Rust {
-        let said: Vec<(str, Wants)> = match read_if_there("${a.home}/.rustup/settings.toml") {
+        let said: Vec<(str, Wants)> = match text_in(a, "${a.home}/.rustup/settings.toml") {
             .Ok(text) => read_rustup(text)
-            .Err(missing) => if missing { [] } else { [("", .Unread)] }
+            .Err(why) => [("", why.clone())]
         }
         for (folder, wants) in said { all.push(Ask { tool: .Some(t), wants: wants.clone(), who: if folder.is_empty() { .Default { folder: ".rustup/toolchains" } } else { .Project { name: last_name(folder) } } }) }
     }
     if t is .Python {
         let tools = "${a.home}/.local/share/uv/tools"
-        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(tools)? } catch { std.sys.IoError { kind, .. } => {
-            if !(kind is .NotFound) { all.push(Ask { tool: .Some(t), wants: .Unread, who: .Other { name: "One of uv's tools", why: "" } }) }
-            []
-        } }
+        let entries: Vec<std.sys.DirEntry> = match list_in(a, tools) {
+            .Ok(e) => e
+            .Err(why) => {
+                all.push(Ask { tool: .Some(t), wants: why, who: .Other { name: "One of uv's tools", why: "" } })
+                []
+            }
+        }
         for e in entries {
             if !(e.kind is .Dir) { continue }
-            for wants in wants_in("$tools/${e.name}/pyvenv.cfg", .Environment) { all.push(Ask { tool: .Some(t), wants: wants.clone(), who: .Other { name: e.name.clone(), why: "${e.name} is built on it" } }) }
+            for wants in wants_in(a, "$tools/${e.name}/pyvenv.cfg", .Environment) { all.push(Ask { tool: .Some(t), wants: wants.clone(), who: .Other { name: e.name.clone(), why: "${e.name} is built on it" } }) }
         }
     }
     all
@@ -231,30 +261,54 @@ priv fn settings_path(a: Around, path: str) -> str {
     "${a.home}/$path"
 }
 
-/// Adds the names in `folder`, and what each stands for: a file with a text for nvm, a link into a
-/// version for fnm. One that says nothing stands for "". `false` when some couldn't be read.
-priv fn read_aliases(folder: str, before: str, mut all: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => return kind is .NotFound }
-    let whole = true
+/// Adds the names in `folder`, and what each stands for: a file with a text for nvm, which may be kept
+/// elsewhere with a link here, and a link into a version for fnm. One that says nothing stands for "".
+/// What comes back is what to make of those that couldn't be read.
+priv fn read_aliases(a: Around, folder: str, before: str, mut all: Vec<(str, str)>) -> Wants needs { std.sys.Process, std.sys.Fs, Disk } {
+    let entries = match list_in(a, folder) { .Ok(e) => e, .Err(why) => return why }
+    let trouble: Wants = .Nothing
     for e in entries {
         let path = "$folder/${e.name}"
-        if e.kind is .Dir {
-            if !read_aliases(path, "$before${e.name}/", mut all) { whole = false }
+        // fnm's, also to a version that is gone: its name says which.
+        let version = if e.kind is .Symlink { std.sys.Fs.read_link(path) ?? "" } else { "" }
+        if last_name(version) == "installation" {
+            all.push(("$before${e.name}", last_name(folder_of(version))))
             continue
         }
-        let text = try { if e.kind is .Symlink { last_name(folder_of(std.sys.Fs.resolve(path)?)) } else { std.sys.Fs.read_text(path)? } } catch {
-            std.sys.IoError { .. } => { whole = false; "" }
-            std.Malformed { .. } => { whole = false; "" }
+        // One folder in another is as deep as nvm goes, and links may go round.
+        let r = if e.kind is .Symlink { reach(a.env, a.far, path) } else { Reach.At { path: path.clone() } }
+        if e.kind is .Dir || (r is .At { path: real } && e.kind is .Symlink && Disk.look_up(real) is .Some(spot) && spot.is_folder) {
+            let inner: Wants = if before.is_empty() { read_aliases(a, path, "${e.name}/", mut all) } else { .Unclear }
+            if !(inner is .Nothing) && !(trouble is .Unread) { trouble = inner }
+            continue
         }
-        all.push(("$before${e.name}", text))
+        let text: Result<str, Wants> = if r is .At { path: real } { text_at(real) } else { .Err(without(r)) }
+        match text {
+            .Ok(said) => all.push(("$before${e.name}", said.clone()))
+            .Err(why) => if why is .Unread { trouble = .Unread } else { all.push(("$before${e.name}", "")) }
+        }
     }
-    whole
+    trouble
 }
 
 /// The commands that are links: uv puts there those of the versions it installs, and people their own.
-priv fn links_in(folder: str) -> Vec<Ask> needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { [] } else { [Ask { tool: .None, wants: .Unread, who: .Other { name: "A command in ~/.local/bin", why: "" } }] } }
-    [Ask { tool: .None, wants: wants_at("$folder/${e.name}", false), who: .Other { name: "The command ${e.name}", why: "The command ${e.name} leads to it" } } for e in entries if e.kind is .Symlink]
+priv fn links_in(a: Around, folder: str) -> Vec<Ask> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let entries = match list_in(a, folder) { .Ok(e) => e, .Err(why) => return [Ask { tool: .None, wants: why, who: .Other { name: "A command in ~/.local/bin", why: "" } }] }
+    [Ask { tool: .None, wants: wants_at(a, "$folder/${e.name}", false), who: .Other { name: "The command ${e.name}", why: "The command ${e.name} leads to it" } } for e in entries if e.kind is .Symlink]
+}
+
+/// The folders of the `PATH`. Only a help: one that can't be read says nothing, and an app that wasn't
+/// opened from a terminal has a short one.
+priv fn path_asks(a: Around) -> Vec<Ask> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let all: Vec<Ask> = []
+    for word in a.env {
+        if !word.starts_with("PATH=") { continue }
+        let folders = word[5..].clone()
+        for folder in folders.split(":") {
+            if folder.starts_with("/") && reach(a.env, a.far, folder) is .At { path } { all.push(Ask { tool: .None, wants: .At { path: path.clone() }, who: .Other { name: "PATH", why: "It's on your PATH" } }) }
+        }
+    }
+    all
 }
 
 priv fn Installed.is_wanted_by(i: Installed, x: Ask) -> bool { (x.tool is .None || x.tool == .Some(i.tool)) && is_wanted(x.wants, i.version, i.names, i.real) }
@@ -271,7 +325,7 @@ priv fn judge_one_version(a: Around, i: Installed, all: Vec<Installed>, asks: Ve
     let unclear: Vec<str> = []
     for x in asks {
         if x.tool is .Some(tool) && tool != i.tool { continue }
-        if x.who is .Default { folder } && folder != i.store.folder { continue }
+        if x.who is .Default { folder } && !i.folders.contains(folder) { continue }
         let who = match x.who {
             .Project { name } => name.clone()
             .Default { .. } => "The default"
@@ -314,17 +368,25 @@ priv fn judge_one_version(a: Around, i: Installed, all: Vec<Installed>, asks: Ve
 
 /// FVM's versions are clones, and people patch them. What a build or a lockfile changed isn't theirs.
 priv fn look_for_patches(a: Around, i: Installed, mut f: VersionFacts) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
-    if is_there("${i.path}/.git") is .Some(yes) && !yes { return }
+    let git = "${i.path}/.git"
+    if is_there(git) is .Some(yes) && !yes { return }
     // Named, or with a broken one git would answer for a repository further up.
-    let own = "--git-dir=${i.path}/.git"
-    let (status, kept) = all {
-        ask_this_git(a.git, a.env, i.path, [own.clone(), "--work-tree=${i.path}", "status", "--porcelain", "-z", "--no-renames"], 60)
+    let own = "--git-dir=$git"
+    let (status, others, kept) = all {
+        ask_this_git(a.git, a.env, i.path, [own.clone(), "--work-tree=${i.path}", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none"], 60)
+        // New files, whatever the owner told git to keep quiet about: only what the SDK itself ignores
+        // isn't somebody's.
+        ask_this_git(a.git, a.env, i.path, [own.clone(), "--work-tree=${i.path}", "ls-files", "-z", "--others", "--exclude-per-directory=.gitignore"], 60)
         // Those of every branch and of the stash.
         ask_this_git(a.git, a.env, i.path, [own.clone(), "rev-list", "--max-count=1", "--all", "--not", "--remotes", "--tags"], 20)
     }
-    if !status.ok || !kept.ok { f.unread.push("Git couldn't say whether somebody changed it") }
-    let changed = read_status(status.out).theirs
+    // And changes in files it was told not to look at.
+    let hidden: Option<Vec<str>> = if !status.ok { .None } else if hides_nothing("$git/index") { .Some([]) } else { hidden_changes(a, i.path) }
+    if !others.ok || !kept.ok || hidden is .None { f.unread.push("Git couldn't say whether somebody changed it") }
+    let changed = read_status(status.out).theirs + (hidden ?? []).len()
+    for path in others.out.split("\0") { if last_name(path) != ".DS_Store" { changed += read_status("?? $path").theirs } }
     if changed > 0 { f.lost.push("Somebody changed it: git has ${count_text(changed, "file", "files")} that aren't committed") }
+    if !(is_there("$git/worktrees") is .Some(yes) && !yes) { f.lost.push("Somebody made worktrees of it, and they'd stop working") }
     if !kept.out.trim().is_empty() { f.lost.push("It has commits that are nowhere else") }
 }
 

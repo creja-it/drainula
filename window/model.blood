@@ -270,15 +270,16 @@ pub fn State.start_scan(mut s: State) {
 /// A line of the scan's output: a find, or the reason it refuses.
 pub fn State.scan_says(mut s: State, text: str) {
     s.scan_quiet = 0
-    if drainula.read_line(text) is .Some(line) { s.take(line) }
-    else if !refusal(text).is_empty() { s.refused = refusal(text) }
-    else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
+    if drainula.read_line(text) is .Some(line) { s.take(line); return }
+    let no = said_in(text, "error")
+    if !no.is_empty() { s.refused = no } else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
 }
 
-/// Commands that refuse print `{"ok":false,"error":"why"}` and nothing on the other output.
-priv fn refusal(text: str) -> str {
-    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return "" }
-    text_of(v, "error")
+/// A word of an answer that is all in one line. A command that refuses prints `{"ok":false,"error":"why"}` and
+/// nothing on the other output; one that went well may have a `why` too.
+priv fn said_in(answer: str, name: str) -> str {
+    let v = try { std.json.Value.parse(answer.trim())? } catch { std.json.Bad { .. } => return "" }
+    text_of(v, name)
 }
 
 pub fn State.take(mut s: State, line: drainula.Line) {
@@ -413,12 +414,16 @@ pub fn State.of(s: State, kind: Kind, verdict: drainula.Verdict) -> Sum { s.sum 
 
 pub fn State.ticked(s: State, only: Option<Kind>) -> Sum { s.sum { f => f.ticked && within(f.kind, only) } }
 
-priv fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
+/// What may be ticked, whether it is or not.
+pub fn State.tickable(s: State, only: Option<Kind>) -> Sum { s.sum { f => !(f.verdict is .Stays) && within(f.kind, only) } }
+
+/// Whether a page, or the whole window when there's no `only`, is about `kind`.
+pub fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
 
 /// Disk that can go. Memory is another thing, and never added to it.
 pub fn State.can_go(s: State) -> Sum { s.sum { f => f.verdict is .Goes && !(f.kind is .Running) } }
 
-pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes, std.num.max(s.now.total, s.now.free)) }
+pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.wet(), std.num.max(s.now.total, s.now.free)) }
 
 /// What is in the flask: everything ticked that would leave the disk.
 pub fn State.wet(s: State) -> u64 { s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes }
@@ -685,7 +690,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
                 s.unread = ""
                 // A slider shows what was chosen until what was saved is known.
                 if s.slid == s.slide_turn { s.slides = [.None, .None] }
-            } else if !refusal(printed.trim()).is_empty() { s.broken = why }
+            } else if !said_in(printed, "error").is_empty() { s.broken = why }
             else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
             s.touched = []
             if !s.saving() { s.wished = [] }
@@ -696,7 +701,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
         .Clean { .. } => s.item_ended(code, why, printed)
         .Restore { n } => { if code == 0 { s.behind = true }; for p in mut s.past {
             if p.n != n { continue }
-            if code == 0 { p.note = said_why(printed) }
+            if code == 0 { p.note = said_in(printed, "why") }
             p.back = if code == 0 { .Done } else { .Refused { why: if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
         } }
         .Change { key, op, value } => {
@@ -726,7 +731,10 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
 }
 
 /// A change is on its way to the file.
-pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. } | .Apply { .. }) || s.errands.find_index({ e => e is .Change { .. } | .Apply { .. } }) is .Some(_) }
+pub fn State.saving(s: State) -> bool { s.due { e => e is .Change { .. } | .Apply { .. } } }
+
+/// Whether such an errand is under way or waits for its turn.
+priv fn State.due(s: State, which: |Errand| -> bool) -> bool { s.busy is .Some(now) && which(now) || s.errands.any(which) }
 
 /// Whether a cache is kept, as it was just asked: the hand mustn't wait for the file.
 pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
@@ -735,14 +743,15 @@ pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
 }
 
 /// What was removed is being read again.
-pub fn State.reading_past(s: State) -> bool { s.busy is .Some(.History) || s.errands.find_index({ e => e is .History }) is .Some(_) }
+pub fn State.reading_past(s: State) -> bool { s.due { e => e is .History } }
 
 /// Why it went as it did: the last reason among the lines, or else what was complained of.
 priv fn reason(printed: str, said: str) -> str {
     let why = ""
     for text in printed.lines() {
-        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() } }
-        else if !refusal(text).is_empty() { why = refusal(text) }
+        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() }; continue }
+        let no = said_in(text, "error")
+        if !no.is_empty() { why = no }
     }
     if why.is_empty() { unsigned(said) } else { why }
 }
@@ -793,12 +802,6 @@ priv fn State.take_past(mut s: State, printed: str) -> bool {
     }
     s.past = past
     true
-}
-
-/// The `why` of an answer that went well.
-priv fn said_why(printed: str) -> str {
-    let answer: Option<std.json.Value> = try { .Some(std.json.Value.parse(printed.trim())?) } catch { std.json.Bad { .. } => .None }
-    if answer is .Some(v) { text_of(v, "why") } else { "" }
 }
 
 pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
@@ -896,6 +899,5 @@ pub fn State.change(mut s: State, msg: Msg) {
 }
 
 priv fn State.read_again(mut s: State) {
-    if s.busy is .Some(.Settings) || s.errands.find_index({ e => e is .Settings }) is .Some(_) { return }
-    s.errands.push(.Settings)
+    if !s.due({ e => e is .Settings }) { s.errands.push(.Settings) }
 }

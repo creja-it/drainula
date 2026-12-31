@@ -72,19 +72,6 @@ test "what stays can't be ticked, and what was unticked stays so at the next sca
     assert s.ticked(.None).count == 1
 }
 
-test "a tick doesn't outlive the verdict it was given to" {
-    let s = State {}
-    s.start_scan()
-    s.take(found("w1", "worktree", "goes", 0))
-    s.take(found("w3", "worktree", "look", 0))
-    s.tick("w3")
-    assert s.now.finds[s.index_of("w3") ?? 99].ticked
-    s.take(drainula.Line { why: "another reason", ..found("w3", "worktree", "look", 0) })
-    assert !s.now.finds[s.index_of("w3") ?? 99].ticked
-    s.take(found("w1", "worktree", "look", 0))
-    assert !s.now.finds[s.index_of("w1") ?? 99].ticked
-}
-
 /// A whole look that finds only `lines`.
 priv fn look_at(mut s: State, lines: Vec<drainula.Line>) {
     s.start_scan()
@@ -92,7 +79,8 @@ priv fn look_at(mut s: State, lines: Vec<drainula.Line>) {
     s.take(told("done", "", "", 0, 0))
 }
 
-priv fn ticked(s: State, id: str) -> bool { if s.index_of(id) is .Some(i) { s.now.finds[i].ticked } else { false } }
+/// Of a find that must be there.
+pub fn ticked(s: State, id: str) -> bool { s.now.finds[s.index_of(id) ?? 99].ticked }
 
 test "a tick given to a reason lasts as long as the reason, to the letter" {
     let s = some_finds()
@@ -100,7 +88,7 @@ test "a tick given to a reason lasts as long as the reason, to the letter" {
     look_at(mut s, [found("w3", "worktree", "look", 0)])
     assert ticked(s, "w3")
     let worse = drainula.Line { why: "why of w3; and another", ..found("w3", "worktree", "look", 0) }
-    look_at(mut s, [worse])
+    look_at(mut s, [worse.clone()])
     assert !ticked(s, "w3")
     // What was agreed to before is no answer any more, not even if it's as it was.
     look_at(mut s, [found("w3", "worktree", "look", 0)])
@@ -110,6 +98,17 @@ test "a tick given to a reason lasts as long as the reason, to the letter" {
     assert ticked(s, "w1")
     look_at(mut s, [found("w1", "worktree", "look", 0)])
     assert !ticked(s, "w1")
+    // The same when it's told again within one look.
+    let once = State {}
+    once.start_scan()
+    once.take(found("w1", "worktree", "goes", 0))
+    once.take(found("w3", "worktree", "look", 0))
+    once.tick("w3")
+    assert ticked(once, "w3")
+    once.take(worse)
+    assert !ticked(once, "w3")
+    once.take(found("w1", "worktree", "look", 0))
+    assert !ticked(once, "w1")
 }
 
 test "refused for a reason nobody had read, it's unticked, and goes with the new one once ticked again" {
@@ -345,7 +344,7 @@ test "a new look keeps the old finds until it's whole, and nothing can be change
     assert s.now.finds.len() == 6 && s.now.free == 50
     assert !s.can_drain(.None)
     s.tick("w1")
-    assert s.now.finds[s.index_of("w1") ?? 99].ticked
+    assert ticked(s, "w1")
     s.change(.Ask(.None))
     assert s.sheet is .None
     assert s.status(.None, "").stamp == "LOOKING AGAIN"

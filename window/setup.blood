@@ -48,7 +48,7 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn folders_field() -> ui.Id { ui.key("root").child("page").child("setup").child("rows").child(LISTS[0]).child("new").child("field") }
+pub fn folders_field() -> ui.Id { page_id().child("setup").child("rows").child(LISTS[0]).child("new").child("field") }
 
 priv fn marked_head(s: State, at: u64, key: str, title: str, mut v: ui.View<Msg>) {
     v.row("$key-row", ui.Box { align: .End }) { mut v =>

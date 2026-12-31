@@ -85,20 +85,11 @@ pub fn button(mut v: ui.View<Msg>, key: str, text: str, how: Press, move msg: Ms
     let seed = key.len() + 3
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
         let up = v.style(ui.Style { inherit_hover: true, pressed_opacity: if off { .None } else { .Some(0.0) } })
-        v.stack("up", ui.Box { h: .Fill, style: up }) { mut v =>
-            v.decorative()
-            patch(mut v, 1.5, 1.5, w.to_f64() - 3.0, BUTTON_H.to_f64() - 3.0, seed, ink)
-            v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => rolled(mut v, "text", text, BUTTON_TEXT, face, color) }
-        }
+        side(mut v, "up", up, w, ui.Insets.all(1.5), seed, ink) { mut v => rolled(mut v, "text", text, BUTTON_TEXT, face, color) }
         if !off {
             let down = v.style(ui.Style { inherit_hover: true, opacity: 0.0, pressed_opacity: .Some(1.0) })
-            v.stack("down", ui.Box { h: .Fill, style: down }) { mut v =>
-                v.decorative()
-                patch(mut v, 3.0, 3.5, w.to_f64() - 6.0, BUTTON_H.to_f64() - 5.5, seed, ui.Color.mix_srgb(ink, PAPER, 0.3))
-                v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 1.5, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    rolled(mut v, "text", text, BUTTON_TEXT, face, color)
-                }
-            }
+            let edge = ui.Insets { left: 3.0, top: 3.5, right: 3.0, bottom: 2.0 }
+            side(mut v, "down", down, w, edge, seed, ui.Color.mix_srgb(ink, PAPER, 0.3)) { mut v => rolled(mut v, "text", text, BUTTON_TEXT, face, color) }
         }
         let over = v.style(bare())
         v.button_box("press", text, .Fill, .Fill, over, if off { .Why } else { move msg })
@@ -106,10 +97,17 @@ pub fn button(mut v: ui.View<Msg>, key: str, text: str, how: Press, move msg: Ms
         if off { v.describe(0, "can't be pressed now") }
     }
 }
+
+/// A button as it's seen up, or down: a patch of ink `edge` inside it, with the text in the middle of the patch.
+priv fn side(mut v: ui.View<Msg>, key: str, style: ui.StyleId, w: f32, edge: ui.Insets, seed: u64, ink: ui.Color, text: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { h: .Fill, style }) { mut v =>
+        v.decorative()
+        patch(mut v, edge.left.to_f64(), edge.top.to_f64(), (w - edge.left - edge.right).to_f64(), (BUTTON_H - edge.top - edge.bottom).to_f64(), seed, ink)
+        v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: edge.top - edge.bottom, right: 0.0, bottom: 0.0 } }) { mut v => text(mut v) }
+    }
+}
 priv const BUTTON_H: f32 = 32.0
 priv const BUTTON_TEXT: f32 = 12.5
-priv const FAINT: ui.Color = ui.Color.srgb(29, 29, 29, 1.0)
-priv const HOT: ui.Color = ui.Color.srgb(196, 24, 50, 1.0)
 
 /// A patch of ink with an uneven edge, in the container being declared.
 pub fn patch(mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, seed: u64, ink: ui.Color) {

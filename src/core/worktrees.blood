@@ -96,7 +96,7 @@ pub struct Changes {
     /// Changed or new files that are somebody's work.
     pub theirs: u64 = 0
     /// Changed or new lockfiles: usually an install did it, sometimes somebody.
-    pub locks: u64 = 0
+    pub locks: Vec<str> = []
     /// Files and folders git ignores.
     pub ignored: Vec<str> = []
 }
@@ -112,7 +112,7 @@ pub fn read_status(text: str) -> Changes {
         // Every new file is listed by itself, so a new folder here is a repository of its own.
         else if is_new && path.ends_with("/") { c.theirs += 1 }
         else if is_generated(path, !is_new) { continue }
-        else if is_one_of(fold(last_name(path)), LOCKFILES) { c.locks += 1 }
+        else if is_one_of(fold(last_name(path)), LOCKFILES) { c.locks.push(path) }
         else { c.theirs += 1 }
     }
     c
@@ -248,7 +248,7 @@ pub fn judge_worktree(o: Outside, git: Option<Inside>) -> Judgement {
         if !files.is_empty() { lost.push("Git ignores ${names_text(files)}, and the main checkout doesn't have the same") }
     } else { lost.push("The files git ignores couldn't all be checked") }
     if g.hidden is .Some(files) && !files.is_empty() { lost.push("Git was told not to look at ${names_text(files)}, and there are changes there") }
-    if g.changes is .Some(c) && c.locks > 0 { lost.push("Only lockfiles changed: ${c.locks}") }
+    if g.changes is .Some(c) && !c.locks.is_empty() { lost.push("Only lockfiles changed: ${names_text(c.locks)}") }
     // Mended and rebased commits leave these everywhere, so they're counted but aren't a reason to look.
     let left = if behind.count == 0 { "" } else { "${count_text(behind.count, "commit it left behind is", "commits it left behind are")} nowhere else" }
     if !lost.is_empty() || !doubts.is_empty() {

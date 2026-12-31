@@ -30,7 +30,7 @@ test "only a main branch counts as one" {
 
 test "git status" {
     let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? build/x.o\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
-    assert c == Changes { theirs: 5, locks: 1, ignored: [".env", "node_modules/"] }
+    assert c == Changes { theirs: 5, locks: ["pubspec.lock"], ignored: [".env", "node_modules/"] }
     assert read_status("") == Changes {}
 }
 
@@ -55,7 +55,7 @@ priv fn said(o: Outside, g: Inside) -> str {
 test "stays, in its order" {
     // Everything holds at once; each step is then taken away, and the next one must decide.
     let o = Outside { kept: true, busy: .Some(true), thread: .Yes, locked: true, main_branch: "main", idle_minutes: .Some(119), wait_minutes: 120, halfway: "A rebase" }
-    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: 1 }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]), behind: .Some(Behind {}) }
+    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: ["b/yarn.lock", "a.lock"] }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]), behind: .Some(Behind {}) }
     assert said(o, g) == "stays Your configuration keeps it"
     o.kept = false
     assert said(o, g) == "stays A program is working in it"
@@ -76,13 +76,13 @@ test "stays, in its order" {
     assert said(o, g) == "stays 2 commits are on no remote and in no main branch"
     g.merged = "main"
     assert said(o, g) == "stays 1 file has changes that aren't committed"
-    g.changes = .Some(Changes { locks: 1 })
+    g.changes = .Some(Changes { locks: ["b/yarn.lock", "a.lock"] })
     assert said(o, g) == "stays Hm"
     // From here on nothing says stays, and all the reasons to look are told: first what would be lost.
     g.doubt = ""
     let ignored = "Git ignores .env, and the main checkout doesn't have the same"
     let hidden = "Git was told not to look at a.txt, and there are changes there"
-    let locks = "Only lockfiles changed: 1"
+    let locks = "Only lockfiles changed: a.lock, b/yarn.lock"
     let lsof = "lsof couldn't say whether a program is working in it"
     let threads = "T3 Code couldn't say whether a thread is using it"
     assert said(o, g) == "look $ignored; $hidden; $locks; $lsof; $threads"
@@ -102,7 +102,7 @@ test "stays, in its order" {
     g.unpushed = .Some(0)
     g.behind = .Some(Behind { tips: ["a"], count: 3 })
     assert said(o, g) == "goes Its work is on the remote, but 3 commits it left behind are nowhere else"
-    g.changes = .Some(Changes { locks: 1 })
+    g.changes = .Some(Changes { locks: ["b/yarn.lock", "a.lock"] })
     o.busy = .None
     assert said(o, g) == "look $locks; 3 commits it left behind are nowhere else; $lsof"
     g.changes = .Some(Changes {})

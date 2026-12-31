@@ -285,7 +285,7 @@ def expect(f, id, verdict, why="", where="whole"):
     check((l is None) if verdict is None else (l is not None and l["verdict"] == verdict and why in l["why"]), f"{where}: {id.replace(T, '')}: wanted {verdict} {why!r}, got {got}")
 
 lines = load("whole"); f = finds(lines)
-REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: 1"
+REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: pubspec.lock"
 trees = {
     "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"), "space at the end ": ("goes", "on the remote"),
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
@@ -294,7 +294,7 @@ trees = {
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
     "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
-    "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: 1; 2 commits it left behind are"),
+    "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: pubspec.lock; 2 commits it left behind are"),
     "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),

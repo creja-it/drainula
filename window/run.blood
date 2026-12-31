@@ -1,0 +1,126 @@
+/// Runs the command line in the background and reads what it prints as it comes. It writes to files and
+/// not to a pipe: when the window closes, a removal already begun goes on to its end by itself.
+namespace drainula.window
+
+pub struct Job {
+    dir: str
+    /// Leader of a process group of its own, so that stopping reaches `git` and `du` too.
+    pid: str
+    /// How much of the output was read already.
+    at: u64 = 0
+}
+
+/// What there was to hear since the last time.
+pub struct Heard { lines: Vec<str> = [], code: Option<i64> = .None, said: str = "" }
+
+/// `$1` is where to write, and where what the program reads may be; the rest is the program and its arguments.
+priv const START: str = """
+    set -m
+    d=$$1; shift
+    in=/dev/null; [ -e "$$d/in" ] && in="$$d/in"
+    { "$$@" >"$$d/out" 2>"$$d/err" <"$$in"; echo $$? >"$$d/end.tmp"; mv "$$d/end.tmp" "$$d/end"; } >/dev/null 2>&1 &
+    echo $$!
+
+    """
+
+/// The number might be somebody else's by now: it must still be the shell that writes in `$1`.
+priv const STOP: str = """
+    [ -e "$$1/end" ] && exit 0
+    ps -o command= -p "$$2" | grep -qF -- "$$1" && kill -TERM -- "-$$2"
+    exit 0
+
+    """
+
+/// A folder only its owner can read: what a scan prints are names of somebody's projects.
+pub fn new_desk() -> str needs { std.sys.Process } { (attempt("/usr/bin/mktemp", ["-d", "-t", "drainula"]) ?? "").trim().clone() }
+
+/// The command line sits next to the window.
+pub fn find_engine() -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => return "" }
+    let path = "${std.path.parent(me) ?? "."}/drainula"
+    if std.sys.Fs.exists(path) ?? false { path } else { "" }
+}
+
+pub fn start(engine: str, desk: str, number: u64, args: Vec<str>, input: str = "") -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+    let dir = "$desk/$number"
+    try {
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        if !input.is_empty() { std.sys.Fs.write_atomic("$dir/in", input)? }
+    } catch { std.sys.IoError { .. } => return .None }
+    let all: Vec<str> = ["-c", START, "sh", dir.clone(), engine.clone()]
+    for a in args { all.push(a.clone()) }
+    let .Some(pid) = attempt("/bin/sh", all) else { return .None }
+    .Some(Job { dir, pid: pid.trim().clone() })
+}
+
+pub fn Job.listen(mut j: Job) -> Heard needs { std.sys.Fs } {
+    // Asked first: what is read next is then all there will ever be.
+    let over = std.sys.Fs.exists("${j.dir}/end") ?? false
+    let heard = Heard { lines: j.new_lines(over) }
+    if over {
+        heard.code = .Some(std.num.parse_i64(read_file("${j.dir}/end").trim()) ?? 1)
+        heard.said = last_line(read_file("${j.dir}/err"))
+    }
+    heard
+}
+
+/// Whole lines only.
+priv fn Job.new_lines(mut j: Job, over: bool) -> Vec<str> needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("${j.dir}/out", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        while j.at + bytes.len() < size {
+            if std.sys.Fs.read_at(fd, j.at + bytes.len(), size - j.at - bytes.len(), mut bytes)? == 0 { break }
+        }
+    } catch { std.sys.IoError { .. } => return [] }
+    let end = bytes.len()
+    // The last one may still be half written.
+    if !over { while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 } }
+    j.at += end
+    lines_in(bytes.view_of()[0..end])
+}
+
+/// A name that isn't text spoils its own line, not the others; and that line is there to be counted, as one that
+/// can't be read.
+pub fn lines_in(bytes: [u8]) -> Vec<str> {
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' && i + 1 < bytes.len() { continue }
+        let line = std.text.from_utf8_slice(bytes[from..i + 1]) ?? "?"
+        if !line.trim().is_empty() { lines.push(line.trim().clone()) }
+        from = i + 1
+    }
+    lines
+}
+
+/// How big a file of its folder is so far, in bytes.
+pub fn Job.size_of(j: Job, name: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat("${j.dir}/$name")?.len } catch { std.sys.IoError { .. } => 0 } }
+
+/// All it complained of. Only for what is known to be short.
+pub fn Job.complaints(j: Job) -> Vec<str> needs { std.sys.Fs } { try { lines_in(std.sys.Fs.read("${j.dir}/err")?) } catch { std.sys.IoError { .. } => [] } }
+
+pub fn Job.stop(j: Job) needs { std.sys.Process } { let _ = attempt("/bin/sh", ["-c", STOP, "sh", j.dir.clone(), j.pid.clone()]) }
+
+/// What it wrote was read: nothing of it stays on disk.
+pub fn sweep(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+pub fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.lines() { if !line.trim().is_empty() { last = line.trim().clone() } }
+    last
+}
+
+/// What `program` printed, or `.None` if it couldn't run or refused.
+pub fn attempt(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    try { .Some(std.sys.Process.run(cmd)?.stdout.clone()) } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
+}

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 BIN=${1:-"$(cd "$(dirname "$0")/.." && pwd)/dist/drainula"}
-SCRIPT="$(cd "$(dirname "$0")" && pwd)/try-scan.sh"
+HERE=$(cd "$(dirname "$0")" && pwd)
 [ -x "$BIN" ] || { echo "build it first: blood build drainula.main -o dist/drainula" >&2; exit 2; }
 T=$(cd "$(mktemp -d)" && pwd -P)
 PIDS="$T/pids"; touch "$PIDS"
@@ -177,7 +177,7 @@ done
 
 # ---- caches -------------------------------------------------------------------------------------
 L="$HOME/Library"
-mkdir -p "$HOME/.npm/_cacache" "$HOME/.npm/_npx" "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists" "$HOME/.cache/huggingface/hub" \
+mkdir -p "$HOME/.npm/_cacache" "$HOME/.npm/_npx" "$HOME/.gradle/caches" "$HOME/.cache/huggingface/hub" \
   "$L/pnpm/store" "$L/Caches/CocoaPods" "$L/Caches/ms-playwright/x" "$L/Developer/Xcode" "$T/moved/DerivedData" "$HOME/.local/bin"
 echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gradle/gradle.properties"
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
@@ -302,7 +302,7 @@ rm -f "$DB"*; "$BIN" scan --json > "$OUT/no-t3"
 # A network disk that doesn't answer, with a cache on it. It wakes up after a minute, and the scan can't
 # have waited for that.
 mkdir -p "$HOME/.cache"; ln -s "$T/net/uv" "$HOME/.cache/uv"
-"$PY" - "$BIN" "$T" "$OUT/dead-disk" "$(dirname "$SCRIPT")" <<'P'
+"$PY" - "$BIN" "$T" "$OUT/dead-disk" "$HERE" <<'P'
 import subprocess, sys, time
 sys.path.insert(0, sys.argv[4]); sys.dont_write_bytecode = True
 from dead_disk import dead_disk
@@ -366,7 +366,7 @@ check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "w
 check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main", "whole: the branch is in the tables")
 
 for id, verdict, why in [
-    ("npm", "goes", ""), ("gradle:" + H + "/.gradle/caches", "goes", ""), ("gradle:" + H + "/.gradle/wrapper/dists", "goes", ""), ("derived-data", "goes", ""),
+    ("npm", "goes", ""), ("gradle", "goes", ""), ("derived-data", "goes", ""),
     ("homebrew", "stays", "link"), ("pnpm", "look", ""), ("huggingface", "look", ""), ("cocoapods", "stays", "configuration"), ("playwright", "stays", "program"),
     ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10-beta.1", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
@@ -387,7 +387,7 @@ size = {l["id"]: l for l in lines if l["t"] == "size"}
 check(size["cache:derived-data"]["bytes"] > 3000000, "a cache behind a link is measured where it is")
 check(size["cache:dart-server"]["why"] != "" and size["cache:dart-server"]["bytes"] == 0, "a closed folder says it couldn't be measured")
 import subprocess
-for i in ["cache:gradle:" + H + "/.gradle/caches", "cache:derived-data", "cache:pnpm", "worktree:" + W + "pushed", "worktree:" + W + "con spazi è"]:
+for i in ["cache:gradle", "cache:derived-data", "cache:pnpm", "worktree:" + W + "pushed", "worktree:" + W + "con spazi è"]:
     du = int(subprocess.run(["du", "-skHx", f[i]["place"]], capture_output=True, text=True).stdout.split("\t")[0])
     check(abs(size[i]["bytes"] - du * 1024) < 1024 and size[i]["why"] == "", f"{i.replace(T, '')}: du says {du} KB, got {size[i]['bytes'] / 1024}")
 check(size["cache:npm"]["bytes"] > 0 and "At least" in size["cache:npm"]["why"], "a folder with a closed one inside says it's only a part")
@@ -442,6 +442,9 @@ print(f"scan: {checks} checks, {bad} failed")
 sys.exit(1 if bad else 0)
 P
 
+# ---- versions of tools --------------------------------------------------------------------------
+"$PY" "$HERE/try-versions.py" "$BIN" "$T"
+
 # ---- configuration ------------------------------------------------------------------------------
 export XDG_CONFIG_HOME="$T/config è"
 C="$XDG_CONFIG_HOME/drainula/config.toml"; fails=0
@@ -469,6 +472,13 @@ echo '[{"key":"keep.folders","op":"add","value":"z"},{"key":"wait.worktree_minut
 says 1 'from 30 to 10080' apply "$T/edits.json"
 [ "$same" = "$(shasum "$T/dotfiles/c.toml")" ] || { echo "FAIL a refused edit changed the file"; fails=$((fails + 1)); }
 got=$(echo '{"key":"keep.programs","op":"add","value":"say \"hi\""}' | "$BIN" config apply - --json); [[ "$got" == *'"to":["say \"hi\""]'* ]] || { echo "FAIL apply -: $got"; fails=$((fails + 1)); }
+# Edits chosen on settings that aren't those any more.
+for seen in 240 480; do
+  "$BIN" config set wait.worktree_minutes 480 >/dev/null
+  got=$(echo '{"seen":{"wait.worktree_minutes":'$seen'},"edits":{"key":"wait.worktree_minutes","op":"set","value":300}}' | "$BIN" config apply - --json || true)
+  case $seen in 240) want='"error":"the settings changed meanwhile"';; *) want='"from":480,"to":300';; esac
+  [[ "$got" == *"$want"* ]] || { echo "FAIL apply with seen $seen: $got"; fails=$((fails + 1)); }
+done
 echo 'x = 1' > "$T/dotfiles/c.toml"; says 1 'unknown key' list
 got=$("$BIN" scan --json || true); [[ "$got" == '{"ok":false'* ]] || { echo "FAIL a scan with a wrong configuration: $got"; fails=$((fails + 1)); }
 echo "config: $fails failed"

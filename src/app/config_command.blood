@@ -13,9 +13,9 @@ pub fn config_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys
                 let op: Op = match command { "set" => .Set, "add" => .Add, _ => .Remove }
                 // Only a whole list can be typed as one.
                 let values: Vec<str> = if op is .Set { typed_values(args[2])? } else { [args[2].clone()] }
-                change_config(r, home, [Edit { key: args[1].clone(), op, values }])?
+                change_config(r, home, EditBatch { edits: [Edit { key: args[1].clone(), op, values }] })?
             }
-            "apply" if n == 2 => change_config(r, home, read_edits(read_input(args[1])?)?)?
+            "apply" if n == 2 => change_config(r, home, read_changes(read_input(args[1])?)?)?
             _ => return r.fail_with(MISUSED, CONFIG_USAGE)
         }
         DONE
@@ -34,7 +34,7 @@ priv fn read_input(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails {
 
 priv fn list_config(r: Reply, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError } {
     let path = config_path(home)
-    let c = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
+    let (c, _) = load_config(home)?
     let usual = folders_in_force(c, home)
     let rows: Vec<str> = []
     for k in all_keys() {
@@ -50,12 +50,12 @@ priv fn list_config(r: Reply, home: str) needs { std.sys.Fs, std.sys.Env, std.sy
     else { out("${printable(path)}\n\n${std.text.join(rows, "\n")}") }
 }
 
-priv fn change_config(r: Reply, home: str, edits: Vec<Edit>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError } {
+priv fn change_config(r: Reply, home: str, changes: EditBatch) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError } {
     let path = config_path(home)
-    let text = read_config_text(path)?
-    let before = try { parse_config(text, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
+    let (before, text) = load_config(home)?
     let usual = folders_in_force(before, home)
-    let next = apply_edits(text, edits, home, usual)?
+    check_seen(before, changes.seen, usual)?
+    let next = apply_edits(text, changes.edits, home, usual)?
     let after = parse_config(next, home)?
     if next != text { save_config_text(path, next)? }
     let rows: Vec<str> = []

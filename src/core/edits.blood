@@ -13,9 +13,40 @@ pub struct Edit {
     pub values: Vec<str>
 }
 
-/// Reads one edit as JSON, or a list of them.
-pub fn read_edits(json: str) -> Vec<Edit> fails { ConfigError } {
+/// A setting as it was when somebody chose what to change in it, as `shown_value` writes it.
+@derive(Eq, Show)
+pub struct SeenValue { pub key: str, pub value: str }
+
+/// Edits, and the settings they were chosen on.
+@derive(Eq, Show)
+pub struct EditBatch { pub edits: Vec<Edit>, pub seen: Vec<SeenValue> = [] }
+
+/// Said word for word, so that who asked can tell it from the other reasons.
+pub const CHANGED_MEANWHILE: str = "the settings changed meanwhile"
+
+/// Reads one edit as JSON, a list of them, or `{"seen": {KEY: VALUE}, "edits": EDITS}`.
+pub fn read_changes(json: str) -> EditBatch fails { ConfigError } {
     let doc = try { std.json.decode<std.json.Value>(json)? } catch { std.json.Bad { at, .. } => fail ConfigError { msg: "not valid JSON, at byte $at" } }
+    let .Some(edits) = member(doc, "edits") else { return EditBatch { edits: edits_in(doc)? } }
+    let .Object { keys, .. } = doc else { fail ConfigError { msg: "expected edits" } }
+    for i in 0..keys.len() { let k = keys[i].clone(); if !is_one_of(k, ["seen", "edits"]) { fail ConfigError { msg: "unknown field \"$k\"" } } }
+    let seen: Vec<SeenValue> = []
+    if member(doc, "seen") is .Some(all) {
+        let .Object { keys, values } = all else { fail ConfigError { msg: "seen: expected settings and their values" } }
+        for i in 0..keys.len() {
+            let value = read_value(values[i])?
+            seen.push(SeenValue { key: keys[i].clone(), value: if find_key(keys[i])?.hi > 0 { std.text.join(value, "") } else { std.json.encode(value) } })
+        }
+    }
+    EditBatch { edits: edits_in(edits)?, seen }
+}
+
+/// Refuses when a setting isn't what was seen any more. `usual` as for `apply_edits`.
+pub fn check_seen(now: Config, seen: Vec<SeenValue>, usual: Vec<str>) fails { ConfigError } {
+    for s in seen { if shown_value(now, s.key, usual) != s.value { fail ConfigError { msg: CHANGED_MEANWHILE } } }
+}
+
+priv fn edits_in(doc: std.json.Value) -> Vec<Edit> fails { ConfigError } {
     let all: Vec<Edit> = []
     if doc is .List { items } { for i in 0..items.len() { all.push(read_edit(items[i])?) } } else { all.push(read_edit(doc)?) }
     all

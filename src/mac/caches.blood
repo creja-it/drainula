@@ -2,18 +2,29 @@
 namespace drainula
 
 /// The finds about all caches but the build folders of projects.
-pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
+pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, Disk } { caches_called(a, "") }
+
+/// The find with this id, if there's one now.
+pub fn look_at_cache(a: Around, id: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if id.is_empty() { return .None }
+    for l in caches_called(a, id) { return .Some(l.clone()) }
+    .None
+}
+
+/// Those with the id `only`, or all when it's "". The others aren't looked at.
+priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<Line> = []
     for c in plain_caches() {
         for f in c.folders {
             let path = "${a.home}/$f"
+            let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
+            if !only.is_empty() && id != only { continue }
             let there: Option<bool> = .Some(true)
             if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
             else {
                 there = is_there_in_time(a.env, a.far, path)
                 if there is .Some(yes) && !yes { continue }
             }
-            let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
             let name = "${c.title}${if c.folders.len() > 1 { " ${last_name(f)}" } else { "" }}"
             // Who didn't answer isn't asked again.
             let place: Option<str> = if there is .None { .None } else { find_path(a.env, a.far, path) }
@@ -22,9 +33,12 @@ pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, 
     }
     for v in versioned_caches() {
         let folder = "${a.home}/${v.folder}"
+        let whole = "cache:${v.name}:$folder"
+        let begins = "$whole/"
+        if !only.is_empty() && only != whole && !only.starts_with(begins) { continue }
         if is_there_in_time(a.env, a.far, folder) is .None {
             // Nobody knows which versions are there, so it's told as a whole.
-            all.push(cache_line("cache:${v.name}:$folder", "${v.title} ${last_name(folder)}", folder, .Stays, false, cache_facts(a, v.name, .None, v.apps, [])))
+            if only.is_empty() || only == whole { all.push(cache_line(whole, "${v.title} ${last_name(folder)}", folder, .Stays, false, cache_facts(a, v.name, .None, v.apps, []))) }
             continue
         }
         let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => continue }
@@ -33,9 +47,11 @@ pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, 
         let current = if v.current.is_empty() { "" } else { find_path(a.env, a.far, "${a.home}/${v.current}") ?? "" }
         for old in superseded(names, v.by_model) {
             let path = "$folder/${old.name}"
+            let id = "$begins${old.name}"
+            if !only.is_empty() && id != only { continue }
             let place = find_path(a.env, a.far, path)
             if is_inside(current, place ?? path) { continue }
-            all.push(cache_line("cache:${v.name}:$path", "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, place, v.apps, [])))
+            all.push(cache_line(id, "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, place, v.apps, [])))
         }
     }
     all
@@ -91,7 +107,7 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
     if place is .Some(real) { f.holds = holds_of(a, real, common) }
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
-    .Some(cache_line("cache:$PROJECT_BUILDS:$path", "${last_name(project)} / $name", path, .Goes, true, f))
+    .Some(cache_line("$BUILD_ID$path", "${last_name(project)} / $name", path, .Goes, true, f))
 }
 
 /// Free and total bytes of the disk the home is on.

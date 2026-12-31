@@ -8,14 +8,18 @@ priv fn applied(text: str, edits: Vec<Edit>) -> str {
     try { apply_edits(text, edits, HOME, ["~/Developer"])? } catch { ConfigError { msg } => "refused: $msg" }
 }
 
+test "a value that would be read as another one is refused" {
+    for bad in ["a\u{85}b", "a\u{2028}b", "a\u{202e}b", "a\u{2069}b"] { assert trouble("[keep]\nfolders = [${std.json.encode(bad)}]").contains("can't be typed") }
+}
+
 test "an empty file is the defaults" {
     assert parse_config("", HOME)? == Config {}
     assert shown_value(Config {}, "look.folders", ["~/src"]) == "[\"~/src\"]" && shown_value(Config {}, "wait.program_hours", []) == "6"
 }
 
 test "a whole file" {
-    let c = parse_config("[look]\nfolders = [\"~/a\", \"/Volumes/ext/dev\"]\n[keep]\nfolders = [\"*-x\"]\nprograms = [\"foo bar\"]\ncaches = [\"npm\", \"project-builds\"]\n[wait]\nworktree_minutes = 30\nprogram_hours = 168\n", HOME)?
-    assert c.look_folders == .Some(["~/a", "/Volumes/ext/dev"]) && c.keep_caches == ["npm", "project-builds"]
+    let c = parse_config("[look]\nfolders = [\"~/a\", \"/Volumes/disk/dev\"]\n[keep]\nfolders = [\"*-x\"]\nprograms = [\"foo bar\"]\ncaches = [\"npm\", \"project-builds\"]\n[wait]\nworktree_minutes = 30\nprogram_hours = 168\n", HOME)?
+    assert c.look_folders == .Some(["~/a", "/Volumes/disk/dev"]) && c.keep_caches == ["npm", "project-builds"]
     assert c.worktree_minutes == 30 && c.program_hours == 168
 }
 
@@ -26,10 +30,10 @@ test "mistakes are never ignored" {
 }
 
 test "folders that are too much" {
-    for bad in ["/", "//", "~", "~/", "~/.", "~/a/..", "/Users/x/", "/users/X", "/System", "/Library/", "/Users", "/Volumes", "/Volumes/ext/..", "Developer", "./a"] {
+    for bad in ["/", "//", "~", "~/", "~/.", "~/a/..", "/Users/x/", "/users/X", "/System", "/Library/", "/Users", "/Volumes", "/Volumes/disk/..", "Developer", "./a"] {
         assert trouble("[look]\nfolders = [\"$bad\"]") != ""
     }
-    for ok in ["~/a", "/Volumes/ext", "/Users/x/b", "/Library/x"] { assert trouble("[look]\nfolders = [\"$ok\"]") == "" }
+    for ok in ["~/a", "/Volumes/disk", "/Users/x/b", "/Library/x"] { assert trouble("[look]\nfolders = [\"$ok\"]") == "" }
 }
 
 test "edits keep the comments" {
@@ -65,10 +69,10 @@ test "all or none" {
 }
 
 test "edits as JSON" {
-    assert read_edits("{\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"*-x\"}")? == [edit("keep.folders", .Add, "*-x")]
-    assert read_edits("[{\"key\":\"wait.program_hours\",\"op\":\"set\",\"value\":8},{\"op\":\"set\",\"key\":\"keep.folders\",\"value\":[\"a\",\"b\"]}]")? == [edit("wait.program_hours", .Set, "8"), Edit { key: "keep.folders", op: .Set, values: ["a", "b"] }]
+    assert read_changes("{\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"*-x\"}")?.edits == [edit("keep.folders", .Add, "*-x")]
+    assert read_changes("[{\"key\":\"wait.program_hours\",\"op\":\"set\",\"value\":8},{\"op\":\"set\",\"key\":\"keep.folders\",\"value\":[\"a\",\"b\"]}]")?.edits == [edit("wait.program_hours", .Set, "8"), Edit { key: "keep.folders", op: .Set, values: ["a", "b"] }]
     for bad in ["", "1", "[1]", "{}", "{\"key\":\"a\",\"op\":\"add\"}", "{\"key\":\"a\",\"op\":\"drop\",\"value\":\"x\"}", "{\"key\":\"a\",\"op\":\"add\",\"value\":null}", "{\"key\":\"a\",\"op\":\"add\",\"value\":\"x\",\"y\":1}", "{\"key\":\"a\",\"key\":\"a\",\"op\":\"add\",\"value\":\"x\"}"] {
-        assert (try { let _ = read_edits(bad)?; "" } catch { ConfigError { msg } => msg }) != ""
+        assert (try { let _ = read_changes(bad)?; "" } catch { ConfigError { msg } => msg }) != ""
     }
     assert typed_values("[\"a\", \"b\"]")? == ["a", "b"] && typed_values("[abc]*")? == ["[abc]*"]
 }

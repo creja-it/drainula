@@ -1,0 +1,105 @@
+/// Makes a worktree again from what the history says about it.
+namespace drainula
+
+pub struct RestoreError { pub msg: str }
+
+pub struct Restored {
+    /// "" when it's at its commit and on no branch.
+    pub branch: str
+    /// Why it isn't on its branch, or "".
+    pub why: str
+    /// The reference that kept its commit, when it couldn't be taken away.
+    pub kept_by: str = ""
+    /// Those that keep the commits it had left behind.
+    pub aside: Vec<str> = []
+}
+
+priv fn refuse(msg: str) -> Restored fails { RestoreError } { fail RestoreError { msg: msg.clone() } }
+
+/// As `clean` does, and for the same reasons: hooks are somebody's programs, and one that fails would
+/// look like a worktree that couldn't be made. The large file filter would download, which no network
+/// here allows: what a repository keeps elsewhere comes back as the pointer git has.
+priv fn add_worktree(env: Vec<str>, repository: str, args: [str]) -> Answer needs { std.sys.Process } {
+    let all: Vec<str> = []
+    all.push("worktree")
+    all.push("add")
+    for x in args { all.push(x.clone()) }
+    tell_git(env, repository, all, 1800)
+}
+
+priv fn has_ref(env: Vec<str>, r: Record, name: str) -> bool needs { std.sys.Process } { ask_git(env, r.repository, ["rev-parse", "--verify", "--quiet", name.clone()], 20).ok }
+
+/// Git still lists a worktree when its removal was cut short after the folder went, and then no other
+/// can be made at its place. Only that entry is dropped: not one git made since, nor that of a folder
+/// that was only moved. In doubt it stays, and git won't make another at its place. `above` is a folder
+/// of the disk the worktree was on.
+priv fn drop_entry(a: Around, r: Record, above: str) needs { std.sys.Process, std.sys.Fs, Disk } fails { RestoreError } {
+    // Git gives the name of its folder to another worktree once it's free, and writes a new path in it
+    // when somebody tells it where a worktree was moved.
+    if r.entry.is_empty() || is_there(r.entry) is .Some(yes) && !yes || worktree_of(r.entry) != r.listed { return }
+    let still = "git still lists ${r.listed}"
+    let made = try { std.sys.Fs.stat("${r.entry}/gitdir")?.modified.ns.to_u64() / SECOND } catch { std.sys.IoError { .. } => fail RestoreError { msg: "$still, and doesn't say since when" } }
+    if made >= r.at { fail RestoreError { msg: "$still, for a worktree made there after this one was removed: git worktree list says more" } }
+    if r.state != STARTED && r.state != GONE { fail RestoreError { msg: "$still, because it wasn't removed: if its folder is gone since, git worktree prune forgets it" } }
+    // The disk finds a folder by its number, wherever it is now.
+    let .Some(disk) = Disk.look_up(above) else { fail RestoreError { msg: "$above couldn't be looked into" } }
+    if Disk.look_up("/.vol/${disk.dev}/${r.inode}") is .Some(moved) { fail RestoreError { msg: "it wasn't removed but moved: it's at ${moved.path}" } }
+    if a.ask_git(r.entry, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != r.commit { fail RestoreError { msg: "$still, at another commit than the history says: look at git worktree list" } }
+    if !a.ask_git(r.entry, ["diff-index", "--cached", "--quiet", "HEAD", "--"], 60).ok { fail RestoreError { msg: "$still, with changes that were staged in it: look in ${r.entry}" } }
+    if !(left_behind(a, r.place, r.entry) is .Some(b) && b.tips.is_empty()) { fail RestoreError { msg: "$still, with commits that may be nowhere else: look in ${r.entry}" } }
+    // Git takes for the same path two that differ only by case.
+    let list = a.ask_git(r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
+    let same = [p.clone() for p in read_worktree_list(list.out) if fold(p) == fold(r.listed)]
+    if !list.ok || same.len() != 1 || same[0] != r.listed { fail RestoreError { msg: "$still, and it isn't clear which one it means: look at git worktree list" } }
+    // Without its folder there's only the entry to remove, and git refuses if it's locked.
+    if !tell_git(a.env, r.repository, ["worktree", "remove", "--", r.listed.clone()], 60).ok { fail RestoreError { msg: "$still and wouldn't forget it: it may be locked" } }
+}
+
+pub fn restore_worktree(a: Around, r: Record) -> Restored needs { std.sys.Process, std.sys.Fs, Disk } fails { RestoreError } {
+    let env = a.env.clone()
+    if r.kind != WORKTREE { return refuse("${r.n} isn't a worktree: only those can be made again")? }
+    if !r.trash.is_empty() { return refuse("its repository was gone: it's in the Trash, as ${last_name(r.trash)}")? }
+    if r.commit.is_empty() || !r.place.starts_with("/") { return refuse("the history doesn't say at which commit it was")? }
+    let there = is_there(r.place)
+    if !(there is .Some(yes) && !yes) { return refuse("there's already something at ${r.place}")? }
+    // What became of it since, nobody wrote down.
+    if r.state == RESTORED { return refuse("it was made again once already: git worktree list says where it is now")? }
+    // Making the folders again would put it on the wrong disk, or behind a link that wasn't there.
+    for path in [r.place.clone(), r.repository.clone()] {
+        let disk = volume_of(path)
+        if !disk.is_empty() && !(is_there(disk) is .Some(yes) && yes) { return refuse("$disk isn't connected")? }
+    }
+    let above = folder_of(r.place)
+    while above.len() > 1 && is_there(above) is .Some(yes) && !yes { above = folder_of(above) }
+    if real_path(env, above) != above { return refuse("$above leads somewhere else now")? }
+
+    if !(is_there(r.repository) is .Some(yes) && yes) { return refuse("its repository, ${r.repository}, is gone")? }
+    if !ask_git(env, r.repository, ["cat-file", "-e", "${r.commit}^{commit}"], 20).ok { return refuse("its repository doesn't have the commit ${r.commit} any more")? }
+    drop_entry(a, r, above)?
+
+    let done = Restored { branch: "", why: "" }
+    if !r.branch.is_empty() {
+        let tip = ask_git(env, r.repository, ["rev-parse", "--verify", "--quiet", "refs/heads/${r.branch}"], 20)
+        done.why = if !tip.ok { "Its branch, ${r.branch}, is gone" }
+            else if tip.out.trim() != r.commit { "Its branch, ${r.branch}, has moved since" }
+            else {
+                let list = ask_git(env, r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
+                if !list.ok || is_checked_out(list.out, r.branch) { "Its branch, ${r.branch}, is checked out somewhere else" } else { "" }
+            }
+        if done.why.is_empty() {
+            if add_worktree(env, r.repository, ["--", r.place.clone(), r.branch.clone()]).ok { done.branch = r.branch.clone() }
+            // Another worktree may be rebasing it, which the list doesn't say.
+            else if is_there(r.place) is .Some(yes) && !yes { done.why = "Git didn't give its branch, ${r.branch}" }
+            else { return refuse("git stopped halfway: look at ${r.place}")? }
+        }
+    }
+    if done.branch.is_empty() && !add_worktree(env, r.repository, ["--detach", "--", r.place.clone(), r.commit.clone()]).ok {
+        return refuse(if is_there(r.place) is .Some(yes) && !yes { "git couldn't make it again" } else { "git stopped halfway: look at ${r.place}" })?
+    }
+    if ask_git(env, r.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != r.commit { return refuse("it was made again, but it isn't at ${r.commit}: look at ${r.place}")? }
+    // The worktree itself keeps the commit now.
+    if !r.kept_by.is_empty() && !tell_git(env, r.repository, ["update-ref", "-d", r.kept_by.clone(), r.commit.clone()], 20).ok && has_ref(env, r, r.kept_by) { done.kept_by = r.kept_by.clone() }
+    // A removal cut short may not have made them all.
+    done.aside = [x.clone() for x in r.aside if has_ref(env, r, x)]
+    done
+}

@@ -13,12 +13,13 @@ priv layer Mounted: Disk {
     }
     fn mounts() -> Option<Vec<Mount>> { .Some([Mount { path: "/", is_local: true }, Mount { path: "/p/own", is_local: true }, Mount { path: "/p/net", is_local: false }]) }
     fn space(path: str) -> Option<(u64, u64)> { .None }
+    fn move_alone(from: str, to: str) -> Option<MoveTrouble> { .Some(MoveTrouble.Refused) }
     fn fast_cores() -> u64 { 1 }
 }
 
 test "a walk doesn't enter disks that aren't of this Mac, and says so" {
     provide { Mounted, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
-        let a = Around { home: "/h", env: [], far: ["/p/net"], config: Config {}, keep: [], looks: [], now: 0, folders: Map.new<u64, str>() }
+        let a = Around { home: "/h", env: [], far: ["/p/net"], config: Config {}, keep: [], looks: [], agents: [], now: 0, folders: Map.new<u64, str>() }
         let w = walk(a, ["/p"], [])
         assert w.repositories == ["/p/api/.git", "/p/own/.git"]
         assert w.mounts == ["/p/net", "/p/not-yet"] && w.closed == 3

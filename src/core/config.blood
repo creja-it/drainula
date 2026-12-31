@@ -85,7 +85,7 @@ priv fn list(v: toml.Value, key: str, home: str) -> Vec<str> fails { ConfigError
 /// Whether `value` may be in the list called `key`.
 priv fn check_item(key: str, value: str, home: str) fails { ConfigError } {
     if value.trim().is_empty() || value.trim() != value { fail ConfigError { msg: "$key: \"$value\" is empty or has spaces around it" } }
-    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { fail ConfigError { msg: "$key: a value has a character that can't be typed" } } }
+    if printable(value) != value { fail ConfigError { msg: "$key: a value has a character that can't be typed" } }
     if key == "keep.caches" && !cache_names().contains(value) { fail ConfigError { msg: "$key: no cache is called \"$value\"; there are ${std.text.join(cache_names(), ", ")}" } }
     if key != "look.folders" { return }
     let path = std.path.normalize(expand_home(value, home))

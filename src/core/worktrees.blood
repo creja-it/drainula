@@ -107,7 +107,14 @@ pub struct Changes {
     pub locks: Vec<str> = []
     /// Files and folders git ignores.
     pub ignored: Vec<str> = []
+    /// Everything changed that isn't in `theirs`, lockfiles too: what has to be put back before the
+    /// worktree can go.
+    pub spare: Vec<Spare> = []
 }
+
+/// A changed file a build or an install writes again by itself.
+@derive(Eq, Show)
+pub struct Spare { pub path: str, pub is_new: bool }
 
 /// Reads what `git status --porcelain -z --no-renames -uall --ignored=matching` printed.
 pub fn read_status(text: str) -> Changes {
@@ -119,8 +126,11 @@ pub fn read_status(text: str) -> Changes {
         if entry.starts_with("!!") { c.ignored.push(path) }
         // Every new file is listed by itself, so a new folder here is a repository of its own.
         else if is_new && path.ends_with("/") { c.theirs += 1 }
-        else if is_generated(path) { continue }
-        else if is_one_of(fold(last_name(path)), LOCKFILES) { c.locks.push(path) }
+        else if is_generated(path) { c.spare.push(Spare { path, is_new }) }
+        else if is_one_of(fold(last_name(path)), LOCKFILES) {
+            c.locks.push(path.clone())
+            c.spare.push(Spare { path, is_new })
+        }
         else { c.theirs += 1 }
     }
     c

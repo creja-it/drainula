@@ -2,7 +2,7 @@ namespace drainula
 
 test "every cache has its name once" {
     let names = cache_names()
-    assert names.len() == 17
+    assert names.len() == 24
     for a in names { assert names.filter { b => b == a }.len() == 1 }
 }
 
@@ -47,8 +47,8 @@ test "symbols of the same device" {
 
 test "a link may lead too far" {
     let home = "/Users/x"
-    for wide in ["/", "/Users/x", "/Users", "/Volumes/ext", "/Users/x/dev", "/Volumes/ext/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
-    for ok in ["/Volumes/ext/caches", "/Users/x/Library/Caches/a", "/Users/x/dev/mine/cache"] { assert !is_too_wide(ok, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
+    for wide in ["/", "/Users/x", "/Users", "/Volumes/disk", "/Users/x/dev", "/Volumes/disk/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/disk/dev/mine"]) }
+    for ok in ["/Volumes/disk/caches", "/Users/x/Library/Caches/a", "/Users/x/dev/mine/cache"] { assert !is_too_wide(ok, home, ["/Users/x/dev", "/Volumes/disk/dev/mine"]) }
     assert judge_cache(.Goes, false, CacheFacts { too_wide: true }).verdict == .Stays
     assert judge_cache(.Goes, false, CacheFacts { lost: true }).verdict == .Stays && judge_cache(.Look, false, CacheFacts { lost: true, known: false }).verdict == .Stays
 }

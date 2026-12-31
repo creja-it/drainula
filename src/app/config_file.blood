@@ -16,6 +16,14 @@ pub fn read_config_text(path: str) -> str needs { std.sys.Fs } fails { ConfigErr
     } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail ConfigError { msg: "can't read $path" } }
 }
 
+/// The configuration as it is now, and the text it was read from.
+pub fn load_config(home: str) -> (Config, str) needs { std.sys.Fs, std.sys.Env } fails { ConfigError } {
+    let path = config_path(home)
+    let text = read_config_text(path)?
+    let config = try { parse_config(text, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
+    (config, text)
+}
+
 /// Writes through a link into a dotfiles folder, not over it.
 pub fn save_config_text(path: str, text: str) needs { std.sys.Fs } fails { ConfigError } {
     let real = std.sys.Fs.resolve(path) ?? path.clone()

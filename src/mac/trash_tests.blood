@@ -1,0 +1,30 @@
+namespace drainula
+
+/// A name already taken in the Trash, and an empty folder standing on it: nothing goes over it and
+/// nothing is lost. With the name free, the whole worktree lands there.
+@target(os: "macos")
+test "an orphan worktree goes to the Trash, and never over what is there" {
+    provide { MacDisk, MacCalls, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("drainula")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = std.sys.Fs.resolve(t.path())?
+        let place = "$root/home/work/old"
+        std.sys.Fs.make_dir_all("$place/src")?
+        std.sys.Fs.make_dir_all("$root/home/.Trash")?
+        let l = Line { t: "found", id: "worktree:$place", kind: WORKTREE, verdict: "goes", name: "old", place: place.clone(), why: "", bytes: 4096, total: 4096 }
+        let r = new_record(1, 0, l)
+        r.trash = "$root/home/.Trash/old (Drainula 0-1)"
+        // Empty, and already at the name: a move over it would lose what is there.
+        std.sys.Fs.make_dir_all(r.trash)?
+        let taken = trash_worktree(l, r, 4096)
+        assert taken.t == FAILED && taken.why == "The Trash already has one with its name"
+        assert std.sys.Fs.exists("$place/src") ?? false
+        assert std.sys.Fs.list(r.trash)?.is_empty()
+        // The name is free now: it goes whole.
+        std.sys.Fs.remove(r.trash)?
+        let gone = trash_worktree(l, r, 4096)
+        assert gone.t == GONE && gone.why == "It's in the Trash" && gone.trash == r.trash && gone.total == 4096
+        assert !(std.sys.Fs.exists(place) ?? true)
+        assert std.sys.Fs.exists("${gone.trash}/src") ?? false
+    }
+}

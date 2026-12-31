@@ -1,0 +1,219 @@
+/// Keeps what the keyboard is on in sight. The toolkit's Tab only knows the controls that can be seen, and
+/// doesn't scroll by itself: without this, whatever is below the edge couldn't be reached without a mouse.
+namespace drainula.window
+
+/// How much is kept in view past the control the keyboard is on: the next one must already be there when
+/// Tab looks for it, and a title and a line of text can stand between two of them.
+priv const AHEAD: f32 = 150.0
+/// Of a page turned, what stays on screen to find one's place again.
+priv const OVERLAP: f32 = 60.0
+
+/// What holds the pages, and the sheet that can be over them.
+pub fn page_id() -> ui.Id { ui.key("root").child("page") }
+pub fn paper_id() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
+pub fn sheet_answer_id(name: str) -> ui.Id { paper_id().child("answers").child(name).child("press") }
+
+/// Beside a list and never in it: the header, the foot of a page and the answers of a sheet.
+priv fn beside(id: ui.Id) -> bool {
+    for (_, name) in PAGES { if id == page_id().child("header").child(name) { return true } }
+    for name in ["more", "look", "drain", "again", "file"] { if id == page_id().child("foot").child(name).child("press") { return true } }
+    for name in ["no", "yes", "stop", "leave", "again"] { if id == sheet_answer_id(name) { return true } }
+    false
+}
+
+/// What can be scrolled now: only one thing at a time.
+pub fn scrolls(s: State) -> ui.Id {
+    let paper = paper_id()
+    match s.sheet {
+        .Drain => return paper.child("list").child("rows")
+        .Details => return paper.child("said").child("rows")
+        .Ask { .. } => return ui.Id.none()
+        .None => {}
+    }
+    let page = page_id()
+    match s.page {
+        .Tonight => ui.Id.none()
+        .Running => page.child("Kind.Running").child("rows")
+        .Worktrees => page.child("Kind.Worktree").child("rows")
+        .Caches => page.child("Kind.Cache").child("rows")
+        .Setup => page.child("setup").child("rows")
+    }
+}
+
+/// A list on its way: it left `from` at `start` for `to`, and was last put at `put`. In a window where nothing
+/// was moving the clock is an old one, so `start` is known only at the first frame.
+@derive(Copy, Eq, Show) pub struct Glide { list: ui.Id, from: f32, to: f32, put: f32, start: Option<u64> = .None }
+priv const GLIDE_NS: u64 = 160_000_000
+/// How far behind the keyboard a list may be when Tab is held down: the keyboard passes over what is still out of sight.
+priv const BEHIND: f32 = 50.0
+
+/// After every turn of the window. `last` is where the keyboard was: only when it moves something is
+/// scrolled, so that who scrolls away with a mouse isn't pulled back. True when it scrolled.
+pub fn follow(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id) -> bool {
+    let pages = std.mem.replace(mut s.turned, 0)
+    let list = scrolls(s)
+    let now = w.focused()
+    let moved = now != last
+    last = now
+    let aimed = pages != 0 || moved && w.focus_visible()
+    if aimed { aim(w, mut s, list, now, pages) }
+    let .Some(g) = s.glide else { return false }
+    let at = w.eph.scroll_at(list, w.now_ns).x
+    let .Some(range) = w.scroll_range_of(list) else { s.glide = .None; return false }
+    // Another page, or a hand that scrolls: neither is to be fought with.
+    if g.list != list || std.f32.abs(at - g.put) > 1.0 { s.glide = .None; return false }
+    if g.start is .None && !aimed { g.start = .Some(w.now_ns) }
+    let start = g.start ?? w.now_ns
+    let part = if s.still { 1.0 } else { std.num.clamp((w.now_ns - std.num.min(start, w.now_ns)).to_f32() / GLIDE_NS.to_f32(), 0.0, 1.0) }
+    let left = 1.0 - part
+    let put = g.to + (g.from - g.to) * left * left * left
+    if part >= 1.0 { s.glide = .None } else { g.put = put; s.glide = .Some(g) }
+    let _ = w.eph.scroll_by(list, put - at, range.most, w.now_ns)
+    w.invalidate()
+    true
+}
+
+/// Decides where the list goes: some pages further, or to what the keyboard is on.
+priv fn aim(w: ui.Scene<Msg>, mut s: State, list: ui.Id, now: ui.Id, pages: i64) {
+    let .Some(range) = w.scroll_range_of(list) else { return }
+    let .Some(view) = w.rect_of(list) else { return }
+    let shown = w.eph.scroll_at(list, w.now_ns).x
+    let to = shown
+    if pages != 0 {
+        // From where it was going, or a key held down would lose some of its pages.
+        if s.glide is .Some(g) && g.list == list { to = g.to }
+        to += pages.to_f32() * std.num.max(view.h - OVERLAP, OVERLAP)
+    } else {
+        let .Some(at) = w.rect_of(now) else { return }
+        // In the header or in the foot: there's nothing to follow. A row may be there too, but under them.
+        let row = s.now.finds.any { f => row_id(list, f.id) == now }
+        if !row && (at.y + at.h <= view.y || at.y >= view.y + view.h) { return }
+        let room = std.num.clamp((view.h - at.h) / 2.0, 0.0, AHEAD)
+        let above = at.y - room - view.y
+        let below = at.y + at.h + room - (view.y + view.h)
+        if above < 0.0 { to += above } else if below > 0.0 { to += below }
+    }
+    to = std.num.clamp(to, 0.0, std.num.max(range.most, 0.0))
+    let from = if pages == 0 && s.glide is .Some(g) && g.list == list { std.num.clamp(shown, to - BEHIND, to + BEHIND) } else { shown }
+    s.glide = if to == shown { .None } else { .Some(Glide { list, from, to, put: shown }) }
+}
+
+/// Where the arrows take the keyboard from `now`: a row further, or to the first one.
+pub fn State.step_to(s: State, now: ui.Id, rows: i64) -> Option<ui.Id> {
+    let .Some(kind) = kind_of(s.page) else { return .None }
+    if !(s.sheet is .None) { return .None }
+    let list = scrolls(s)
+    let all = s.listed(kind)
+    if all.is_empty() { return .None }
+    let at = all.find_index { id => row_id(list, id) == now }
+    let next: u64 = if at is .Some(i) { std.num.clamp(i.to_i64() + rows, 0, all.len().to_i64() - 1).to_u64() } else { 0 }
+    .Some(row_id(list, all[next]))
+}
+
+pub fn row_id(list: ui.Id, id: str) -> ui.Id { list.child(id).child("press") }
+
+/// After every turn too: what the pointer is on, or else the keyboard, and where that is. True when something
+/// has to be drawn for it.
+pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
+    let on = if !w.hovered().is_none() { w.hovered() } else if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let changed = s.ring_goes(if w.focus_visible() { w.focused() } else { ui.Id.none() }, if w.focus_visible() { outline(w, mut s) } else { .None })
+    let shown = s.hint.at is .Some(_)
+    let from_row = s.hint.at is .Some(at) && at.w > ROW_WIDE
+    if on != s.hint.on {
+        // Going from a button to the next there's no waiting again. Down a list there is, or it'd be in the way.
+        s.hint = Hint { on, text: hint_for(s, on), due: shown && !from_row }
+    } else if !w.pressed().is_none() && !s.hint.due { s.hint.at = .None }
+    if s.hint.due {
+        s.hint.due = false
+        // Why it can't be pressed may have changed since.
+        s.hint.text = hint_for(s, on)
+        s.hint.at = if s.hint.text.is_empty() { .None } else { seen(w, s, on) }
+        s.hint.away = s.hint.at is .None
+        return changed || shown || s.hint.at is .Some(_)
+    }
+    if s.hint.away && seen(w, s, on) is .Some(_) { s.hint.away = false }
+    // It has scrolled away from under what is said of it.
+    if s.hint.at is .Some(at) && seen(w, s, on) != .Some(at) { s.hint.at = .None }
+    changed || shown != (s.hint.at is .Some(_))
+}
+
+/// Where the outline goes. In a sheet it's told from the sheet itself, which may be on its way somewhere.
+priv fn outline(w: ui.Scene<Msg>, mut s: State) -> Option<ui.Rect> {
+    s.ring_in = .None
+    let .Some(at) = seen(w, s, w.focused()) else { return .None }
+    let (x, y) = if s.sheet is .None { (0.0f32, 0.0f32) } else {
+        let .Some(paper) = w.rect_of(paper_id()) else { return .None }
+        (paper.x + PAD.to_f32(), paper.y + PAD.to_f32())
+    }
+    if !beside(w.focused()) && w.rect_of(scrolls(s)) is .Some(view) && (at.y < view.y || at.y + at.h > view.y + view.h) { s.ring_in = .Some(ui.Rect { x: view.x - x, y: view.y - y, ..view }) }
+    .Some(ui.Rect { x: at.x - x, y: at.y - y, ..at })
+}
+
+/// True when it has to be drawn again.
+pub fn State.ring_goes(mut s: State, on: ui.Id, to: Option<ui.Rect>) -> bool {
+    let was = s.ring
+    if on != s.ring_on && was is .Some(before) && to is .Some(_) { s.ring_was = before; s.ring_moves += 1 }
+    s.ring_on = on
+    s.ring = to
+    was != to
+}
+
+/// An outline in ink around what the keyboard is on, from the container's corner. There's only one, and it
+/// goes from a control to the next; when it's the control that moves, it's never left behind.
+pub fn reached(s: State, at: ui.Rect, mut v: ui.View<Msg>) {
+    let left = std.num.clamp(s.ring_moves.to_f32() - v.spring("ring", s.ring_moves.to_f32(), ANSWER), 0.0, 1.0)
+    let was = s.ring_was
+    let x = (at.x + (was.x - at.x) * left - 2.0).to_f64()
+    let y = (at.y + (was.y - at.y) * left - 2.0).to_f64()
+    let (w, h) = ((at.w + (was.w - at.w) * left + 4.0).to_f64(), (at.h + (was.h - at.h) * left + 4.0).to_f64())
+    let .Some(view) = s.ring_in else { drawn(mut v, box_shape(x, y, w, h)); return }
+    v.col("cut", ui.Box { h: .Fill, pad: ui.Insets { left: view.x, top: view.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { clip_children: true })
+        v.stack("list", ui.Box { w: .Fixed { pt: view.w }, h: .Fixed { pt: view.h }, style }) { mut v => drawn(mut v, box_shape(x - view.x.to_f64(), y - view.y.to_f64(), w, h)) }
+    }
+}
+
+priv fn drawn(mut v: ui.View<Msg>, shape: Vec<Point>) { ring(mut v, inked(shape, 1.2, 0.0, 5), inked(shape, 1.2, -1.8, 5), EMBER) }
+
+pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due && !h.away }
+
+/// Where a control is, unless most of it is under the edge of the list it's in.
+priv fn seen(w: ui.Scene<Msg>, s: State, id: ui.Id) -> Option<ui.Rect> {
+    let .Some(at) = w.rect_of(id) else { return .None }
+    let .Some(view) = w.rect_of(scrolls(s)) else { return .Some(at) }
+    let middle = at.y + at.h / 2.0
+    if !beside(id) && (middle < view.y || middle > view.y + view.h) { .None } else { .Some(at) }
+}
+
+/// What there is to say about a control that isn't already written on it.
+pub fn hint_for(s: State, id: ui.Id) -> str {
+    if id.is_none() { return "" }
+    let page = page_id()
+    let foot = page.child("foot")
+    let only = kind_of(s.page)
+    if id == foot.child("drain").child("press") { return if s.can_drain(only) { "⌘D" } else { why_not(s, only) } }
+    if id == foot.child("look").child("press") { return "⌘R" }
+    for i in 0..5 { if id == page.child("header").child(PAGES[i].1) { return "⌘${i + 1}" } }
+    if s.page is .Setup {
+        let why = ai_hint(s, id)
+        if !why.is_empty() { return why }
+        for i in 0..3 {
+            if id == page.child("setup").child("rows").child(LISTS[i]).child("new").child("add").child("press") {
+                return if s.drafts[i].trim().is_empty() { "Write it here first." } else if !s.saving() { "" } else { "The change before this one is still being saved." }
+            }
+        }
+        return ""
+    }
+    let list = scrolls(s)
+    for f in s.now.finds { if row_id(list, f.id) == id { return about(s, f) } }
+    ""
+}
+
+/// All that a row had no room for.
+priv fn about(s: State, f: Find) -> str {
+    let all: Vec<str> = []
+    if f.name.len() > 60 { all.push(f.name.clone()) }
+    if f.verdict is .Stays { all.push("This one stays. ${sentence(why_at_home(f.why, s.home))}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") }
+    if !f.place.is_empty() { all.push(at_home(f.place, s.home)) }
+    std.text.join(all, "\n")
+}

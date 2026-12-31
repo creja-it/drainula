@@ -97,7 +97,12 @@ pub fn read_names(data: [u8], count: u64, mut all: Vec<Entry>) -> bool {
 }
 
 /// Whether a file with this name says what the folder it's in is.
-priv fn is_sign(name: [u8]) -> bool { name == b".git" || is_marker(name) }
+priv fn is_sign(name: [u8]) -> bool {
+    if name == b".git" || is_marker(name) { return true }
+    // Few names begin like those of `source_of`, and only these are worth a text.
+    let first = name[0]
+    (first == '.' || first == 'p' || first == 'r' || first == 'w') && source_of(std.text.from_utf8_lossy(name)) is .Some(_)
+}
 
 /// A disk, and the folder it's seen in.
 @derive(Eq, Show)

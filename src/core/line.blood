@@ -1,4 +1,4 @@
-/// The lines of `drainula scan --json`. Whoever writes them and whoever reads them share this file,
+/// The lines of `drainula scan --json` and `drainula clean --json`. Whoever writes them and whoever reads them share this file,
 /// so the two can't drift apart.
 namespace drainula
 
@@ -25,6 +25,8 @@ pub fn look_at_all(first: Vec<str>, then: Vec<str>) -> Judgement {
 pub fn stays(why: str) -> Judgement { Judgement { verdict: .Stays, why: why.clone() } }
 
 pub const RUNNING: str = "running"
+/// How the ids of simulators begin; the rest is the one Xcode gave it.
+pub const SIMULATOR_ID: str = "running:sim:"
 pub const WORKTREE: str = "worktree"
 pub const CACHE: str = "cache"
 
@@ -62,6 +64,14 @@ pub fn found_line(kind: str, id: str, name: str, place: str, j: Judgement) -> Li
         place: place.clone(), why: j.why.clone(), ..blank("found")
     }
 }
+
+/// How cleaning one thing went. `l` is the find as judged just now, or only its id when there's none.
+/// `bytes` is what came free of the `total` it held.
+pub fn ending_line(t: str, l: Line, why: str, bytes: u64, total: u64) -> Line {
+    Line { t: t.clone(), why: why.clone(), bytes, total, ..l.clone() }
+}
+
+pub fn id_line(t: str, id: str, why: str) -> Line { Line { id: id.clone(), why: why.clone(), ..blank(t) } }
 
 pub fn write_line(l: Line) -> str { std.json.encode(l) }
 

@@ -47,7 +47,7 @@ pub fn judge_simulators(a: Around, answer: Option<Vec<Simulator>>) -> (Vec<Line>
     let all: Vec<Line> = []
     for s in booted {
         let j = if a.building is .Some(building) { judge_simulator(building) } else { look("ps couldn't say whether something is using it") }
-        let l = found_line(RUNNING, "running:sim:${s.udid}", s.name, "", j)
+        let l = found_line(RUNNING, "$SIMULATOR_ID${s.udid}", s.name, "", j)
         if a.programs is .Some(programs) { for p in programs { if runs_simulator(p, s.udid) { l.bytes = memory_of(programs, family_of(programs, p.pid)) } } }
         all.push(l)
     }

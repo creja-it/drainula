@@ -1,0 +1,969 @@
+/// What the window knows and what may be done with it. Pure: running programs is in `run`.
+/// It never judges: a verdict is only ever what the command line said.
+namespace drainula.window
+
+@derive(Copy, Eq) pub enum Page { Tonight, Running, Worktrees, Caches, Setup }
+
+@derive(Copy, Eq, Show) pub enum Kind { Running, Worktree, Cache }
+
+pub struct Find {
+    id: str
+    kind: Kind
+    verdict: drainula.Verdict
+    name: str
+    place: str
+    why: str
+    bytes: u64 = 0
+    size: Size = .Waiting
+    ticked: bool = false
+    /// Its place among those that were heard of together.
+    turn: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Size {
+    Waiting
+    Known
+    /// Only a part could be measured: it's more than that.
+    AtLeast
+    Unknown
+}
+
+pub enum Scan {
+    Idle
+    Looking
+    Done
+    /// It ended without saying it was done.
+    Cut { why: str }
+    /// By the person.
+    Stopped
+}
+
+/// What one look over the Mac told.
+pub struct Round {
+    finds: Vec<Find> = []
+    warnings: Vec<str> = []
+    /// Lines nobody could read.
+    garbled: u64 = 0
+    free: u64 = 0
+    total: u64 = 0
+}
+
+/// What the sheet over the pages is for.
+@derive(Copy, Eq) pub enum Sheet {
+    None
+    /// The one question before a drain; `.None` is everything ticked, or one kind of it.
+    Ask { only: Option<Kind> }
+    Drain
+    /// The exact words behind a message, for who wants them.
+    Details
+}
+
+/// Something to run once, in turn. Scans aren't here: they have a place of their own.
+pub enum Errand {
+    Settings
+    History
+    /// `seen` is the reason to look that was on screen when it was ticked.
+    Clean { id: str, seen: Option<str> }
+    Restore { n: u64 }
+    Change { op: str, key: str, value: str }
+    /// What was accepted of an AI's proposal, or what undoes it: all of it or nothing.
+    Apply { edits: str }
+}
+
+pub enum End {
+    Waiting
+    Gone
+    Kept { why: str }
+    /// Something went for good and something is still there.
+    Partly { why: str }
+    /// Nobody said how it went: it may be there or not.
+    Unsure { why: str }
+    Skipped
+}
+
+pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, seen: Option<str> = .None, end: End = .Waiting, asks: bool = false
+    /// `bytes` is only the part that could be measured.
+    least: bool = false
+    /// What came free of one that went only in part.
+    came: u64 = 0
+    /// Something to know about one that went.
+    note: str = ""
+}
+
+pub struct Drain {
+    items: Vec<Item> = []
+    at: u64 = 0
+    /// What the command line says it's doing with the one it's on.
+    step: str = ""
+    stopping: bool = false
+    over: bool = false
+    /// Free space when it began, and the last time it was measured since; 0 is not known.
+    before: u64 = 0
+    after: u64 = 0
+}
+
+/// Whether what was drained before could be read.
+@derive(Copy, Eq) pub enum Books { Reading, Read, Failed }
+
+@derive(Eq) pub enum Back { Can, Asked, Done, Refused { why: str } }
+
+/// A worktree that was removed and can be made again.
+pub struct Past {
+    n: u64
+    name: str
+    place: str
+    /// In seconds since 1970; 0 is not known.
+    at: u64
+    back: Back = .Can
+    /// What there is to know about how it went, or came back.
+    note: str = ""
+}
+
+pub struct State {
+    page: Page = .Tonight
+    sheet: Sheet = .None
+    /// What is on screen.
+    now: Round = Round {}
+    /// What a second look is finding: it takes the place of `now` only when it's whole.
+    next: Round = Round {}
+    /// `now` is from the look before the last one.
+    again: bool = false
+    /// `now` is all there was to find.
+    whole: bool = false
+    /// Unticked by hand: a new scan leaves them so.
+    spared: Vec<str> = []
+    /// Finds that need a look, ticked by hand, each with the reason that was on screen then.
+    agreed: Vec<(str, str)> = []
+    scan: Scan = .Idle
+    step: str = ""
+    /// Why the scan refused to go on, when it said so.
+    refused: str = ""
+    /// The scan said at least one thing.
+    heard: bool = false
+    /// Beats since the scan, and the errand that is out, last said something.
+    scan_quiet: u64 = 0
+    errand_quiet: u64 = 0
+    drain: Drain = Drain {}
+    /// The window was closed during a drain: how many had gone, and out of how many.
+    halfway: Option<(u64, u64)> = .None
+    past: Vec<Past> = []
+    books: Books = .Reading
+    settings: Option<Settings> = .None
+    /// The configuration can't be used, and why.
+    broken: str = ""
+    /// They couldn't be read for another reason, which isn't their fault.
+    unread: str = ""
+    /// There's no command line next to the window.
+    missing: bool = false
+    /// It's there and doesn't start, and why.
+    dead: str = ""
+    notice: str = ""
+    /// Why a change was refused, one for each key as in `KEYS`.
+    wrong: [str; 6] = ["", "", "", "", "", ""]
+    /// Keys changed from here since the settings were last read.
+    touched: Vec<str> = []
+    /// The last thing that happened to them is a change made here.
+    saved: bool = false
+    /// Someone else changed the file meanwhile.
+    elsewhere: bool = false
+    /// Settings changed after the scan that is on screen.
+    stale: bool = false
+    /// A worktree came back after it.
+    behind: bool = false
+    /// Caches ticked or unticked here, until the settings say the same.
+    wished: Vec<(str, bool)> = []
+    drafts: [str; 3] = ["", "", ""]
+    slides: [Option<i64>; 2] = [.None, .None]
+    slide_turn: u64 = 0
+    /// The last one that was sent off to be saved.
+    slid: u64 = 0
+    /// Now, in seconds since 1970.
+    clock: u64 = 0
+    /// Pages to turn, down or up, as soon as the window can.
+    turned: i64 = 0
+    /// A list that is on its way to where the keyboard sent it.
+    glide: Option<Glide> = .None
+    /// How many times the liquid was stirred, and drops fell in it. Only the change is seen.
+    stirs: u64 = 0
+    drops: u64 = 0
+    /// Beats since the last time, whether there's a reason for another, and how much came in meanwhile.
+    calm: u64 = 0
+    stirring: bool = false
+    owed: u64 = 0
+    /// Finds heard of since the last beat.
+    together: u64 = 0
+    /// The setting that was just saved, as in `KEYS`: it's said next to it.
+    marked: Option<u64> = .None
+    hint: Hint = Hint {}
+    /// Whoever sits here asked for things not to move.
+    still: bool = false
+    /// What the keyboard is on, when that has to be seen.
+    ring: Option<ui.Rect> = .None
+    /// The list it's in, when only a part of the control is in it: the rest is under the header or the foot.
+    ring_in: Option<ui.Rect> = .None
+    ring_on: ui.Id = ui.NO_KEY
+    /// Where it was on the control before, and how many times it moved to another one.
+    ring_was: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    ring_moves: u64 = 0
+    /// Setting up by words, as in `ai`.
+    ai: Ai = Ai {}
+    errands: Vec<Errand> = []
+    busy: Option<Errand> = .None
+    /// For showing places the short way.
+    home: str = ""
+}
+
+/// What is said of the control under the pointer, or under the keyboard, when it stays there a little.
+pub struct Hint {
+    on: ui.Id = ui.NO_KEY
+    text: str = ""
+    /// Its time has come.
+    due: bool = false
+    /// Where the control is; until then nothing is shown.
+    at: Option<ui.Rect> = .None
+    /// The control is out of sight: there's nothing to wait for until it's back.
+    away: bool = false
+}
+
+pub enum Msg {
+    Go(Page)
+    /// Rows down, or up, for the keyboard.
+    Step(i64)
+    /// Something that can't be pressed was pressed: it says why.
+    Why
+    Hinted
+    /// Pages down, or up, in what is on screen.
+    Turn(i64)
+    /// Time for the list that is on its way to go a little further.
+    Glide
+    Beat
+    Look
+    StopLook
+    Details
+    Tick(str)
+    Ask(Option<Kind>)
+    Drain
+    Stop
+    /// Stop waiting for something that doesn't end. It isn't killed.
+    Leave
+    Close
+    Back(u64)
+    Books
+    Draft { field: u64, text: str }
+    Add(u64)
+    Remove { key: str, value: str }
+    Cache { name: str, keep: bool }
+    Slide { which: u64, value: i64 }
+    Slid(u64)
+    Settings
+    Folders
+    Front(bool)
+    OpenFile
+    Show(str)
+    Ai(AiMsg)
+}
+
+// The scan
+
+/// What was there stays on screen until the new look is whole: an empty page says less than an old one.
+pub fn State.start_scan(mut s: State) {
+    s.again = !s.now.finds.is_empty()
+    if !s.again { s.now = Round {}; s.whole = false }
+    s.next = Round {}
+    s.scan = .Looking
+    s.step = ""
+    s.refused = ""
+    s.heard = false
+    s.scan_quiet = 0
+    s.dead = ""
+    s.stale = false
+    s.behind = false
+    s.notice = ""
+}
+
+/// A line of the scan's output: a find, or the reason it refuses.
+pub fn State.scan_says(mut s: State, text: str) {
+    s.scan_quiet = 0
+    if drainula.read_line(text) is .Some(line) { s.take(line); return }
+    let no = said_in(text, "error")
+    if !no.is_empty() { s.refused = no } else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
+}
+
+/// A word of an answer that is all in one line. A command that refuses prints `{"ok":false,"error":"why"}` and
+/// nothing on the other output; one that went well may have a `why` too.
+priv fn said_in(answer: str, name: str) -> str {
+    let v = try { std.json.Value.parse(answer.trim())? } catch { std.json.Bad { .. } => return "" }
+    text_of(v, name)
+}
+
+priv fn says_ok(answer: str) -> bool {
+    let v = try { std.json.Value.parse(answer.trim())? } catch { std.json.Bad { .. } => return false }
+    v.get_view("ok") is .Some(x) && (x.as_bool() ?? false)
+}
+
+pub fn State.take(mut s: State, line: drainula.Line) {
+    s.heard = true
+    match line.t {
+        "step" => s.step = line.why.clone()
+        "done" => {
+            s.scan = .Done
+            if s.again { s.now = std.mem.replace(mut s.next, Round {}) }
+            s.now.settle()
+            s.forget_agreed()
+            s.again = false
+            s.whole = true
+            // Nothing to drink: the last drop falls in an empty flask.
+            if s.wet() == 0 { s.drops += 1 }
+        }
+        _ => {
+            if line.t == "disk" && s.sheet is .Drain && s.drain.over { s.drain.after = line.bytes }
+            // Free space isn't a find: the old number is wrong as soon as something went.
+            if line.t == "disk" { s.now.free = line.bytes; s.now.total = line.total }
+            if s.again { s.next.take(line, s.spared, s.agreed); return }
+            s.now.take(line, s.spared, s.agreed)
+            if line.t == "found" && s.now.index_of(line.id) is .Some(i) { s.now.finds[i].turn = s.together; s.together += 1 }
+        }
+    }
+}
+
+priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>, agreed: Vec<(str, str)>) {
+    match line.t {
+        "disk" => { r.free = line.bytes; r.total = line.total }
+        "warning" => r.warnings.push(line.why.clone())
+        "found" => r.take_find(line, spared, agreed)
+        "size" => if r.index_of(line.id) is .Some(i) {
+            r.finds[i].bytes = line.bytes
+            r.finds[i].size = if line.why.is_empty() { .Known } else if line.bytes > 0 { .AtLeast } else { .Unknown }
+        }
+        _ => {}
+    }
+}
+
+priv fn Round.take_find(mut r: Round, line: drainula.Line, spared: Vec<str>, agreed: Vec<(str, str)>) {
+    let kind = match line.kind { "running" => Kind.Running, "worktree" => Kind.Worktree, "cache" => Kind.Cache, _ => return }
+    // A word this window doesn't know is no permission.
+    let verdict = match line.verdict { "goes" => drainula.Verdict.Goes, "look" => drainula.Verdict.Look, _ => drainula.Verdict.Stays }
+    // What needs a look is ticked only by hand, and stays so as long as the reason is the one that was read.
+    let ticked = match verdict {
+        .Goes => !spared.contains(line.id)
+        .Look => agreed.find_index({ a => a.0 == line.id && a.1 == line.why }) is .Some(_)
+        .Stays => false
+    }
+    // Memory is told with the find or never; the rest is measured later. Nothing weighs 0.
+    let size: Size = if line.bytes > 0 { .Known } else if kind is .Running { .Unknown } else { .Waiting }
+    let find = Find {
+        id: line.id.clone(), kind, verdict, name: line.name.clone(), place: line.place.clone(), why: line.why.clone()
+        bytes: line.bytes, size, ticked
+    }
+    // Told again, it's judged again.
+    if r.index_of(line.id) is .Some(i) { r.finds[i] = find } else { r.finds.push(find) }
+}
+
+/// Nothing more will come.
+priv fn Round.settle(mut r: Round) {
+    for f in mut r.finds { if f.size is .Waiting { f.size = .Unknown } }
+    // Only now: a row that moved while the sizes came in could be ticked by mistake.
+    r.finds.sort_by { (a: Find, b: Find) -> std.Ordering => b.bytes.cmp(a.bytes) }
+}
+
+pub fn State.scan_ended(mut s: State, code: i64, said: str) {
+    if !(s.scan is .Looking) { return }
+    let why = if s.refused.is_empty() { unsigned(said) } else { s.refused.clone() }
+    // What a shell answers for a program it can't run, or that was killed before it said a word.
+    if !s.heard && s.refused.is_empty() && code >= CANT_RUN { s.dead = if why.is_empty() { "It ended with code $code." } else { why.clone() } }
+    s.cut_short(.Cut { why: if why.is_empty() { "It ended with code $code, without saying it was done." } else { why } })
+}
+
+pub const CANT_RUN: i64 = 126
+
+pub fn State.stop_look(mut s: State) { if s.looking() { s.cut_short(.Stopped) } }
+
+/// A look that was whole says more than half of a newer one.
+priv fn State.cut_short(mut s: State, move how: Scan) {
+    s.scan = how
+    if s.again && s.whole { s.next = Round {}; return }
+    if s.again { s.now = std.mem.replace(mut s.next, Round {}) }
+    s.again = false
+    s.whole = false
+    s.now.settle()
+    s.forget_agreed()
+}
+
+priv fn Round.index_of(r: Round, id: str) -> Option<u64> { r.finds.find_index { f => f.id == id } }
+pub fn State.index_of(s: State, id: str) -> Option<u64> { s.now.index_of(id) }
+
+pub fn State.looking(s: State) -> bool { s.scan is .Looking }
+
+/// What is on screen isn't everything.
+pub fn State.partial(s: State) -> bool { s.scan is .Cut { .. } | .Stopped && !s.again }
+
+/// How often a beat comes while something runs, and how many of them are a long silence.
+pub const BEAT_MS: i64 = 120
+priv const QUIET: u64 = 170
+/// The settings and the history are small files: whoever reads them for longer isn't going to answer.
+priv const SMALL_QUIET: u64 = 85
+
+pub fn State.beat(mut s: State) {
+    s.calm += 1
+    s.together = 0
+    s.scan_quiet = if s.looking() { s.scan_quiet + 1 } else { 0 }
+    s.errand_quiet = if s.busy is .Some(_) { s.errand_quiet + 1 } else { 0 }
+}
+
+pub fn State.scan_silent(s: State) -> bool { s.looking() && s.scan_quiet > QUIET }
+/// What goes or comes back is taking long: the person may stop waiting for it.
+pub fn State.errand_silent(s: State) -> bool { s.clean_silent() || s.errand_quiet > QUIET && s.busy is .Some(.Restore { .. }) }
+pub fn State.clean_silent(s: State) -> bool { s.errand_quiet > QUIET && s.busy is .Some(.Clean { .. }) }
+/// The same, for the worktree with that number.
+pub fn State.back_silent(s: State, n: u64) -> bool { s.errand_silent() && s.busy is .Some(.Restore { n: one }) && one == n }
+/// It can be stopped without asking: nothing depends on its end.
+pub fn State.errand_lost(s: State) -> bool { s.errand_quiet > SMALL_QUIET && s.busy is .Some(.Settings | .History | .Change { .. } | .Apply { .. }) }
+
+// Sums
+
+@derive(Copy, Eq, Show) pub struct Sum {
+    count: u64 = 0
+    bytes: u64 = 0
+    /// How many have no size at all.
+    unknown: u64 = 0
+    /// Some were measured only in part.
+    least: bool = false
+}
+
+pub fn State.sum(s: State, counts: |Find| -> bool) -> Sum {
+    let all = Sum {}
+    for f in s.now.finds {
+        if !counts(f) { continue }
+        all.count += 1
+        all.bytes += f.bytes
+        if f.size is .AtLeast { all.least = true }
+        if f.size is .Waiting | .Unknown { all.unknown += 1 }
+    }
+    all
+}
+
+pub fn State.of(s: State, kind: Kind, verdict: drainula.Verdict) -> Sum { s.sum { f => f.kind == kind && f.verdict == verdict } }
+
+pub fn State.ticked(s: State, only: Option<Kind>) -> Sum { s.sum { f => f.ticked && within(f.kind, only) } }
+
+/// What may be ticked, whether it is or not.
+pub fn State.tickable(s: State, only: Option<Kind>) -> Sum { s.sum { f => !(f.verdict is .Stays) && within(f.kind, only) } }
+
+/// Whether a page, or the whole window when there's no `only`, is about `kind`.
+pub fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
+
+/// Disk that can go. Memory is another thing, and never added to it.
+pub fn State.can_go(s: State) -> Sum { s.sum { f => f.verdict is .Goes && !(f.kind is .Running) } }
+
+pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.wet(), std.num.max(s.now.total, s.now.free)) }
+
+/// What is in the flask: everything ticked that would leave the disk.
+pub fn State.wet(s: State) -> u64 { s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes }
+
+/// How full the flask is: how much of the space there would be afterwards is still to be drunk.
+pub fn State.level(s: State) -> f64 {
+    let can = s.wet()
+    if can == 0 { return 0.0 }
+    // While it's measured again after a drain, the space there was before it is near enough.
+    let free = if s.now.free > 0 { s.now.free } else { s.drain.before }
+    std.num.clamp(can.to_f64() / (can + free).to_f64(), 0.07, 1.0)
+}
+
+/// How much of what can go in a list is ticked, for the small flask next to its button.
+pub fn State.poured(s: State, kind: Kind) -> f64 {
+    let (goes, ticked) = (s.of(kind, .Goes), s.ticked(.Some(kind)))
+    if ticked.count == 0 { return 0.0 }
+    let (part, all) = if ticked.bytes > 0 { (ticked.bytes, goes.bytes) } else { (ticked.count, goes.count) }
+    std.num.max(part.to_f64() / std.num.max(part, all).to_f64(), 0.12) * 0.9
+}
+
+// The liquid. It never moves by itself: each stir and each drop is something that happened.
+
+/// A drop falls for this much at once.
+priv const BIG: u64 = 1_000_000_000
+/// Beats a sway takes to be seen: another one before that is only haste.
+priv const CALM: u64 = 7
+
+/// After something changed what is in the flask, which held `was`.
+pub fn State.feel(mut s: State, was: u64) {
+    let now = s.wet()
+    if now == was && !s.stirring { return }
+    if now > was { s.owed += now - was }
+    s.stirring = true
+    let hurried = s.calm < CALM && (s.looking() || s.drain.running())
+    if hurried { return }
+    s.stirs += 1
+    // Nothing falls in while it's being emptied.
+    if s.owed >= BIG && !s.drain.running() { s.drops += 1 }
+    s.owed = 0
+    s.calm = 0
+    s.stirring = false
+}
+
+// Choosing
+
+/// Not while the lists are about to change.
+pub fn State.tick(mut s: State, id: str) {
+    if s.looking() && s.again { return }
+    let .Some(i) = s.index_of(id) else { return }
+    if s.now.finds[i].verdict is .Stays { return }
+    let on = !s.now.finds[i].ticked
+    s.now.finds[i].ticked = on
+    s.spared.retain { x => x != id }
+    if !on && s.now.finds[i].verdict is .Goes { s.spared.push(id.clone()) }
+    s.agreed.retain { x => x.0 != id }
+    if on && s.now.finds[i].verdict is .Look { s.agreed.push((id.clone(), s.now.finds[i].why.clone())) }
+}
+
+/// The reason that was read when `id` was ticked.
+priv fn State.agreed_to(s: State, id: str) -> Option<str> {
+    for (one, why) in s.agreed { if one == id { return .Some(why.clone()) } }
+    .None
+}
+
+/// A tick given to a reason that isn't the one any more is forgotten: it mustn't come back by itself later.
+priv fn State.forget_agreed(mut s: State) {
+    let agreed = std.mem.replace(mut s.agreed, [])
+    for (id, why) in agreed { if s.index_of(id) is .Some(i) && s.now.finds[i].ticked && s.now.finds[i].why == why { s.agreed.push((id.clone(), why.clone())) } }
+}
+
+/// Half a list, or an old one, is no base for a drain while a better one is on its way. And without a command line
+/// that works, or settings that say what to keep, nothing can go.
+pub fn State.can_drain(s: State, only: Option<Kind>) -> bool { !s.missing && s.dead.is_empty() && s.broken.is_empty() && !s.looking() && !s.drain.running() && s.ticked(only).count > 0 }
+
+/// Programs first: one of them may be at work in a worktree that goes too.
+priv const ORDER: [Kind; 3] = [Kind.Running, Kind.Worktree, Kind.Cache]
+
+pub fn State.start_drain(mut s: State, only: Option<Kind>) {
+    let items: Vec<Item> = []
+    for kind in ORDER {
+        for f in s.now.finds {
+            if f.kind != kind || !f.ticked || !within(kind, only) { continue }
+            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known | .AtLeast, least: f.size is .AtLeast, seen: if f.verdict is .Look { s.agreed_to(f.id) } else { .None } })
+        }
+    }
+    if items.is_empty() { s.sheet = .None; return }
+    s.drain = Drain { items, before: s.now.free }
+    s.halfway = .None
+    s.sheet = .Drain
+    s.next_item()
+}
+
+/// One run for each, so that stopping, or closing the window, waits for one of them and not for all.
+priv fn State.next_item(mut s: State) {
+    let at = s.drain.at
+    if at < s.drain.items.len() && !s.drain.stopping {
+        s.drain.step = ""
+        let item = s.drain.items[at]
+        s.errands.push(.Clean { id: item.id.clone(), seen: item.seen.clone() })
+        return
+    }
+    for i in at..s.drain.items.len() { s.drain.items[i].end = .Skipped }
+    s.drain.over = true
+    if s.drain.after > 0 { s.now.free = s.drain.after } else if s.drain.gone(true).count > 0 { s.now.free = 0 }
+    s.errands.push(.History)
+}
+
+/// After the one it's on. When that one still waits for something else to end, it doesn't begin.
+priv fn State.stop_drain(mut s: State) {
+    if !s.drain.running() { return }
+    s.drain.stopping = true
+    if s.busy is .Some(.Clean { .. }) { return }
+    s.errands.retain { e => !(e is .Clean { .. }) }
+    s.next_item()
+}
+
+priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
+    let at = s.drain.at
+    if at >= s.drain.items.len() { return }
+    let id = s.drain.items[at].id.clone()
+    let why = said.clone()
+    let (measured, begun, gone, partly, told) = (false, false, false, false, false)
+    let notes: Vec<str> = []
+    for text in printed.lines() {
+        let .Some(line) = drainula.read_line(text) else { continue }
+        // What is said of another thing says nothing of this one.
+        if line.id != id && !(line.t == "disk" || line.t == "warning") { continue }
+        match line.t {
+            // The first is the space before it, the last the space after.
+            "disk" => {
+                if measured { s.drain.after = line.bytes } else if at == 0 && line.bytes > 0 { s.drain.before = line.bytes }
+                measured = true
+            }
+            "gone" => {
+                gone = true
+                if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true; s.drain.items[at].least = false }
+                if !line.why.is_empty() { notes.push(why_at_home(line.why, s.home)) }
+            }
+            "started" => begun = true
+            "partly" => { partly = true; s.drain.items[at].came = line.bytes }
+            // What needs a look can be refused for the rest too.
+            "refused" => { told = true; if line.why.starts_with(drainula.LOOK_FIRST) || line.why.starts_with(drainula.LOOK_AGAIN) { s.ask_again(at) } }
+            "failed" => told = true
+            "left" => { told = true; why = "Drainula was stopped before its turn, so it wasn't touched." }
+            "warning" => notes.push(line.why.clone())
+            _ => {}
+        }
+    }
+    // A yes is for one find, once: what is there next with the same name and the same reason may be another.
+    s.agreed.retain { x => x.0 != id }
+    if s.index_of(id) is .Some(i) && s.now.finds[i].verdict is .Look { s.now.finds[i].ticked = false }
+    if gone {
+        s.drain.items[at].end = .Gone
+        s.drain.items[at].note = std.text.join(notes, ". ")
+        s.now.finds.retain { f => f.id != id }
+    } else if partly {
+        s.drain.items[at].end = .Partly { why: with_notes(if why.is_empty() { "Something is still there." } else { why }, notes) }
+    } else if !told && (begun || code == 0 || code == LEFT) {
+        s.drain.items[at].end = .Unsure { why: with_notes(if why.is_empty() { "It ended without saying how it went. The next look says if it's still there." } else { why }, notes) }
+    } else {
+        s.drain.items[at].end = .Kept { why: with_notes(if why.is_empty() { "Drainula refused, without saying why." } else { why }, notes) }
+    }
+    s.drain.at = at + 1
+    s.next_item()
+}
+
+/// Each on a line of its own, as reasons are.
+priv fn with_notes(why: str, notes: Vec<str>) -> str {
+    let all: Vec<str> = [why.clone()]
+    for note in notes { if note != why { all.push(note.clone()) } }
+    std.text.join(all, "; ")
+}
+
+/// It was refused for a reason nobody had read. The old tick is no answer to it: only a new one is.
+priv fn State.ask_again(mut s: State, at: u64) {
+    let id = s.drain.items[at].id.clone()
+    s.drain.items[at].asks = true
+    if s.index_of(id) is .Some(i) { s.now.finds[i].ticked = false }
+}
+
+pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
+    let all = Sum {}
+    for i in d.items {
+        if (i.kind is .Running) == disk { continue }
+        all.bytes += i.came
+        if !(i.end is .Gone) { continue }
+        all.count += 1
+        all.bytes += i.bytes
+        if !i.known { all.unknown += 1 }
+    }
+    all
+}
+
+pub fn Drain.kept(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Kept { .. }] }
+
+pub fn Drain.partly(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Partly { .. }] }
+
+pub fn Drain.unsure(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Unsure { .. }] }
+
+/// How much of it is still there, from 1 to 0, as heavy as it is. Programs hold no disk, so they weigh little;
+/// what couldn't be measured, and everything when nothing is known, weighs the same.
+pub fn Drain.left(d: Drain) -> f64 {
+    let disk: u64 = 0
+    for i in d.items { if !(i.kind is .Running) { disk += i.bytes } }
+    let light = std.num.max(disk / 50, 1)
+    let all: u64 = 0
+    let left: u64 = 0
+    for i in d.items {
+        let heavy = if i.kind is .Running || i.bytes == 0 { light } else { i.bytes }
+        all += heavy
+        left += match i.end { .Gone => 0, .Partly { .. } => heavy - std.num.min(i.came, heavy), _ => heavy }
+    }
+    if all == 0 { 0.0 } else { left.to_f64() / all.to_f64() }
+}
+
+/// The few to show while it works: the last that couldn't go stay where they were, above the one it's on.
+pub fn Drain.near(d: Drain, most: u64) -> Vec<u64> {
+    let at = std.num.min(d.at, d.items.len())
+    let past = [i for i in 0..at if d.items[i].end is .Kept { .. } | .Partly { .. } | .Unsure { .. }]
+    let room = std.num.max(most - std.num.min(d.items.len() - at, most), most / 2)
+    let from = past.len() - std.num.min(past.len(), room)
+    let out = past.slice(from, past.len())
+    for i in at..d.items.len() { if out.len() < most { out.push(i) } }
+    out
+}
+
+pub fn Drain.running(d: Drain) -> bool { !d.items.is_empty() && !d.over }
+
+// Errands
+
+pub fn Errand.args(e: Errand) -> Vec<str> {
+    match e {
+        .Settings => ["config", "list", "--json"]
+        .History => ["history", "--json"]
+        // Said apart, so that a find that needs a look only now is refused.
+        .Clean { id, seen } => if seen is .Some(why) { ["clean", "--looked", id.clone(), why.clone(), "--json"] } else { ["clean", id.clone(), "--json"] }
+        .Restore { n } => ["restore", "$n", "--json"]
+        .Change { op, key, value } => ["config", op.clone(), key.clone(), value.clone(), "--json"]
+        .Apply { .. } => ["config", "apply", "-", "--json"]
+    }
+}
+
+/// What it reads from its standard input.
+pub fn Errand.input(e: Errand) -> str { if e is .Apply { edits } { edits.clone() } else { "" } }
+
+/// Stops waiting for the errand that is out. What it was doing may still end well by itself.
+pub fn State.leave(mut s: State) {
+    if s.busy is .Some(.Clean { .. }) { s.drain.stopping = true }
+    let what = match s.busy {
+        .Some(.Clean { .. }) => "It was still going when you stopped waiting. The next look says if it went."
+        .Some(.Restore { .. }) => "It was still going when you stopped waiting. Look again to see if it's back."
+        .Some(.Change { .. } | .Apply { .. }) => "Drainula didn't answer, so this may not be saved."
+        _ => "It didn't answer."
+    }
+    s.errand_ended(LEFT, "", what)
+}
+priv const LEFT: i64 = -1
+
+/// Takes the next errand out of the queue, if none is out already.
+pub fn State.next_errand(mut s: State) -> Option<Vec<str>> {
+    if s.busy is .Some(_) || s.errands.is_empty() { return .None }
+    let next = std.Vec.remove(mut s.errands, 0) ?? .History
+    let args = next.args()
+    s.busy = .Some(next)
+    s.errand_quiet = 0
+    .Some(args)
+}
+
+/// What the errand that is out prints while it works.
+pub fn State.errand_says(mut s: State, text: str) {
+    s.errand_quiet = 0
+    if s.busy is .Some(.Clean { .. }) { s.stirring = true }
+    if s.busy is .Some(.Clean { .. }) && drainula.read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
+}
+
+/// The errand that was out is over: `printed` is all of its output, `said` the last thing it complained of.
+pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
+    let .Some(e) = std.mem.replace(mut s.busy, .None) else { return }
+    let why = reason(printed, said, if e is .Clean { .. } && s.drain.at < s.drain.items.len() { s.drain.items[s.drain.at].id.clone() } else { "" })
+    match e {
+        .Settings => {
+            let known: Option<Settings> = if code == 0 { read_settings(printed) } else { .None }
+            if known is .Some(now) {
+                if s.settings is .Some(old) && old.differs(now, s.touched) { s.elsewhere = true; s.saved = false; s.stale = true }
+                s.settings = .Some(now)
+                s.broken = ""
+                s.unread = ""
+                // A slider shows what was chosen until what was saved is known.
+                if s.slid == s.slide_turn { s.slides = [.None, .None] }
+            } else if !said_in(printed, "error").is_empty() { s.broken = why }
+            else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
+            s.touched = []
+            if !s.saving() { s.wished = [] }
+            s.ai_settings_read(s.broken.is_empty() && s.unread.is_empty())
+        }
+        .Apply { .. } => s.ai_applied(code, printed, why)
+        .History => s.books = if code == 0 && s.take_past(printed) { .Read } else { .Failed }
+        .Clean { .. } => s.item_ended(code, why, printed)
+        .Restore { n } => {
+            let back = code == 0 && says_ok(printed)
+            if back { s.behind = true }
+            for p in mut s.past {
+                if p.n != n { continue }
+                if back { p.note = said_in(printed, "why") }
+                p.back = if back { .Done } else { .Refused { why: if code == 0 { "It ended without saying how it went. Look again to see if it's back." } else if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
+            }
+        }
+        .Change { key, op, value } => {
+            let .Some(at) = KEYS.find_index { k => k == key } else { return }
+            if code == 0 {
+                s.stale = true
+                s.saved = true
+                s.elsewhere = false
+                s.wrong[at] = ""
+                s.marked = .Some(at)
+                s.touched.push(key.clone())
+                // Only now: refused, it's still there to be corrected.
+                if op == "add" && at < 3 && s.drafts[at].trim() == value { s.drafts[at] = "" }
+            } else {
+                // It's written next to the field, which already says which one it is.
+                let key_first = "$key: "
+                s.wrong[at] = if why.is_empty() { "Drainula didn't say why." } else if why.starts_with(key_first) { why[key_first.len()..why.len()].clone() } else { why }
+                s.saved = false
+                s.marked = .None
+                // Back to what is saved.
+                if at > 3 { s.slides[at - 4] = .None }
+                s.wished.retain { w => w.0 != value }
+            }
+            s.errands.push(.Settings)
+        }
+    }
+}
+
+/// A change is on its way to the file.
+pub fn State.saving(s: State) -> bool { s.due { e => e is .Change { .. } | .Apply { .. } } }
+
+/// Whether such an errand is under way or waits for its turn.
+priv fn State.due(s: State, which: |Errand| -> bool) -> bool { s.busy is .Some(now) && which(now) || s.errands.any(which) }
+
+/// Whether a cache is kept, as it was just asked: the hand mustn't wait for the file.
+pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
+    for (wished, keep) in s.wished { if wished == name { return keep } }
+    known.keep_caches.contains(name)
+}
+
+/// What was removed is being read again.
+pub fn State.reading_past(s: State) -> bool { s.due { e => e is .History } }
+
+/// Why it went as it did: the last reason among the lines, or else what was complained of. Of the removal of
+/// `one`, only what is said of it: a warning says why something else went wrong.
+priv fn reason(printed: str, said: str, one: str) -> str {
+    let why = ""
+    for text in printed.lines() {
+        if drainula.read_line(text) is .Some(line) {
+            if !one.is_empty() && (line.id != one || line.t == "warning") { continue }
+            if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() }
+            continue
+        }
+        let no = said_in(text, "error")
+        if !no.is_empty() { why = no }
+    }
+    if why.is_empty() { unsigned(said) } else { why }
+}
+
+/// In a terminal it says who is speaking. Here there's nobody else.
+priv fn unsigned(said: str) -> str { if said.starts_with("drainula: ") { said["drainula: ".len()..said.len()].clone() } else { said.clone() } }
+
+pub fn State.bring_back(mut s: State, n: u64) {
+    for p in mut s.past {
+        if p.n != n || p.back is .Asked | .Done { continue }
+        if s.missing { p.back = .Refused { why: "Drainula's command line isn't next to this window." }; continue }
+        p.back = .Asked
+        s.errands.push(.Restore { n })
+    }
+}
+
+/// The removed worktree that was at `place`.
+pub fn State.past_at(s: State, place: str) -> Option<u64> { s.past.find_index { p => p.place == place } }
+
+/// Those not there again: one that was brought back is a find like any other at the next look.
+pub fn State.drained(s: State) -> Vec<u64> {
+    [i for i in 0..s.past.len() if s.now.finds.find_index({ f => f.kind is .Worktree && f.place == s.past[i].place }) is .None]
+}
+
+/// How many removed worktrees are offered back: older ones are still in `drainula history`.
+priv const PAST_MOST: u64 = 30
+
+/// Everything that was removed, oldest first. A worktree can come back if its commit was written down, and
+/// if it isn't back already, or never left.
+priv fn State.take_past(mut s: State, printed: str) -> bool {
+    let all = try { std.json.Value.parse(printed.trim())? } catch { std.json.Bad { .. } => return false }
+    let .Some(items) = all.get_view("items") else { return false }
+    let past: Vec<Past> = []
+    let seen: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(v) = items.at_view(items.len() - 1 - i) else { continue }
+        let (n, place, state) = (number_of(v, "n"), text_of(v, "place"), text_of(v, "state"))
+        if n == 0 || text_of(v, "kind") != "worktree" { continue }
+        // The same place may have been removed more than once: the last time is the one to undo.
+        if seen.contains(place) { continue }
+        seen.push(place.clone())
+        let old: Option<Past> = .None
+        for p in s.past { if p.n == n { old = .Some(p.clone()) } }
+        let back: Back = .Can
+        let note = if state == "gone" { "" } else { text_of(v, "why") }
+        if old is .Some(p) { back = p.back.clone(); if back is .Done { note = p.note.clone() } }
+        if text_of(v, "commit").is_empty() || state == "failed" || state == "restored" && !(back is .Done) { continue }
+        if past.len() < PAST_MOST { past.push(Past { n, name: text_of(v, "name"), place, at: number_of(v, "at"), back, note }) }
+    }
+    s.past = past
+    true
+}
+
+pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+pub fn number_of(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+/// The parts of a list. Old versions of tools have one of their own: they're many, and all alike.
+@derive(Copy, Eq) pub enum Part { Goes, Look, Old, Stays }
+
+pub fn part_of(f: Find) -> Part {
+    match f.verdict {
+        .Stays => .Stays
+        .Goes => if is_version(f) { .Old } else { .Goes }
+        .Look => if is_version(f) { .Old } else { .Look }
+    }
+}
+
+/// Their ids are `cache:NAME-versions:PATH`, whatever the tool.
+priv fn is_version(f: Find) -> bool {
+    let parts = f.id.split(":")
+    f.kind is .Cache && parts.len() > 2 && parts[1].ends_with("-versions")
+}
+
+/// Where the finds of a part are, those that can go before the others.
+pub fn State.in_part(s: State, kind: Kind, part: Part) -> Vec<u64> {
+    let all = [i for i in 0..s.now.finds.len() if s.now.finds[i].kind == kind && part_of(s.now.finds[i]) == part]
+    if !(part is .Old) { return all }
+    let out = [i for i in all if s.now.finds[i].verdict is .Goes]
+    for i in all { if !(s.now.finds[i].verdict is .Goes) { out.push(i) } }
+    out
+}
+
+/// The finds of a list from top to bottom: the first time as they come, then part by part.
+pub fn State.listed(s: State, kind: Kind) -> Vec<str> {
+    if s.looking() && !s.again { return [f.id.clone() for f in s.now.finds if f.kind == kind] }
+    let out: Vec<str> = []
+    for part in [Part.Goes, Part.Look, Part.Old, Part.Stays] { for i in s.in_part(kind, part) { out.push(s.now.finds[i].id.clone()) } }
+    out
+}
+
+// Everything that needs nothing but the state
+
+pub fn State.change(mut s: State, msg: Msg) {
+    match msg {
+        .Go(page) => {
+            s.page = page
+            s.notice = ""
+            s.halfway = .None
+            s.marked = .None
+            s.elsewhere = false
+            s.saved = false
+            // The file may have been changed by hand meanwhile.
+            if page is .Setup { s.read_again(); s.ai_change(.Seek) }
+        }
+        .Turn(pages) => s.turned = pages
+        .Front(on) => if on && s.page is .Setup { s.read_again() }
+        // Also asked for by the look that follows a drain, whose sheet says how it went.
+        .Settings => { s.unread = ""; if s.sheet is .Details { s.sheet = .None }; s.read_again() }
+        .Folders => s.change(.Go(.Setup))
+        .Books => { s.books = .Reading; s.errands.push(.History) }
+        .StopLook => s.stop_look()
+        .Leave => s.leave()
+        .Details => if s.sheet is .None { s.sheet = .Details }
+        .Tick(id) => {
+            let was = s.wet()
+            s.tick(id)
+            s.feel(was)
+        }
+        .Why => s.hint.due = true
+        .Hinted => s.hint.due = true
+        .Ask(only) => if s.can_drain(only) { s.sheet = .Ask { only } }
+        .Drain => if s.sheet is .Ask { only } { if s.can_drain(only) { s.start_drain(only) } else { s.sheet = .None } }
+        .Stop => s.stop_drain()
+        .Close => if !s.drain.running() { s.sheet = .None }
+        .Back(n) => s.bring_back(n)
+        .Draft { field, text } => { s.drafts[field] = text.clone(); s.wrong[field] = ""; s.marked = .None }
+        .Add(field) => {
+            let value = s.drafts[field].trim().clone()
+            if value.is_empty() || s.saving() { return }
+            s.errands.push(.Change { op: "add", key: LISTS[field].clone(), value })
+        }
+        .Remove { key, value } => s.errands.push(.Change { op: "remove", key: key.clone(), value: value.clone() })
+        .Cache { name, keep } => { s.wished.retain { w => w.0 != name }; s.wished.push((name.clone(), keep)); s.errands.push(.Change { op: if keep { "add" } else { "remove" }, key: "keep.caches", value: name.clone() }) }
+        .Slide { which, value } => { s.slides[which] = .Some(value); s.slide_turn += 1; s.wrong[which + 4] = ""; s.marked = .None }
+        // Only once the slider is still: each value would be a run of its own.
+        .Slid(turn) => {
+            if turn != s.slide_turn { return }
+            s.slid = turn
+            for i in 0..2 {
+                if s.slides[i] is .Some(value) { s.errands.push(.Change { op: "set", key: WAITS[i].clone(), value: "$value" }) }
+            }
+        }
+        .Ai(m) => s.ai_change(m)
+        .Beat | .Look | .OpenFile | .Show(_) | .Step(_) | .Glide => {}
+    }
+}
+
+priv fn State.read_again(mut s: State) {
+    if !s.due({ e => e is .Settings }) { s.errands.push(.Settings) }
+}

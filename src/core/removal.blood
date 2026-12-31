@@ -1,0 +1,196 @@
+/// What `drainula clean` decides before it touches anything, and what it writes in the history.
+namespace drainula
+
+/// How the cleaning of one thing ends, in the `t` of its line and in the history.
+pub const STARTED: str = "started"
+pub const GONE: str = "gone"
+/// Something went for good and something is still there.
+pub const PARTLY: str = "partly"
+/// It was tried, and everything is still there.
+pub const FAILED: str = "failed"
+/// It wasn't tried.
+pub const NOT_TOUCHED: str = "refused"
+/// Its turn never came: the owner stopped the cleaning.
+pub const NO_TURN: str = "left"
+/// What `--dry-run` says of what would go.
+pub const WOULD: str = "would"
+/// Only in the history: a worktree that was made again.
+pub const RESTORED: str = "restored"
+
+@derive(Eq, Show)
+pub struct Choice {
+    pub id: str
+    /// The reason to look that somebody saw, and in spite of which they chose it.
+    pub seen: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct Order { pub chosen: Vec<Choice>, pub dry: bool }
+
+/// Reads `ID... [--looked ID WHY]... [--dry-run]`. `.None` when it's anything else: an option nobody
+/// knows may be a mistyped `--dry-run`.
+pub fn read_order(args: Vec<str>) -> Option<Order> {
+    let o = Order { chosen: [], dry: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--dry-run" {
+            o.dry = true
+            continue
+        }
+        let seen: Option<str> = .None
+        if a == "--looked" {
+            if i + 2 > args.len() { return .None }
+            a = args[i].clone()
+            // No reason begins like an option: it was forgotten.
+            if args[i + 1].is_empty() || args[i + 1].starts_with("-") { return .None }
+            seen = .Some(args[i + 1].clone())
+            i += 2
+        }
+        if a.starts_with("-") || a.is_empty() { return .None }
+        let known = false
+        for w in mut o.chosen {
+            if w.id == a {
+                known = true
+                if seen is .Some(_) { w.seen = seen.clone() }
+            }
+        }
+        if !known { o.chosen.push(Choice { id: a, seen }) }
+    }
+    if o.chosen.is_empty() { return .None }
+    .Some(o)
+}
+
+/// What comes before the reason to look, when nobody saw it and when they saw another.
+pub const LOOK_FIRST: str = "Look first: "
+pub const LOOK_AGAIN: str = "Look again, it isn't the reason you saw: "
+
+/// Why a find isn't touched, or "" when it may go. `verdict` is the one it has now. Who looked agreed
+/// to the reason they saw, and to no other.
+pub fn refusal(l: Line, seen: Option<str>) -> str {
+    match l.verdict {
+        "goes" => ""
+        "look" => match seen {
+            .Some(why) => if why == l.why { "" } else { "$LOOK_AGAIN${l.why}" }
+            .None => "$LOOK_FIRST${l.why}"
+        }
+        _ => if l.why.is_empty() { "It stays" } else { l.why.clone() }
+    }
+}
+
+/// The command that removes a find that needs a look, to copy once the reason was read.
+pub fn command_for(id: str, why: str) -> str { "drainula clean --looked ${shell_word(id)} ${shell_word(why)}" }
+
+/// The same, from the line that refused it; "" when it was refused for something else.
+pub fn command_after(l: Line) -> str {
+    for before in [LOOK_FIRST, LOOK_AGAIN] { if l.why.starts_with(before) { return command_for(l.id, l.why[before.len()..].clone()) } }
+    ""
+}
+
+pub const NOT_A_FIND: str = "The scan doesn't find it now"
+
+/// The pid in `running:PID:START`.
+pub fn pid_of(id: str) -> Option<u64> {
+    let parts = id.split(":")
+    if parts.len() != 3 || parts[0] != RUNNING { return .None }
+    number(parts[1])
+}
+
+/// One line of the history. Each thing has one written before it's touched, with `state` `started`,
+/// and one after, with the same `n`: the last one counts. A line that was cut short takes nothing
+/// else with it.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    pub n: u64
+    pub state: str
+    /// When it started, in seconds since 1970.
+    pub at: u64
+    pub id: str
+    pub kind: str
+    pub name: str
+    pub place: str
+    pub why: str
+    pub bytes: u64
+    /// Where the repository of a worktree keeps what is git's.
+    pub repository: str
+    /// "" when it was at a commit and on no branch.
+    pub branch: str
+    pub commit: str
+    /// The reference that keeps the commit from git's own cleanup.
+    pub kept_by: str
+    /// Those that keep the commits the worktree had left behind and nothing else holds.
+    pub aside: Vec<str> = []
+    /// Git's own folder for the worktree, and the path of the worktree as git has it there, which may
+    /// be spelled in another way than `place`.
+    pub entry: str = ""
+    pub listed: str = ""
+    /// The number its disk gave the worktree's folder, which it keeps wherever it's moved on that disk.
+    pub inode: u64 = 0
+    /// Where it is in the Trash.
+    pub trash: str
+}
+
+pub fn new_record(n: u64, at: u64, l: Line) -> Record {
+    Record { n, state: STARTED.clone(), at, id: l.id.clone(), kind: l.kind.clone(), name: l.name.clone(), place: l.place.clone(), why: "", bytes: 0, repository: "", branch: "", commit: "", kept_by: "", trash: "" }
+}
+
+pub struct History {
+    /// One for each thing, in the order they were touched.
+    pub records: Vec<Record> = []
+    /// Lines that couldn't be read.
+    pub broken: u64 = 0
+    pub next: u64 = 1
+}
+
+pub fn read_history(text: str) -> History {
+    let h = History {}
+    // Broken lines since the highest number: each may have had the next one.
+    let lost: u64 = 0
+    let at: Map<u64, u64> = Map.new<u64, u64>()
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let r = try { std.json.decode<Record>(line)? } catch { std.json.Bad { .. } => {
+            h.broken += 1
+            lost += 1
+            continue
+        } }
+        // Nobody removes so many things: counting on from there would end badly.
+        if r.n >= 1000000000 {
+            h.broken += 1
+            continue
+        }
+        if r.n >= h.next {
+            h.next = r.n + 1
+            lost = 0
+        }
+        if at.lookup(r.n) is .Some(i) { h.records[i] = r } else {
+            at.insert(r.n, h.records.len())
+            h.records.push(r)
+        }
+    }
+    h.next += lost
+    h
+}
+
+/// What git means when it doesn't want to remove a worktree, in what it `said`. Not its own words:
+/// they may hold names of files, and they suggest to force it.
+pub fn why_not_removed(said: str) -> str {
+    if said.contains("modified or untracked") { "it says that something in it isn't committed" }
+    else if said.contains("submodules") { "it says that it has submodules" }
+    else if said.contains("locked") { "it says that it's locked" }
+    else { "and didn't say why in a way that Drainula knows" }
+}
+
+/// The disk `path` is on when it isn't the Mac's own: `/Volumes/Name`, or "". When that folder isn't
+/// there the disk isn't connected, which isn't the same as the path being gone.
+pub fn volume_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 3 || fold(parts[1]) != "volumes" { "" } else { "/${parts[1]}/${parts[2]}" }
+}
+
+/// Whether a branch is checked out somewhere, in what `git worktree list --porcelain -z` printed.
+pub fn is_checked_out(list: str, branch: str) -> bool {
+    for field in list.split("\0") { if field == "branch refs/heads/$branch" { return true } }
+    false
+}

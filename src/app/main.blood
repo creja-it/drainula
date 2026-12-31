@@ -7,6 +7,11 @@ priv const USAGE: str = """
     usage: drainula COMMAND [--json]
 
       scan                      what could go on this Mac, and why; touches nothing
+      clean ID...               removes what the scan found, after judging it again
+        --looked ID WHY         one that needs a look, and you had it: WHY is the reason you saw
+        --dry-run               only says what would happen
+      history                   what was removed
+      restore N                 makes a worktree of the history again
       config [list]             every setting and its value
       config set KEY VALUE      e.g. drainula config set wait.program_hours 12
       config add KEY VALUE      one more value in a list
@@ -14,13 +19,13 @@ priv const USAGE: str = """
       config apply FILE|-       edits as JSON, all or none
       version
 
-    Exit codes: 0 done, 1 refused, 2 misused.
+    Exit codes: 0 done, 1 refused or partly done, 2 misused.
 
     """
 
 /// Everything the program may touch. There is no network here: the package's `caps` make the compiler
 /// refuse one, and its `ffi` names every other call to macOS.
-priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, MacDisk, MacCalls, std.os.Libc }
+priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Signals.Live, MacDisk, MacCalls, std.os.Libc }
 
 pub fn main() -> u8 {
     provide { System, std.tasks.PoolTasks } {
@@ -29,11 +34,13 @@ pub fn main() -> u8 {
         for a in std.os.args() { if a == "--json" { r.json = true } else { args.push(a.clone()) } }
         let command = if args.is_empty() { "" } else { args[0].clone() }
         let rest = args.slice(std.num.min(1, args.len()), args.len())
-        let home = std.sys.Env.var("HOME") ?? ""
-        while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+        let home = bare_home(std.sys.Env.var("HOME") ?? "")
         match command {
-            "scan" | "config" if !home.starts_with("/") || home == "/" => r.fail_with(REFUSED, "HOME doesn't say where your home is")
+            "scan" | "clean" | "history" | "restore" | "config" if !home.starts_with("/") || home == "/" => r.fail_with(REFUSED, "HOME doesn't say where your home is")
             "scan" => scan_command(r, home, rest)
+            "clean" => clean_command(r, home, rest)
+            "history" => history_command(r, home, rest)
+            "restore" => restore_command(r, home, rest)
             "config" => config_command(r, home, rest)
             "version" | "--version" if rest.is_empty() => {
                 out(if r.json { "{\"ok\":true,\"version\":\"$VERSION\"}" } else { "drainula $VERSION" })

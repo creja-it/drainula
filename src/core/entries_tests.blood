@@ -85,7 +85,7 @@ test "a walk hears of folders, links and the files that say what a folder is" {
     for (kind, name) in [(1u32, "a.txt"), (1, ".git"), (2, "lib è"), (5, "build"), (1, "package.json"), (1, "pubspec.yaml"), (1, "next.config.ts"), (1, "Cargo.toml"), (1, "settings.gradle.kts"), (1, "src")] { named(mut b, kind, name, if kind == 2 { .Some(0u32) } else { .None }) }
     let all: Vec<Entry> = []
     assert read_names(b.view_of(), 10, mut all)
-    assert all.len() == 7 && all[0] == Entry { name: ".git", is_folder: false, is_file: true }
+    assert all.len() == 8 && all[0] == Entry { name: ".git", is_folder: false, is_file: true }
     assert all[1] == Entry { name: "lib è", is_folder: true, is_file: false } && all[2] == Entry { name: "build", is_folder: false, is_file: false }
     assert !read_names(b.view_of(), 11, mut all)
     // Another disk, one that would be mounted on the way in, and one that says nothing of it.
@@ -96,6 +96,14 @@ test "a walk hears of folders, links and the files that say what a folder is" {
     let some: Vec<Entry> = []
     assert read_names(c.view_of(), 3, mut some) && some.len() == 3
     for e in some { assert e.is_mount }
+}
+
+test "a walk hears of every file that asks for a version" {
+    let names = ["workspace.blood", "package.blood", ".fvmrc", ".nvmrc", ".node-version", ".python-version", "pyproject.toml", "rust-toolchain", "rust-toolchain.toml", "build.gradle", "build.gradle.kts"]
+    let b = std.bytes.Bytes.new()
+    for name in names { named(mut b, 1, name, .None) }
+    let all: Vec<Entry> = []
+    assert read_names(b.view_of(), names.len(), mut all) && all.len() == names.len()
 }
 
 test "how much of a disk is free" {

@@ -42,9 +42,8 @@ priv fn found(told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.s
 
 pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
     if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
-    let path = config_path(home)
     // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
-    let config = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, "$path: $msg") }
+    let (config, _) = try { load_config(home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, msg) }
     let told = std.sync.Mutex.new(Told { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2), builds: Map.new<str, Line>() })
     say(told, step_line("Looking at what is running"))
     let base = settle(home, config)
@@ -98,11 +97,11 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         let threads = fork { t3_folders(base.env, base.home) }
         let phones = fork { ask_simulators(base) }
         let trees = fork {
-            let (walked, git) = all { walk(base, base.looks, agent_folders(base)), find_git(base.env, base.far) }
+            let (walked, git) = all { walk(base, base.looks, base.agents), find_git(base.env, base.far) }
             for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
             let b = base.clone()
             b.git = git.clone()
-            (walked, list_worktrees(b, walked), git)
+            (walked, list_worktrees(b, walked, true), git)
         }
 
         let a = base.clone()
@@ -123,6 +122,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         if closed > 0 { say(told, warning_line("${count_text(closed, "folder", "folders")} couldn't be read")) }
         if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
         for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
+        for l in find_versions(a, walked, listed) { if l.t == "found" { found(told, q, ready, l) } else { say(told, l) } }
         std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {
             if look_with(a, listed.paths[i], listed.known.lookup(listed.paths[i])) is .Some(l) { found(told, q, ready, l) }
         } }

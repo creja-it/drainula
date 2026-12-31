@@ -7,8 +7,9 @@ test "the summary adds up, and says what it doesn't know" {
         found_line(WORKTREE, "worktree:/a", "api / a", "/a", goes("Every commit is on the remote")),
         found_line(WORKTREE, "worktree:/b", "api / b\u{1b}[2J", "/b", goes("Every commit is on the remote")),
         found_line(WORKTREE, "worktree:/c", "api / c", "/c", stays("It's locked")),
+        found_line(CACHE, "cache:pnpm", "pnpm store", "/p", look("It's slow")),
         size_line("worktree:/a", 2000000000, ""), size_line("worktree:/b", 0, "Couldn't be measured"), size_line("worktree:/c", 5000000, ""),
         warning_line("ps is gone"), done_line(),
     ])
-    for part in ["120 GB free of 994 GB", "can go: 1, about 57 MB", "can go: 2, 2.0 GB, 1 not measured", "stays: 1, 5 MB", "       ?  api / b?[2J", "Can go: 2.0 GB of disk, about 57 MB of memory", "! ps is gone", "CACHES\n  nothing"] { assert text.contains(part) }
+    for part in ["120 GB free of 994 GB", "can go: 1, about 57 MB", "can go: 2, 2.0 GB, 1 not measured", "stays: 1, 5 MB", "       ?  api / b?[2J", "Can go: 2.0 GB of disk, about 57 MB of memory", "! ps is gone", "drainula clean --looked 'cache:pnpm' 'It'\\''s slow'\n"] { assert text.contains(part) }
 }

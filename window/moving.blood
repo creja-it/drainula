@@ -1,0 +1,111 @@
+/// What moves, and for how long. Every movement here is a number on its way to another one: the toolkit asks
+/// for frames only until it's there, so a window where nothing happens draws nothing. A new target turns it
+/// around from where it is, and with Reduce Motion it's there at once.
+namespace drainula.window
+
+/// The answer to a hand: under a fifth of a second.
+pub const ANSWER: motion.Token = motion.SWIFT
+/// Numbers, and what comes in or makes room for others.
+pub const ENTER: motion.Token = motion.SETTLE
+/// A stamp coming down.
+pub const LAND: motion.Token = motion.POP
+/// Only the liquid takes its time.
+pub const SWAY: motion.Token = motion.Token { enter: motion.Spring { duration: 1.5, bounce: 0.0 }, exit: motion.Spring { duration: 1.5, bounce: 0.0 } }
+pub const FALL: motion.Token = motion.Token { enter: motion.Spring { duration: 0.7, bounce: 0.0 }, exit: motion.Spring { duration: 0.7, bounce: 0.0 } }
+
+/// 1 for yes and 0 for no, and in between while it changes.
+pub fn turning(mut v: ui.View<Msg>, name: str, on: bool, how: motion.Token) -> f32 { v.spring(name, if on { 1.0 } else { 0.0 }, how) }
+
+/// A page, or what takes the place of another: it can be pressed from its first frame. It fades as one
+/// sheet, or what is painted in layers would show through itself.
+pub fn coming() -> ui.Style { ui.Style { fade_enter: true, enter_dy: 6.0, group_opacity: true, transition: .Curve(motion.LEAD.enter) } }
+
+/// A row that comes, goes, or makes room for the others. `turn` is its place among those that came
+/// together: each one starts a little after the one before.
+pub fn moving_row(turn: u64) -> ui.Style {
+    let late = std.num.min(turn, 5).to_f32() * 0.1
+    ui.Style {
+        animate: true, fade_enter: true, enter_dy: 8.0, transition: .Curve(motion.SETTLE.enter)
+        opacity_window: ui.OpacityWindow { start: late, end: late + 0.5 }
+    }
+}
+
+/// What is in a row that goes: it's out of the way before the others are in its place. `alone` when it goes by
+/// itself: a whole page that goes would leave its words over the next one.
+pub fn leaving(alone: bool) -> ui.Style { ui.Style { fade_exit: alone, transition: .Curve(motion.INSTANT.exit) } }
+
+priv const NUMERALS: [str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+/// A text cut in its digits and what is between them.
+priv fn pieces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if !is_digit(text.byte(i)) { continue }
+        if i > from { out.push(text[from..i].clone()) }
+        out.push(text[i..i + 1].clone())
+        from = i + 1
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Which piece ends the whole part of the number: digits are told apart by how far they are from it, so
+/// that the units stay units when a ten comes before them.
+priv fn units_end(all: Vec<str>) -> u64 {
+    for i in 1..all.len() { if is_digit(all[i - 1].byte(0)) && !is_digit(all[i].byte(0)) { return i } }
+    all.len()
+}
+
+/// How wide `rolled` is: all digits are as wide as a 0, so that nothing beside them moves while they turn.
+pub fn rolled_width(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    let digit = std.f32.ceil(v.measure_text("0", font))
+    let wide: f32 = 0.0
+    for p in pieces(text) { wide += if is_digit(p.byte(0)) { digit } else { std.f32.ceil(v.measure_text(p, font)) } }
+    wide
+}
+
+/// A text whose digits are on wheels: when its number changes they turn to the new one. It's read aloud once,
+/// as it will be.
+pub fn rolled(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color, heading: bool = false) {
+    let font = ui.Font.aligned(size, face, .Center)
+    let digit = std.f32.ceil(v.measure_text("0", font))
+    let high = std.f32.round(size * 1.4)
+    let style = v.style(ui.Style { font, color: .Some(color) })
+    let all = pieces(text)
+    let units = units_end(all)
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: high } }) { mut v =>
+        // Not seen, but heard: only a text can be a heading, or give its name to the row it's in.
+        let heard = v.style(ui.Style { font, color: .Some(ui.Color.clear()) })
+        v.text_box("heard", text, .Fill, .Fill, heard)
+        if heading { v.describe_heading() }
+        v.row("wheels", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..all.len() {
+                let place = i.to_i64() - units.to_i64()
+                if is_digit(all[i].byte(0)) { wheel(mut v, "digit$place", (all[i].byte(0) - '0').to_f32(), digit, high, style) }
+                else {
+                    let w = std.f32.ceil(v.measure_text(all[i], font))
+                    v.text_box("rest$place", all[i], .Fixed { pt: w }, .Fill, style)
+                }
+            }
+        }
+    }
+}
+
+priv fn wheel(mut v: ui.View<Msg>, key: str, digit: f32, w: f32, h: f32, style: ui.StyleId) {
+    let at = v.spring(key, digit, ENTER)
+    let low = std.f32.floor(at)
+    let part = at - low
+    let window = v.style(ui.Style { clip_children: part > 0.0 })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, style: window }) { mut v =>
+        v.text_box("low", NUMERALS[std.num.min(low.to_u64(), 9)], .Fill, .Fill, style)
+        if part > 0.0 {
+            let _ = v.slide_text(0.0, -part * h, h * 0.16)
+            v.text_box("high", NUMERALS[std.num.min(low.to_u64() + 1, 9)], .Fill, .Fill, style)
+            let _ = v.slide_text(0.0, (1.0 - part) * h, h * 0.16)
+        }
+    }
+}

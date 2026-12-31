@@ -1,0 +1,152 @@
+/// Shapes with the uneven edge of a hand-inked stamp. Pure. The same as Chouse's, with y pointing down.
+namespace drainula.window
+
+@derive(Copy) pub struct Point { x: f64, y: f64 }
+
+/// Repeatable value in -1..1 for a lattice point.
+priv fn hash(n: u64, seed: u64) -> f64 {
+    let x = n * 2_654_435 + seed * 40_503 + 12_345
+    x = (x ^ (x >> 13)) % 1_000_003
+    x = (x * 48_271) % 2_147_483_647
+    (x % 2001).to_f64() / 1000.0 - 1.0
+}
+
+/// How far the edge strays `at` points along the outline: slow waves, with a sharp nick now and then.
+priv fn stray(at: f64, seed: u64) -> f64 {
+    let n = (at / 7.0).to_i64().to_u64()
+    let t = at / 7.0 - n.to_f64()
+    let wave = hash(n, seed) * (1.0 - t) + hash(n + 1, seed) * t
+    let nick = hash((at / 3.0).to_i64().to_u64(), seed + 7)
+    if nick > 0.86 { wave * 0.5 - 0.5 } else { wave * 0.5 }
+}
+
+/// Redraws a closed outline, given clockwise as it's seen, `out` points further out and with an edge
+/// that strays up to `rough` points.
+pub fn inked(outline: Vec<Point>, rough: f64, out: f64, seed: u64) -> Vec<Point> {
+    let drawn: Vec<Point> = []
+    let walked = 0.0
+    for i in 0..outline.len() {
+        let a = outline[i]
+        let b = outline[(i + 1) % outline.len()]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = std.f64.hypot(dx, dy)
+        if len > 0.0 {
+            let steps = std.num.max((len / 1.5).to_i64(), 1)
+            for s in 0..steps {
+                let t = s.to_f64() / steps.to_f64()
+                let k = (stray(walked + len * t, seed) * rough + out) / len
+                drawn.push(Point { x: a.x + dx * t + dy * k, y: a.y + dy * t - dx * k })
+            }
+            walked = walked + len
+        }
+    }
+    drawn
+}
+
+pub fn box_shape(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
+    [Point { x, y }, Point { x: x + w, y }, Point { x: x + w, y: y + h }, Point { x, y: y + h }]
+}
+
+/// A square `side` wide, `inset` points smaller all around, with three points a side: there may be hundreds.
+pub fn rough_box(side: f64, inset: f64, seed: u64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let far = side - inset
+    let step = (far - inset) / 3.0
+    for i in 0..12 {
+        let t = inset + step * (i % 3).to_f64()
+        let p = match i / 3 {
+            0 => Point { x: t, y: inset }
+            1 => Point { x: far, y: t }
+            2 => Point { x: side - t, y: far }
+            _ => Point { x: inset, y: side - t }
+        }
+        out.push(Point { x: p.x + hash(i, seed) * 0.7, y: p.y + hash(i + 40, seed) * 0.7 })
+    }
+    out
+}
+
+/// The flask drinks are kept in: `FLASK_W` by `FLASK_H`, a short neck on a round belly.
+pub const FLASK_W: f64 = 150.0
+pub const FLASK_H: f64 = 210.0
+pub const FLASK_TOP: f64 = 14.0
+pub const FLASK_BOTTOM: f64 = 196.0
+
+pub fn flask_shape() -> Vec<Point> {
+    let out: Vec<Point> = [Point { x: 57.0, y: 14.0 }, Point { x: 93.0, y: 14.0 }]
+    bend(mut out, 93.0, 60.0, 93.0, 72.0, 134.0, 92.0, 134.0, 136.0)
+    bend(mut out, 134.0, 136.0, 134.0, 174.0, 107.0, 196.0, 75.0, 196.0)
+    bend(mut out, 75.0, 196.0, 43.0, 196.0, 16.0, 174.0, 16.0, 136.0)
+    bend(mut out, 16.0, 136.0, 16.0, 92.0, 57.0, 72.0, 57.0, 60.0)
+    out
+}
+
+/// A Bézier curve from `a` to `d`, in short straight steps.
+priv fn bend(mut out: Vec<Point>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) {
+    for i in 0..25 {
+        let t = i.to_f64() / 24.0
+        let u = 1.0 - t
+        let p = u * u * u
+        let q = 3.0 * u * u * t
+        let r = 3.0 * u * t * t
+        let s = t * t * t
+        out.push(Point { x: p * ax + q * bx + r * cx + s * dx, y: p * ay + q * by + r * cy + s * dy })
+    }
+}
+
+/// The highest and the lowest y of `outline` at each of `count` upright lines, one point apart from `from`; both
+/// 0 where it isn't. The flask is crossed twice by any of them, so that's all it takes to fill it.
+pub fn spans(outline: Vec<Point>, from: f64, count: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = [(0.0, 0.0) for _ in 0..count]
+    for i in 0..outline.len() {
+        let a = outline[i]
+        let b = outline[(i + 1) % outline.len()]
+        // The lines this edge crosses: from its left end, included, to its right one, which is of the next edge.
+        let first = std.num.max(std.f64.ceil(std.num.min(a.x, b.x) - from), 0.0).to_u64()
+        let end = std.num.max(std.f64.ceil(std.num.max(a.x, b.x) - from), 0.0).to_u64()
+        for n in first..std.num.min(end, count) {
+            let y = a.y + (b.y - a.y) * (from + n.to_f64() - a.x) / (b.x - a.x)
+            let (top, bottom) = out[n]
+            out[n] = if bottom == 0.0 { (y, y) } else { (std.num.min(top, y), std.num.max(bottom, y)) }
+        }
+    }
+    out
+}
+
+/// Where the surface is for a flask filled to `level`, from 0 to 1, with a small wave. `sway` is how much of
+/// a sway is still to come: it goes round once for each whole one, swells in the middle and tips to a side and
+/// then to the other. At any whole number it's the same still wave, so that one more never makes it jump.
+pub fn surface_at(x: f64, level: f64, sway: f64) -> f64 {
+    let turn = sway * 2.0 * std.f64.PI
+    let swell = std.f64.sin(sway * std.f64.PI)
+    let rough = 1.0 + 1.3 * swell * swell
+    let tip = -5.5 * std.f64.sin(turn) * (x - 75.0) / 59.0
+    FLASK_BOTTOM - (FLASK_BOTTOM - FLASK_TOP - 34.0) * level + rough * (2.6 * std.f64.sin(x / 11.0 + turn) + 1.2 * std.f64.sin(x / 5.0 + 1.0 + 2.0 * turn)) + tip
+}
+
+/// The part of a stroke through `points` drawn when it's `done`, from 0 to 1: a quad for each straight piece,
+/// thinner at its ends as a brush leaves it.
+pub fn stroke(points: [Point], done: f64, thick: f64) -> Vec<Vec<Point>> {
+    let long = 0.0
+    for i in 1..points.len { long += far(points[i - 1], points[i]) }
+    let left = long * done
+    let out: Vec<Vec<Point>> = []
+    for i in 1..points.len {
+        let (a, b) = (points[i - 1], points[i])
+        let len = far(a, b)
+        if left <= 0.0 || len == 0.0 { break }
+        let t = std.num.min(left / len, 1.0)
+        let (dx, dy) = ((b.x - a.x) / len, (b.y - a.y) / len)
+        let end = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+        let near = thick * (if i == 1 { 0.35 } else { 0.5 })
+        let tip = thick * (if i + 1 == points.len { 0.3 } else { 0.5 })
+        out.push([
+            Point { x: a.x - dy * near, y: a.y + dx * near }, Point { x: end.x - dy * tip, y: end.y + dx * tip }
+            Point { x: end.x + dy * tip, y: end.y - dx * tip }, Point { x: a.x + dy * near, y: a.y - dx * near }
+        ])
+        left -= len
+    }
+    out
+}
+
+priv fn far(a: Point, b: Point) -> f64 { std.f64.hypot(b.x - a.x, b.y - a.y) }

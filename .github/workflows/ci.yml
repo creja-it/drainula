@@ -23,6 +23,10 @@ jobs:
         with:
           path: ~/.cache/blood/v1/pkgs
           key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
+      - name: Scripts parse, and the release rehearsal runs
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          sh scripts/release.sh --dry-run
       - name: Install Blood
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"

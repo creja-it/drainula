@@ -3,7 +3,9 @@
 namespace drainula.window
 
 /// `$1` is a folder only for this, `$2` which program, `$3` where it is, `$4` the instructions, `$5` the schema.
-/// The request comes in from a file: the list of what is running shows arguments to anybody.
+/// `$6` the folders where programs are. The request comes in from a file: the list of what is running shows
+/// arguments to anybody. What it writes goes through `head` and `tail`, so that however much it is, only so much
+/// gets to the disk: the beginning of its answer, and the end of what it complains of.
 ///
 /// Claude Code: no tools, none of the owner's MCP servers, settings, instructions, hooks or skills, and nothing
 /// kept. Codex has no such switch for everything: its shell is taken away with `shell_tool` and `unified_exec`,
@@ -11,11 +13,11 @@ namespace drainula.window
 /// refuses to start, which is better than starting with a shell.
 priv const ASK: str = """
     mkdir "$$1/empty" && cd "$$1/empty" || exit 1
-    PATH="$$(dirname "$$3"):$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    PATH=$$6
     export PATH
-    case $$2 in
+    ask() { case $$2 in
       claude)
-        exec "$$3" -p --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence \\
+        "$$3" -p --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence \\
           --system-prompt "$$4" --output-format json --json-schema "$$5" ;;
       codex)
         printf '%s' "$$5" >../schema.json
@@ -27,15 +29,44 @@ priv const ASK: str = """
           --output-schema ../schema.json -o ../answer - >/dev/null
         code=$$?
         [ -f ../answer ] && cat ../answer
-        exit $$code ;;
-    esac
+        return $$code ;;
+    esac; }
+    { { { ask "$$@"; echo $$? >../code; } 2>&4 | head -c "$$7" >&3; } 4>&1 | tail -c 32768 >&2; } 3>&1
+    exit "$$(cat ../code || echo 1)"
 
     """
 
-/// An app opened from the Finder gets a short PATH, so the usual places are looked in too.
-pub fn find_agents(home: str, path: str) -> Vec<Agent> needs { std.sys.Fs } {
-    let dirs: Vec<str> = ["$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "$home/.claude/local", "$home/.bun/bin", "$home/.volta/bin", "$home/.npm-global/bin"]
-    for d in path.split(":") { if d.starts_with("/") { dirs.push(d.clone()) } }
+/// More than this is no answer to a few words, in bytes. A real one has a few thousand.
+priv const MOST: u64 = 262_144
+
+/// Where programs are looked for: those of the owner's own PATH first. An app opened from the Finder gets a short
+/// one, without what a terminal adds to it, so the usual places come after. `claude` and `codex` may be scripts
+/// for a Node that only a version manager knows, so its places are here too.
+pub fn tool_dirs(home: str, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = [d.clone() for d in path.split(":") if d.starts_with("/")]
+    let usual: Vec<str> = [
+        "$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "$home/.claude/local", "$home/.bun/bin", "$home/.volta/bin", "$home/.npm-global/bin"
+        "$home/.local/share/mise/shims", "$home/.asdf/shims", "$home/Library/pnpm", "$home/.local/share/fnm/aliases/default/bin", "$home/Library/Application Support/fnm/aliases/default/bin"
+    ]
+    let nvm = "$home/.nvm/versions/node"
+    let versions: Vec<str> = []
+    try { for e in std.sys.Fs.list(nvm)? { versions.push(e.name.clone()) } } catch { std.sys.IoError { .. } => {} }
+    versions.sort_by { (a: str, b: str) -> Ordering => version_rank(b).cmp(version_rank(a)) }
+    for v in versions { usual.push("$nvm/$v/bin") }
+    for d in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] { usual.push(d.clone()) }
+    for d in usual { if !dirs.contains(d) { dirs.push(d.clone()) } }
+    dirs
+}
+
+/// `v22.14.0` as a number that grows with it.
+priv fn version_rank(name: str) -> u64 {
+    let parts = name.replace("v", "").split(".")
+    let n: u64 = 0
+    for i in 0..3 { n = n * 100_000 + std.num.min(if i < parts.len() { std.num.parse_u64(parts[i]) ?? 0 } else { 0 }, 99_999) }
+    n
+}
+
+pub fn find_agents(dirs: Vec<str>) -> Vec<Agent> needs { std.sys.Fs } {
     let found: Vec<Agent> = []
     for kind in [AgentKind.Claude, AgentKind.Codex] {
         for d in dirs {
@@ -52,7 +83,7 @@ pub struct Talk { job: Job, text: str = "" }
 /// Makes what is running the same as what the state says: starts what was asked, hears it, and stops it as soon
 /// as nobody waits for it any more.
 pub fn tend(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    if !s.ai.sought { s.ai.found(find_agents(s.home, std.sys.Env.var("PATH") ?? "")) }
+    if !s.ai.sought { s.ai.found(find_agents(tool_dirs(s.home, std.sys.Env.var("PATH") ?? ""))) }
     s.ai_waited()
     let request = std.mem.replace(mut s.ai.outgoing, .None)
     let out = std.mem.replace(mut talk, .None)
@@ -60,21 +91,52 @@ pub fn tend(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) nee
     if request is .Some(text) && s.ai.thinking() {
         count += 1
         let a = s.ai.agents[s.ai.chosen]
-        let args: Vec<str> = ["-c", ASK, "sh", "$desk/$count", a.kind.program(), a.path.clone(), drainula.AI_INSTRUCTIONS, drainula.AI_SCHEMA.trim()]
+        // The Node that came with the program, if there's one next to it, before any other.
+        let path = "${std.path.parent(a.path) ?? "/usr/bin"}:${std.text.join(tool_dirs(s.home, std.sys.Env.var("PATH") ?? ""), ":")}"
+        let args: Vec<str> = ["-c", ASK, "sh", "$desk/$count", a.kind.program(), a.path.clone(), drainula.AI_INSTRUCTIONS, drainula.AI_SCHEMA.trim(), path, "$MOST"]
         if start("/bin/sh", desk, count, args, text) is .Some(job) { talk = .Some(Talk { job }) }
         else { s.ai_answered(CANT_RUN, "", "It couldn't be started.") }
         return
     }
     let .Some(t) = out else { return }
+    // Codex writes its answer in a file by itself.
+    if t.job.size_of("out") >= MOST || t.job.size_of("answer") >= MOST {
+        hang_up(t)
+        s.ai.step = .Failed { how: .Unreadable, said: "It wrote far more than an answer." }
+        return
+    }
     let heard = t.job.listen()
     for text in heard.lines { t.text.push("$text\n") }
     if heard.code is .Some(code) {
+        let said = std.text.join(t.job.complaints(), "\n")
         let _ = sweep(t.job.dir)
-        s.ai_answered(code, t.text, heard.said)
+        s.ai_answered(code, t.text, said)
     } else { talk = .Some(t) }
 }
 
-pub fn hang_up(t: Talk) needs { std.sys.Fs, std.sys.Process } {
-    t.job.stop()
-    let _ = sweep(t.job.dir)
+/// Ends the talk and takes its folder away, without waiting: a program may take its time to stop, or not want
+/// to. `desk` goes too, when the window is closing.
+pub fn hang_up(t: Talk, desk: str = "") needs { std.sys.Process } {
+    let _ = attempt("/bin/sh", ["-c", HANG_UP, "sh", t.job.dir.clone(), t.job.pid.clone(), if desk.is_empty() { t.job.dir.clone() } else { desk.clone() }])
 }
+
+/// `$1` is the folder of the job, `$2` its group, `$3` what to take away at the end. In the background, and in a
+/// group of its own: it must outlive the window. It asks first, and after two seconds it kills. As in `STOP`, the
+/// number might be somebody else's: the leader must be the shell that writes in `$1`, and later at least one of
+/// those seen in the group must still be there, with the time it started at.
+priv const HANG_UP: str = """
+    set -m
+    {
+      trap '' HUP
+      members() { ps -axo pgid=,pid=,lstart= | awk -v g="$$1" '$$1 == g'; }
+      ours() { now=$$(members "$$1"); [ -n "$$now" ] && printf '%s\n' "$$now" | grep -qxF -- "$$seen" && seen=$$now; }
+      if [ ! -e "$$1/end" ] && ps -o command= -p "$$2" | grep -qF -- "$$1"; then
+        seen=$$(members "$$2")
+        kill -TERM -- "-$$2"
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ours "$$2" || break; sleep 0.1; done
+        if ours "$$2"; then kill -KILL -- "-$$2"; for i in 1 2 3 4 5 6 7 8 9 10; do ours "$$2" || break; sleep 0.1; done; fi
+      fi
+      rm -rf -- "$$3"
+    } >/dev/null 2>&1 </dev/null &
+
+    """

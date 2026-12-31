@@ -284,6 +284,12 @@ priv fn hear(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) ne
     }
 }
 
+/// Whoever stops a program takes its folder away a little later.
+priv fn gone(path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    for _ in 0..80 { if !(std.sys.Fs.exists(path) ?? true) { return true }; let _ = attempt("/bin/sleep", ["0.05"]) }
+    false
+}
+
 priv fn step_told(s: State) -> str {
     match s.ai.step { .Asked { options, .. } => "asked ${options.len()}", .Failed { how, .. } => "$how", .Review => "${s.ai.rows.len()} rows, ${s.ai.ticked()} on, ${s.ai.left.len()} left out", _ => "?" }
 }
@@ -293,7 +299,8 @@ test "a fake claude and a fake codex, through the script that starts the real on
         let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => std.sys.Fs.resolve("fixtures")? }
         for (play, want) in [
             ("good", "3 rows, 3 on, 0 left out"), ("fenced", "1 rows, 1 on, 0 left out"), ("question", "asked 2"), ("refused", "1 rows, 1 on, 3 left out"), ("loose", "3 rows, 1 on, 0 left out"), ("further", "2 rows, 2 on, 0 left out")
-            ("nothing", "0 rows, 0 on, 0 left out"), ("nonsense", "Trouble.Unreadable"), ("empty", "Trouble.Unreadable"), ("signedout", "Trouble.SignedOut"), ("quota", "Trouble.NoQuota"), ("error", "Trouble.Stopped"),
+            ("nothing", "0 rows, 0 on, 0 left out"), ("nonsense", "Trouble.Unreadable"), ("empty", "Trouble.Unreadable"), ("signedout", "Trouble.SignedOut"), ("quota", "Trouble.NoQuota"), ("error", "Trouble.Stopped")
+            ("flood", "Trouble.Unreadable"), ("loud", "Trouble.NoQuota"),
         ] {
             for i in 0..2 {
                 let desk = new_desk()
@@ -309,7 +316,7 @@ test "a fake claude and a fake codex, through the script that starts the real on
                 hear(mut s, mut talk, desk, mut count)
                 if step_told(s) != want { std.sys.Stdio.eprintln("$play $i: ${step_told(s)}") }
                 assert step_told(s) == want
-                assert !(std.sys.Fs.exists("$desk/1") ?? true)
+                assert gone("$desk/1")
                 let _ = sweep(desk)
             }
         }
@@ -347,4 +354,65 @@ test "of all a program complains of, the line that says why is told" {
     s.ai_change(.Ask)
     s.ai_answered(1, "{\"is_error\":true,\"result\":\"Not logged in\"}", "")
     assert s.ai.step == AiStep.Failed { how: .Stopped, said: "It ended with code 1." }
+}
+
+/// The program that stands in for Claude Code, playing `play`, and somebody who asks it.
+priv fn with_fake(desk: str, play: str, first: str) -> State needs { std.sys.Fs, std.sys.Process } {
+    let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => try { std.sys.Fs.resolve("fixtures")? } catch { std.sys.IoError { .. } => "" } }
+    let s = ready_to_ask()
+    s.home = "$desk/home"
+    s.ai.agents[0].path = "$desk/npm/claude"
+    let _ = attempt("/bin/mkdir", ["-p", "$desk/npm", s.home.clone()])
+    let _ = attempt("/bin/sh", ["-c", "printf '%s\n' \"$$2\" \"FAKE_AI=$$3 FAKE_HOME='$$4' exec '$$5/claude' \\\"\\$$@\\\"\" >\"$$1\" && chmod +x \"$$1\"", "sh", s.ai.agents[0].path.clone(), first.clone(), play.clone(), desk.clone(), here])
+    s
+}
+
+test "a program deaf to being stopped is killed, and nobody waits for it meanwhile" {
+    provide { std.sys.Host } {
+        for closing in [false, true] {
+            let desk = new_desk()
+            let s = with_fake(desk, "stubborn", "#!/bin/sh")
+            let talk: Option<Talk> = .None
+            let count: u64 = 0
+            s.ai_change(.Ask)
+            for _ in 0..100 { tend(mut s, mut talk, desk, mut count); if std.sys.Fs.exists("$desk/1/late/more") ?? false { break }; let _ = attempt("/bin/sleep", ["0.05"]) }
+            let pid = (std.sys.Fs.read_text("$desk/pid") ?? "").trim().clone()
+            assert !pid.is_empty() && attempt("/bin/kill", ["-0", pid.clone()]) is .Some(_)
+            let place = "$desk/1"
+            if closing { place = desk.clone(); if talk is .Some(t) { hang_up(t, desk) } }
+            else { s.ai_change(.Stop); tend(mut s, mut talk, desk, mut count) }
+            // It's still there: it was only asked, and the window has gone on.
+            assert attempt("/bin/kill", ["-0", pid.clone()]) is .Some(_)
+            assert gone(place) && attempt("/bin/kill", ["-0", pid.clone()]) is .None
+            let _ = attempt("/bin/sleep", ["0.2"])
+            assert gone(place)
+            let _ = sweep(desk)
+        }
+    }
+}
+
+test "a program that is a script for a Node only nvm knows still runs, and without any it's said" {
+    provide { std.sys.Host } {
+        let desk = new_desk()
+        let s = with_fake(desk, "good", "#!/usr/bin/env drainula-node")
+        let nvm = "${s.home}/.nvm/versions/node"
+        let talk: Option<Talk> = .None
+        let count: u64 = 0
+        s.ai_change(.Ask)
+        hear(mut s, mut talk, desk, mut count)
+        assert s.ai.step is .Failed { how, said } && how is .NoNode && said.contains("drainula-node")
+        for v in ["v9.1.0", "v22.4.0", "v22.14.0"] { let _ = attempt("/bin/mkdir", ["-p", "$nvm/$v/bin"]) }
+        std.sys.write_text("$nvm/v22.14.0/bin/drainula-node", "#!/bin/sh\nexec /bin/sh \"$$@\"\n")?
+        let _ = attempt("/bin/chmod", ["+x", "$nvm/v22.14.0/bin/drainula-node"])
+        s.ai_change(.Ask)
+        hear(mut s, mut talk, desk, mut count)
+        assert s.ai.step is .Review && s.ai.rows.len() == 3
+        // The owner's own PATH comes first, then the usual places, and of nvm the newest.
+        let dirs = tool_dirs(s.home, "/mine/bin:relative:/usr/bin:/bin")
+        assert dirs[0] == "/mine/bin" && !dirs.contains("relative") && dirs.contains("/opt/homebrew/bin")
+        assert [d.clone() for d in dirs if d.starts_with(nvm)] == ["$nvm/v22.14.0/bin", "$nvm/v22.4.0/bin", "$nvm/v9.1.0/bin"]
+        let _ = attempt("/bin/cp", [s.ai.agents[0].path.clone(), "$nvm/v22.14.0/bin/codex"])
+        assert find_agents([d.clone() for d in dirs if d.starts_with(nvm)]) == [Agent { kind: .Codex, path: "$nvm/v22.14.0/bin/codex" }]
+        let _ = sweep(desk)
+    }
 }

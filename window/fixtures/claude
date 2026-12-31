@@ -2,6 +2,7 @@
 # Stands in for `claude`, and for `codex` through the script with that name, to try the window without asking
 # anybody. FAKE_AI is what to play; the file $FAKE_HOME/ai, if there, wins over it.
 #   good fenced question refused loose further nothing nonsense empty signedout quota error silence slow
+#   flood loud stubborn  (never ending on its output, on its errors, and deaf to being asked to stop)
 # It refuses to play without the arguments that take everything away from the real one, and leaves what it
 # was sent in $FAKE_HOME/asked.
 set -u
@@ -59,5 +60,8 @@ Enjoy!";;
   signedout) if [ "$me" = codex ]; then fails "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"; else fails "Not logged in · Please run /login"; fi;;
   quota) fails "You've hit your usage limit · resets 3pm";;
   error) echo "dyld: Library not loaded" >&2; exit 134;;
+  flood) trap '' PIPE; while :; do echo "$acme$acme$acme$acme$acme$acme$acme$acme" 2>/dev/null >>"${out:-/dev/stdout}"; done;;
+  loud) i=0; while [ $i -lt 4000 ]; do echo "warning $i: $acme" >&2; i=$((i + 1)); done; fails "You've hit your usage limit · resets 3pm";;
+  stubborn) trap '' TERM HUP INT PIPE; sh -c 'echo $PPID' >"$FAKE_HOME/pid"; while :; do mkdir -p ../late 2>/dev/null; echo x >>../late/more 2>/dev/null; sleep 0.05; done;;
   silence) while :; do sleep 1; done;;
 esac

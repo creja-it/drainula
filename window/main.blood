@@ -51,10 +51,10 @@ pub fn main() -> u8 {
         }
         // The removal it's on ends by itself, and no other begins; what only reads is of no use to anybody now.
         if w.scan is .Some(job) { job.stop() }
-        if w.talk is .Some(t) { hang_up(t) }
         if s.busy is .Some(.Settings) || s.busy is .Some(.History) { if w.errand is .Some(job) { job.stop() } }
         if s.drain.running() { let _ = write_halfway(s.drain) }
-        let _ = sweep(w.desk)
+        // Something may still write there: who stops it takes the folder away, after.
+        if w.talk is .Some(t) { hang_up(t, w.desk) } else { let _ = sweep(w.desk) }
         0
     }
 }

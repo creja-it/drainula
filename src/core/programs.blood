@@ -91,32 +91,61 @@ pub fn read_folders(text: str) -> Map<u64, str> {
     all
 }
 
-/// The folders programs work in and the files they run from, each once and in order, from what
-/// `lsof` printed with `LSOF`. `me` and what it started don't count: we work there because we're looking.
-pub fn read_open_paths(text: str, me: u64) -> Vec<str> {
-    let seen: Set<str> = Set.new<str>()
-    let ours = true
+/// The folders programs work in and the files they run from, taken from what `lsof` prints with `LSOF`
+/// while it prints it: it's megabytes, most of them the same libraries again and again.
+pub struct Opens {
+    /// It and what it started don't count: we work there because we're looking.
+    me: u64
+    ours: bool = true
+    /// The beginning of a line whose end hasn't come yet.
+    rest: std.bytes.Bytes
+    seen: Set<str>
+}
+
+pub fn Opens.new(me: u64) -> Opens { Opens { me, rest: std.bytes.Bytes.new(), seen: Set.new<str>() } }
+
+/// The next piece, wherever it was cut.
+pub fn Opens.hear(mut o: Opens, piece: [u8]) {
     let at: u64 = 0
-    let bytes: [u8] = text
-    while at < bytes.len() {
-        // There are tens of thousands of lines, most of them the same libraries again and again.
-        let end = bytes.find_byte(at, bytes.len(), '\n')
-        let kind = bytes[at]
-        if kind == 'p' { ours = (number(text[at + 1..end]) ?? me) == me }
-        else if kind == 'R' { if (number(text[at + 1..end]) ?? me) == me { ours = true } }
-        else if kind == 'n' && !ours && end > at + 1 && bytes[at + 1] == '/' {
-            let path = text[at + 1..end]
-            if !seen.contains(path) { seen.insert(path.clone()) }
+    while at < piece.len() {
+        let end = piece.find_byte(at, piece.len(), '\n')
+        if end == piece.len() {
+            o.rest.push_bytes(piece[at..end])
+            return
         }
+        if o.rest.len() > 0 {
+            o.rest.push_bytes(piece[at..end])
+            let line = std.mem.replace(mut o.rest, std.bytes.Bytes.new())
+            o.hear_line(line.view_of())
+        } else { o.hear_line(piece[at..end]) }
         at = end + 1
     }
+}
+
+priv fn Opens.hear_line(mut o: Opens, line: [u8]) {
+    if line.len() < 2 { return }
+    let kind = line[0]
+    if kind == 'n' {
+        if o.ours || line[1] != '/' { return }
+        let path = std.text.from_utf8_lossy(line[1..])
+        if !o.seen.contains(path) { o.seen.insert(path) }
+        return
+    }
+    if kind != 'p' && kind != 'R' { return }
+    let mine = (number(std.text.from_utf8_lossy(line[1..])) ?? o.me) == o.me
+    // A program comes with its pid first, and then its parent's.
+    o.ours = if kind == 'p' { mine } else { o.ours || mine }
+}
+
+/// Each once and in order.
+pub fn Opens.paths(o: Opens) -> Vec<str> {
     let all: Vec<str> = []
-    for path in seen.items_view() { all.push(fold(unescape(path))) }
+    for path in o.seen.items_view() { all.push(fold(unescape(path))) }
     all.sort()
     all
 }
 
-/// Whether one of `paths`, from `read_open_paths`, is `folder` or something under it.
+/// Whether one of `paths`, from `Opens.paths`, is `folder` or something under it.
 pub fn is_open_inside(paths: Vec<str>, folder: str) -> bool {
     let f = fold(folder)
     if f.is_empty() { return false }

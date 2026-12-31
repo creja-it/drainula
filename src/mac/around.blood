@@ -19,7 +19,7 @@ pub struct Around {
     /// Where the programs that may be finds are working.
     pub folders: Map<u64, str>
     pub talks: Option<Vec<Connection>> = .None
-    /// The folders programs work in and the files they run from, as `read_open_paths` gives them.
+    /// The folders programs work in and the files they run from, as `Opens.paths` gives them.
     pub open: Option<Vec<str>> = .None
     /// The folders T3 Code's threads are using. `.None` when it's there and couldn't say.
     pub threads: Option<Vec<str>> = .None
@@ -88,7 +88,9 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
 /// What programs have open; empty when `lsof` couldn't say. It says no to a program of the system and
 /// goes on, so its status means little.
 pub fn ask_open(a: Around) -> Vec<str> needs { std.sys.Process } {
-    read_open_paths(ask(a.env, "/", "lsof", LSOF, 30).out, std.sys.Process.pid().to_u64())
+    let all = Opens.new(std.sys.Process.pid().to_u64())
+    let whole = ask_in_pieces(a.env, "lsof", LSOF, 30, { piece => all.hear(piece) })
+    if whole { all.paths() } else { [] }
 }
 
 pub fn know_running(mut a: Around, move r: Running) {

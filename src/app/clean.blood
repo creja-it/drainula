@@ -94,9 +94,33 @@ priv fn about(id: str) -> About {
     else { .Nothing }
 }
 
-priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } {
+/// Asks again, for each thing, what its judgement needs and nothing else. What wasn't asked stays
+/// `.None`, as when nobody could answer: if a judgement used it after all, nothing would go by it.
+priv fn look_now(home: str, it: About) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } {
     let (config, _) = load_config(home)?
-    look_around(home, config)
+    let a = settle(home, config)
+    match it {
+        .Program { .. } => {
+            let running = ask_running(a)
+            know_running(mut a, move running)
+        }
+        .Simulator => {
+            let running = ask_programs(a)
+            know_running(mut a, move running)
+        }
+        .Worktree { .. } => {
+            let (open, threads) = all { ask_open(a), t3_folders(a.env, a.home) }
+            know_open(mut a, move open)
+            know_threads(mut a, move threads)
+        }
+        .Build { .. } | .Cache => {
+            let (running, open) = all { ask_programs(a), ask_open(a) }
+            know_running(mut a, move running)
+            know_open(mut a, move open)
+        }
+        .Nothing => {}
+    }
+    a
 }
 
 /// Looks for the find with this id as the scan would, and at nothing the scan wouldn't look at.
@@ -134,7 +158,7 @@ priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, s
 /// From the judgement to the end, for one thing. What comes back is its last line.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     let it = about(w.id)
-    let a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
+    let a = try { look_now(home, it)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
     let .Some(l) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
     let no = refusal(l, w.looked)
     if !no.is_empty() { return ending_line(NOT_TOUCHED, l, no, 0, 0) }
@@ -159,7 +183,7 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
     }
     if is_tree || w.id.starts_with(BUILD_ID) {
-        a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
+        a = try { look_now(home, it)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
         let .Some(again) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
         l = again
         no = refusal(l, w.looked)

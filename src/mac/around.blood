@@ -26,17 +26,6 @@ pub struct Around {
     pub warnings: Vec<str> = []
 }
 
-/// Everything there is to know. The scan asks the same questions, but doesn't wait for all of them
-/// before it tells the first finds.
-pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, Disk } {
-    let a = settle(home_path, config)
-    let (running, open, threads) = all { ask_running(a), ask_open(a), t3_folders(a.env, a.home) }
-    know_running(mut a, move running)
-    know_open(mut a, move open)
-    know_threads(mut a, move threads)
-    a
-}
-
 /// What is known without asking any program.
 pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)

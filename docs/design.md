@@ -169,7 +169,7 @@ With `--json` the other commands print one object: `{"ok":false,"error":"..."}` 
 
 ## Cleaning
 
-`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks.
+`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks. It asks the Mac only what the judgement of that kind of thing uses; what it didn't ask counts as a question that failed, never as a no.
 What is `look` is refused too, unless its id comes after `--looked`: someone saw the reason and chose it. So a find that could go at the scan and now needs a look is left alone.
 It never takes a path that isn't an id the scan would give now: worktrees and build folders are looked for by the scan's own walk, once for each `clean`, and the id must match to the letter.
 What is measured first (worktrees and build folders, it may take minutes) is judged a second time after.

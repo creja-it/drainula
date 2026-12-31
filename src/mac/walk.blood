@@ -107,6 +107,8 @@ priv fn is_own_disk(path: str) -> bool needs { Disk } {
 /// repository is: one without that is a submodule's, whatever it's called. `.None` when the repository
 /// is on a disk that isn't of this Mac and doesn't answer: nothing else can be asked about it.
 pub fn git_file_of(env: Vec<str>, far: Vec<str>, folder: str) -> Option<GitFile> needs { std.sys.Process, std.sys.Fs } {
+    // Anything else could wait for ever: a pipe does, until somebody writes in it.
+    if !(try { std.sys.Fs.stat("$folder/.git")?.kind is .File } catch { std.sys.IoError { .. } => false }) { return .Some(.Unreadable) }
     let said = read_git_file(text_of("$folder/.git"), folder)
     let dir = match said { .Worktree(d) | .Main(d) => d.clone(), .Submodule | .Unreadable => return .Some(said.clone()) }
     let there = is_there_in_time(env, far, dir)

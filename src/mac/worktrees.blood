@@ -402,6 +402,8 @@ priv const READABLE: u64 = 64000000
 priv fn is_same_file(file: str, other: str) -> Option<bool> needs { std.sys.Fs } {
     let one = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => return .None }
     if one.kind is .Symlink { return .Some(true) }
+    // Reading a pipe would wait for somebody to write in it.
+    if !(one.kind is .File) { return .Some(false) }
     if other.is_empty() { return .Some(false) }
     let two = try { std.sys.Fs.stat(other)? } catch { std.sys.IoError { .. } => return .Some(false) }
     if !(two.kind is .File) || one.len != two.len || one.len > READABLE { return .Some(false) }

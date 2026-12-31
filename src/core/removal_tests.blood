@@ -48,6 +48,6 @@ test "branches in use" {
     assert is_checked_out(list, "main") && !is_checked_out(list, "mai") && !is_checked_out(list, "")
 }
 
-test "files git was told not to look at" {
+test "files no git status tells about, before removing" {
     assert unwatched_files("H a\0h b c\0S d\0s e\0M f\0") == ["b c", "d", "e"]
 }

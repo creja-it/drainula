@@ -2,13 +2,13 @@
 namespace drainula
 
 /// The finds about all caches but the build folders of projects.
-pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs } {
+pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<Line> = []
     for c in plain_caches() {
         for f in c.folders {
             let path = "${a.home}/$f"
             if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
-            else if !(is_there(path) is .Some(yes) && yes) { continue }
+            else if !(is_there_in_time(a.env, path) is .Some(yes) && yes) { continue }
             let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
             let name = "${c.title}${if c.folders.len() > 1 { " ${last_name(f)}" } else { "" }}"
             all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, path, c.apps, c.signs)))
@@ -33,7 +33,7 @@ priv fn cache_line(id: str, name: str, path: str, verdict: Verdict, by_builds: b
     found_line(CACHE, id, name, path, judge_cache(verdict, by_builds, f))
 }
 
-priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { std.sys.Process, std.sys.Fs } {
+priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { std.sys.Process, std.sys.Fs, Disk } {
     let real = real_path_of(a, path)
     let f = CacheFacts { kept: a.config.keep_caches.contains(name), too_wide: is_too_wide(real, a.home, a.looks), building: a.building, known: a.programs is .Some(_) && a.open is .Some(_) }
     if a.is_busy(real) is .Some(busy) && busy { f.in_use = true }
@@ -45,19 +45,26 @@ priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<
 }
 
 /// A version may be a single file, where nobody can work.
-priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } {
     let is_file = try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
     if is_file { std.sys.Fs.resolve(path) ?? path.clone() } else { real_path(a.env, path) }
 }
 
-/// The find about the build folder at `path`. `.None` unless git ignores it and tracks nothing in it:
-/// some projects keep their sources in `build`.
-pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs } {
+/// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
+/// sources in `build`.
+priv fn is_only_built(a: Around, path: str) -> bool needs { std.sys.Process } {
     let project = folder_of(path)
     let name = last_name(path)
-    if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return .None }
+    if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
     let tracked = ask_git(a.env, project, ["ls-files", "-z", "--", name.clone()], 20)
-    if !tracked.ok || !tracked.out.is_empty() { return .None }
+    tracked.ok && tracked.out.is_empty()
+}
+
+/// The find about the build folder at `path`, if it's one.
+pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let project = folder_of(path)
+    let name = last_name(path)
+    if !is_only_built(a, path) { return .None }
     let f = cache_facts(a, PROJECT_BUILDS, path, [], [])
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
@@ -65,4 +72,7 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
 }
 
 /// Free and total bytes of the disk the home is on.
-pub fn disk_of(a: Around) -> Option<(u64, u64)> needs { std.sys.Process } { read_df(ask(a.env, "/", "df", ["-kP", a.home.clone()], 10).out) }
+pub fn disk_of(a: Around) -> Option<(u64, u64)> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(a.home) { return Disk.space(a.home) }
+    read_df(ask(a.env, "/", "df", ["-kP", a.home.clone()], 10).out)
+}

@@ -1,80 +1,138 @@
 /// `drainula scan`: says what could go and why, and touches nothing.
 namespace drainula
 
-/// Tells lines as they come. Several tasks tell at once, and a line must come out whole.
-@derive(Copy)
-priv struct Teller { json: bool, steps: bool }
-
-priv fn Teller.tell(t: Teller, l: Line) needs { std.sys.Stdio } {
-    if t.json { out(write_line(l)) }
-    else if t.steps && l.t == "step" { std.sys.Stdio.eprintln("${l.why}...") }
+/// What has been said so far. Several tasks speak at once, and a line must come out whole.
+priv struct Told {
+    json: bool
+    steps: bool
+    /// Everything said, for the summary; empty when it's told in JSON.
+    lines: Vec<Line> = []
+    /// The finds to measure, once all are told: reading the disk for them sooner would make the others wait.
+    wishes: Vec<Wish> = []
+    /// Sizes of build folders, which aren't finds until it's known that they're big.
+    builds: Map<str, Line>
 }
 
-pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+priv fn Told.say(mut told: Told, l: Line) needs { std.sys.Stdio } {
+    if told.json {
+        out(write_line(l))
+        return
+    }
+    if told.steps && l.t == "step" { std.sys.Stdio.eprintln("${l.why}...") }
+    told.lines.push(l.clone())
+}
+
+priv fn say(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } { told.with { mut all => all.say(l) } }
+
+/// How build folders are called while they're measured.
+priv const BUILD: str = "build:"
+/// They're measured first: whether they're finds depends on it.
+priv const BUILD_RANK: u64 = 0
+
+/// Those that can go are measured before the others.
+priv fn rank_of(verdict: str) -> u64 { if verdict == Verdict.Goes.word() { 1 } else if verdict == Verdict.Look.word() { 2 } else { 3 } }
+
+/// Tells a find that has to be measured.
+priv fn found(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } {
+    told.with { mut all => {
+        all.say(l)
+        all.wishes.push(Wish { id: l.id.clone(), path: l.place.clone(), rank: rank_of(l.verdict) })
+    } }
+}
+
+pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
     if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
     let path = config_path(home)
     // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
     let config = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, "$path: $msg") }
-    let t = Teller { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2) }
-    let told: Vec<Line> = []
+    let told = std.sync.Mutex.new(Told { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2), builds: Map.new<str, Line>() })
+    say(told, step_line("Looking at what is running"))
+    let base = settle(home, config)
+    if disk_of(base) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
 
-    say(t, mut told, step_line("Looking at what is running"))
-    let a = look_around(home, config)
-    if disk_of(a) is .Some((free, total)) { say(t, mut told, disk_line(free, total)) } else { say(t, mut told, warning_line("df couldn't say how much disk is free")) }
-    for w in a.warnings { say(t, mut told, warning_line(w)) }
-    for l in find_programs(a) { say(t, mut told, l) }
-    let (simulators, trouble) = find_simulators(a)
-    for l in simulators { say(t, mut told, l) }
-    if !trouble.is_empty() { say(t, mut told, warning_line(trouble)) }
-
-    say(t, mut told, step_line("Looking at caches"))
-    for l in find_caches(a) { say(t, mut told, l) }
-
-    say(t, mut told, step_line("Looking for worktrees"))
-    let walked = walk(a.looks, agent_folders(a))
-    if walked.closed > 0 { say(t, mut told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
-    let (paths, failed) = list_worktrees(a, walked)
-    for name in failed { say(t, mut told, warning_line("Git couldn't list the worktrees of $name")) }
-    let one = std.sync.Mutex.new(())
-    let worktrees = std.tasks.for_n_bounded(paths.len(), WIDTH) { i =>
-        let l = look_at_worktree(a, paths[i])
-        if l is .Some(found) { one.with { mut _ => t.tell(found) } }
-        l
+    let workers = worker_count()
+    let q = std.sync.Mutex.new(Queue.new())
+    let ready = std.sync.Semaphore.new(0)
+    // One permit for each build folder measured.
+    let built = std.sync.Semaphore.new(0)
+    let _ = all {
+        std.tasks.for_n_unordered(workers, workers) { _ => work(q, ready, workers, base.env) { size => heard(told, built, size) } }
+        {
+            find_all(base, told, q, ready, built)
+            close_queue(q, ready, workers)
+        }
     }
-    for l in worktrees { if l is .Some(found) { told.push(found.clone()) } }
-
-    // Only the big ones are finds, so these are measured before they're told.
-    say(t, mut told, step_line("Looking at the build folders of projects"))
-    let builds = std.tasks.for_n_bounded(walked.builds.len(), WIDTH) { i =>
-        let .Some(l) = look_at_build(a, walked.builds[i]) else { return Vec.new<Line>() }
-        let size = measure(a.env, l.id, l.place)
-        if size.why.is_empty() && size.bytes < PROJECT_FLOOR { return Vec.new<Line>() }
-        l.bytes = size.bytes
-        one.with { mut _ => {
-            t.tell(l)
-            t.tell(size)
-        } }
-        [l, size]
-    }
-    for pair in builds { for l in pair { told.push(l.clone()) } }
-
-    say(t, mut told, step_line("Measuring"))
-    let left: Vec<Line> = []
-    for v in [Verdict.Goes, Verdict.Look, Verdict.Stays] {
-        for l in told { if l.t == "found" && l.kind != RUNNING && l.verdict == v.word() && !l.id.starts_with("cache:$PROJECT_BUILDS:") { left.push(l.clone()) } }
-    }
-    let sizes = std.tasks.for_n_bounded(left.len(), WIDTH) { i =>
-        let size = measure(a.env, left[i].id, left[i].place)
-        one.with { mut _ => t.tell(size) }
-        size
-    }
-    std.sync.Mutex.into_inner(move one)
-    for l in sizes { told.push(l.clone()) }
-    if r.json { out(write_line(done_line())) } else { out(summary(told).trim_end()) }
+    let _ = std.sync.Mutex.into_inner(move q)
+    let told = std.sync.Mutex.into_inner(move told)
+    if r.json { out(write_line(done_line())) } else { out(summary(told.lines).trim_end()) }
     DONE
 }
 
-priv fn say(t: Teller, mut told: Vec<Line>, l: Line) needs { std.sys.Stdio } {
-    t.tell(l)
-    told.push(l.clone())
+/// What to do with a size: a find's is told, a build folder's is kept until it's known to be a find.
+priv fn heard(told: std.sync.Mutex<Told>, built: std.sync.Semaphore, size: Line) needs { std.sys.Stdio } {
+    if size.id.starts_with(BUILD) {
+        told.with { mut all => all.builds.insert(size.id[BUILD.len()..].clone(), size.clone()) }
+        built.release(1)
+        return
+    }
+    say(told, size)
+}
+
+/// Finds everything. Questions that don't depend on each other are asked
+/// together, and a find is told as soon as what it depends on is known.
+priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, built: std.sync.Semaphore) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Disk } {
+    scope {
+        let running = fork { ask_running(base) }
+        let open = fork { ask_open(base) }
+        let threads = fork { t3_folders(base.env, base.home) }
+        let phones = fork { ask_simulators(base) }
+        let trees = fork {
+            let (walked, env) = all { walk(base.looks, agent_folders(base)), with_git_at_hand(base.env) }
+            for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
+            let b = base.clone()
+            b.env = env.clone()
+            (walked, list_worktrees(b, walked), env)
+        }
+
+        let a = base.clone()
+        know_running(mut a, running.join_ok())
+        for l in find_programs(a) { say(told, l) }
+        know_threads(mut a, threads.join_ok())
+        know_open(mut a, open.join_ok())
+        for w in a.warnings { say(told, warning_line(w)) }
+
+        say(told, step_line("Looking at caches"))
+        for l in find_caches(a) { found(told, l) }
+
+        say(told, step_line("Looking for worktrees"))
+        let (walked, listed, env) = trees.join_ok()
+        a.env = env.clone()
+        if walked.closed > 0 { say(told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
+        if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
+        for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
+        std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {
+            if look_with(a, listed.paths[i], listed.pasts.lookup(listed.paths[i])) is .Some(l) { found(told, l) }
+        } }
+
+        let (simulators, trouble) = judge_simulators(a, phones.join_ok())
+        for l in simulators { say(told, l) }
+        if !trouble.is_empty() { say(told, warning_line(trouble)) }
+
+        // Only the big ones are finds, so these are measured before they're told.
+        say(told, step_line("Looking at the build folders of projects"))
+        built.acquire(walked.builds.len())
+        std.tasks.for_n_unordered(walked.builds.len(), WIDTH) { i => {
+            let .Some(size) = told.with { mut all => all.builds.lookup(walked.builds[i]) } else { return }
+            if size.why.is_empty() && size.bytes < PROJECT_FLOOR { return }
+            let .Some(l) = look_at_build(a, walked.builds[i]) else { return }
+            told.with { mut all => {
+                all.say(Line { bytes: size.bytes, ..l.clone() })
+                all.say(Line { id: l.id.clone(), ..size.clone() })
+            } }
+        } }
+
+        say(told, step_line("Measuring"))
+        let wishes = told.with { mut all => std.mem.take(mut all.wishes) }
+        for w in wishes { add_wish(q, ready, w) }
+    }
 }

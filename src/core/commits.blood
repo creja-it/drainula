@@ -1,0 +1,100 @@
+/// Which commits are nowhere else, for all the worktrees of a repository with one question.
+namespace drainula
+
+/// Where the commits of a worktree are.
+@derive(Eq, Show)
+pub struct Past {
+    /// Commits no remote has. When they aren't in a main branch either, those in none of the two.
+    /// `.None` when git couldn't say.
+    pub unpushed: Option<u64>
+    /// The main branch that contains them all, or "".
+    pub merged: str = ""
+}
+
+/// `git log` with this, the commits, and `ALL_BUT_REMOTES` prints a line for each commit no remote
+/// has: its name and its parents', then the main branches that end there.
+pub const LOG: [str; 8] = [
+    "-c", "log.showSignature=false", "log", "--format=%H %P%x00%D", "--decorate=full",
+    "--decorate-refs=refs/heads/main", "--decorate-refs=refs/heads/master", "--decorate-refs=refs/heads/dev*",
+]
+/// The brackets make each a whole name: a plain one would mean everything under it.
+pub const ALL_BUT_REMOTES: [str; 6] = ["--branches=mai[n]", "--branches=maste[r]", "--branches=developmen[t]", "--branches=de[v]", "--not", "--remotes"]
+
+/// The local main branches, in the order git names them.
+priv const LOCAL: [str; 4] = ["dev", "development", "main", "master"]
+
+priv struct Graph { parents: Vec<Vec<u64>> = [], at: Map<str, u64>, ends: Vec<(u64, u64)> = [] }
+
+/// Reads what `git log` printed. `.None` if a line isn't one of those asked for.
+priv fn read_graph(text: str) -> Option<Graph> {
+    let g = Graph { at: Map.new<str, u64>() }
+    let named: Vec<str> = []
+    for line in text.lines() {
+        let .Some(end) = first_at(line, "\0") else { return .None }
+        let names = line[0..end].clone().trim().split(" ")
+        if names[0].len() < 40 { return .None }
+        let here = g.at.len()
+        g.at.insert(names[0].clone(), here)
+        named.push(line[0..end].clone())
+        for label in line[end + 1..].clone().split(", ") {
+            let whole = label.replace("HEAD -> ", "")
+            for i in 0..LOCAL.len() { if whole == "refs/heads/${LOCAL[i]}" { g.ends.push((i, here)) } }
+        }
+    }
+    // A parent that isn't in the list is on a remote.
+    for line in named {
+        let own: Vec<u64> = []
+        let names = line.trim().split(" ")
+        for i in 1..names.len() { if g.at.lookup(names[i]) is .Some(p) { own.push(p) } }
+        g.parents.push(own)
+    }
+    .Some(g)
+}
+
+/// Marks everything that comes before `from`, itself included, and says how many weren't marked yet.
+priv fn mark(g: Graph, from: u64, mut seen: Vec<bool>) -> u64 {
+    if seen[from] { return 0 }
+    seen[from] = true
+    let count: u64 = 1
+    let left: Vec<u64> = [from]
+    while !left.is_empty() {
+        let at = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        for p in g.parents[at] {
+            if seen[p] { continue }
+            seen[p] = true
+            count += 1
+            left.push(p)
+        }
+    }
+    count
+}
+
+/// The past of each of `heads`, from what `git log` printed about all of them. `.None` if it can't be read.
+pub fn read_pasts(text: str, heads: Vec<str>) -> Option<Vec<Past>> {
+    let .Some(g) = read_graph(text) else { return .None }
+    let size = g.parents.len()
+    // What each main branch holds, and what all of them hold together.
+    let any = Vec.filled(size, false)
+    let mains: Vec<(u64, Vec<bool>)> = []
+    for i in 0..LOCAL.len() {
+        for (branch, end) in g.ends {
+            if branch != i { continue }
+            let own = Vec.filled(size, false)
+            let _ = mark(g, end, mut own)
+            let _ = mark(g, end, mut any)
+            mains.push((i, own))
+        }
+    }
+    let all: Vec<Past> = []
+    for head in heads {
+        // Not in the list: a remote has it.
+        let .Some(at) = g.at.lookup(head) else { all.push(Past { unpushed: .Some(0) }); continue }
+        let past = Past { unpushed: .None }
+        for (i, own) in mains { if past.merged.is_empty() && own[at] { past.merged = LOCAL[i].clone() } }
+        let seen = if past.merged.is_empty() { any.clone() } else { Vec.filled(size, false) }
+        past.unpushed = .Some(mark(g, at, mut seen))
+        all.push(past)
+    }
+    .Some(all)
+}

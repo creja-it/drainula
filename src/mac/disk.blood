@@ -100,9 +100,14 @@ pub layer MacDisk: Disk needs { MacCalls, std.os.Libc } {
     }
 
     fn far_folders() -> Vec<str> {
-        let data = std.bytes.Bytes.zeroed(MOUNT_SIZE * 128)
-        let count = try { MacCalls.getfsstat(mut data.slice_mut(0, MOUNT_SIZE * 128), DONT_WAIT)? } catch { std.os.Errno { .. } => 0 }
-        read_far_folders(data.view_of(), std.num.max(count, 0).to_u64())
+        let room: u64 = 16
+        loop {
+            let data = std.bytes.Bytes.zeroed(MOUNT_SIZE * room)
+            let count = try { MacCalls.getfsstat(mut data.slice_mut(0, MOUNT_SIZE * room), DONT_WAIT)?.to_u64() } catch { std.os.Errno { .. } => 0 }
+            // When they fill the room there may be others.
+            if count < room { return read_far_folders(data.view_of(), count) }
+            room *= 2
+        }
     }
 
     fn space(path: str) -> Option<(u64, u64)> {
@@ -159,7 +164,8 @@ priv fn first_link(path: str, far: Vec<str>) -> Option<str> needs { std.sys.Fs }
         let end = if first_at(rest, "/") is .Some(slash) { at + slash } else { path.len() }
         let here = path[0..end].clone()
         for f in far { if is_inside(here, f) { return .None } }
-        let to = try { std.sys.Fs.read_link(here)? } catch { std.sys.IoError { .. } => "" }
+        // Not a link, or nothing there: go on with the next part of the path.
+        let to = std.sys.Fs.read_link(here) ?? ""
         if !to.is_empty() { return .Some(std.path.normalize("${std.path.join(folder_of(here), to)}${path[end..]}")) }
         at = end + 1
     }

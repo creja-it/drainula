@@ -16,8 +16,17 @@ test "lsof, with names it couldn't print" {
 
 test "what is open, but for what we opened ourselves" {
     let text = "p7\nR1\nfcwd\nn/W/Caff\\xc3\\xa8 x\nftxt\nn/bin/x\np8\nR7\nfcwd\nn/bin/x\np5\nR1\nfcwd\nn/mine\np6\nR5\nfcwd\nn/mine/too\np10\nR1\nfcwd\nn/w-other\nftxt\nnpipe\n"
-    let open = read_open_paths(text, 5)
+    let all = Opens.new(5)
+    all.hear(text)
+    let open = all.paths()
     assert open == ["/bin/x", "/w-other", "/w/caffè x"]
+    // Wherever the pieces are cut, it's the same.
+    let bytes: [u8] = text
+    for size in 1..12u64 {
+        let cut = Opens.new(5)
+        for i in 0..(bytes.len() + size - 1) / size { cut.hear(bytes[i * size..std.num.min((i + 1) * size, bytes.len())]) }
+        assert cut.paths() == open
+    }
     assert is_open_inside(open, "/w") && is_open_inside(open, "/W/caffè x") && is_open_inside(open, "/w-other") && is_open_inside(open, "/")
     assert !is_open_inside(open, "/w-o") && !is_open_inside(open, "/mine") && !is_open_inside(open, "/x") && !is_open_inside(open, "") && !is_open_inside([], "/")
 }

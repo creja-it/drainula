@@ -25,18 +25,16 @@ priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<
 pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks, Disk } {
     let w = Walked {}
     let level: Vec<Step> = []
-    let known: Set<str> = Set.new<str>()
-    for p in looks { level.push(Step { path: p.clone(), builds: true }) }
-    for p in agents { level.push(Step { path: p.clone(), builds: false }) }
+    // One folder may be inside another of the list: it's walked by itself, and only once.
+    let roots: Set<str> = Set.new<str>()
+    for p in looks { if roots.insert(p.clone()) { level.push(Step { path: p.clone(), builds: true }) } }
+    for p in agents { if roots.insert(p.clone()) { level.push(Step { path: p.clone(), builds: false }) } }
     for depth in 0..=DEPTH {
-        let now: Vec<Step> = []
-        // One folder may be inside another of the list.
-        for s in level { if known.insert(s.path.clone()) { now.push(s.clone()) } }
-        level = []
+        let now = std.mem.replace(mut level, [])
         let parts = std.tasks.for_n_bounded((now.len() + TOGETHER - 1) / TOGETHER, WIDTH) { k => {
             let buffer = std.bytes.Bytes.zeroed(BUFFER)
             let some: Vec<Seen> = []
-            for i in k * TOGETHER..std.num.min((k + 1) * TOGETHER, now.len()) { some.push(see(now[i], mut buffer)) }
+            for i in k * TOGETHER..std.num.min((k + 1) * TOGETHER, now.len()) { some.push(see(now[i], roots, depth < DEPTH, mut buffer)) }
             some
         } }
         for part in parts { for seen in part {
@@ -44,7 +42,7 @@ pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std
             if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
             for b in seen.builds { w.builds.push(b.clone()) }
             if seen.closed { w.closed += 1 }
-            if depth < DEPTH { for s in seen.next { level.push(s.clone()) } }
+            for s in seen.next { level.push(s.clone()) }
         } }
     }
     w
@@ -55,7 +53,8 @@ priv fn is_closed_to_walks(name: str) -> bool {
     is_rebuilt_folder(name) || is_one_of(fold(name), [".git", "dist", "venv", "vendor", "__pycache__", ".gradle", ".cache", ".turbo", ".build", ".swiftpm", "deriveddata", "carthage", ".pub-cache", ".fvm", ".symlinks", "site-packages"])
 }
 
-priv fn see(at: Step, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Fs, Disk } {
+/// `deeper` when the folders in it will be walked too.
+priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Fs, Disk } {
     let s = Seen { next: [], worktree: "", repository: "", builds: [], closed: false }
     let gone = false
     let .Some(entries) = Disk.list_names(at.path, mut buffer, mut gone) else {
@@ -85,7 +84,7 @@ priv fn see(at: Step, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Fs, D
     }
     for e in entries {
         if inside && wanted.contains(e.name) && !e.is_file && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
-        if e.is_folder && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
+        if deeper && e.is_folder && !is_closed_to_walks(e.name) && !roots.contains("${at.path}/${e.name}") { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
     }
     s
 }

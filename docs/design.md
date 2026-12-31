@@ -156,8 +156,9 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told, while the others are looked for: under 50 MB they aren't finds, and git isn't even asked.
-Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds`, and among sizes, the order changes from one scan to the next.
+**The `size` of a find always comes after its `found`, but not after all of them.** Those that can go are measured first, and one worker begins while finds are still being looked for. After the step `Measuring`, which comes when all are told, the other workers join it, and `look` and `stays` have their turn. Among those with the same verdict the ones that look smaller come first, so most sizes are known early.
+Only `project-builds` are measured before they're told: under 50 MB they aren't finds, and git isn't even asked.
+Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds` the order changes from one scan to the next, and so does the order of the sizes.
 A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.
 
 With `--json` the other commands print one object: `{"ok":false,"error":"..."}` when refused, or `"ok":true` with
@@ -169,14 +170,14 @@ With `--json` the other commands print one object: `{"ok":false,"error":"..."}` 
 
 ## Cleaning
 
-`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks.
+`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks. It asks the Mac only what the judgement of that kind of thing uses; what it didn't ask counts as a question that failed, never as a no.
 What is `look` is refused too, unless its id comes after `--looked`: someone saw the reason and chose it. So a find that could go at the scan and now needs a look is left alone.
 It never takes a path that isn't an id the scan would give now: worktrees and build folders are looked for by the scan's own walk, once for each `clean`, and the id must match to the letter.
 What is measured first (worktrees and build folders, it may take minutes) is judged a second time after.
 
 - **Program:** `SIGTERM`, only if pid, start time and command still match when asked a last time. Never `SIGKILL`: after 10 seconds it says it's still there. Only the program itself is told; if something it had started goes on, `why` says so. A simulator: `xcrun simctl shutdown`.
 - **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. When generated files or lockfiles changed, exactly those are put back first; if git still refuses, something else came in and it stays. The list of those files, the branch and the commit must be the same before and after the judgement.
-  It's refused also when git was told not to look at a file that is there (`--assume-unchanged`, `--skip-worktree`): no `git status` would ever tell. An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
+  An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
 - **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on. It's done by folder handles, from `/` down, so a link put in the way leads nowhere. Folders closed to writing are opened to their owner. What can't be removed is counted and said, and the rest goes.
   A cache that is a link is refused when it leads into a git repository: it would be somebody's project.
 

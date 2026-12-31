@@ -21,8 +21,11 @@ finish() {
   local code=$?
   # Whatever fails here, the rest has to be tidied up too.
   set +e
-  # INT for the one that doesn't listen to TERM.
-  cat "$T"/*/pids 2>/dev/null | while read -r p; do kill -TERM "$p" 2>/dev/null || true; kill -INT "$p" 2>/dev/null || true; done
+  # Many have quit by now, and their pids may be other programs': only what runs from here is asked.
+  # INT for those that don't listen to TERM.
+  cat "$T"/*/pids 2>/dev/null | while read -r p; do
+    for s in TERM INT; do case "$(/bin/ps -ww -o command= -p "$p" 2>/dev/null)" in *"$T/"*) kill -"$s" "$p" 2>/dev/null ;; esac; done
+  done
   mount | grep -F " on $T/" | sed "s/ on .*//" | while read -r d; do hdiutil detach -quiet -force "$d" 2>/dev/null || true; done
   if mount | grep -qF " on $T/"; then echo "a disk image is still mounted in $T" >&2; exit 1; fi
   chflags -R nouchg "$T" 2>/dev/null || true
@@ -51,10 +54,21 @@ safe || { echo "this isn't a made-up home: not starting" >&2; exit 2; }
 
 # ---- the wrappers -------------------------------------------------------------------------------
 S="$T/shims"; GIT=$(command -v git)
+cat > "$T/hook.sh" <<P
+# In the home that asks, hooks/NAME runs, once, just before the question it's about. It may leave
+# another for the next time.
+hook() {
+  local h="\${HOME%/home}/hooks"
+  [ -e "\$h/\$1" ] || return 0
+  mv "\$h/\$1" "\$h/ran-\$1"
+  PATH="\${PATH#$S:}" /bin/bash "\$h/ran-\$1" >/dev/null 2>&1
+}
+P
 cat > "$S/ps" <<P
 #!/bin/bash
 # Only launchd, drainula and the programs of the home that asks, those in "old" with an old start
 # time. After reuse-PID was made, asking about that pid alone finds another program.
+. "$T/hook.sh"; hook ps
 R=\${HOME%/home}; one=; [ "\$1" = -p ] && one=\${2%%,*}
 [ -z "\$one" ] || [ ! -e "\$R/reuse-\$one" ] || one=reused
 /bin/ps "\$@" | awk -v bin="$BIN" -v one="\$one" -v old="\$(tr '\n' ' ' < "\$R/old")" -v ours="\$(tr '\n' ' ' < "\$R/pids")" '
@@ -66,6 +80,7 @@ cat > "$S/lsof" <<P
 #!/bin/bash
 # About the same programs, and this script: with nobody at all it would seem not to work, and who
 # asks doesn't count what it started itself.
+. "$T/hook.sh"; hook lsof
 exec /usr/sbin/lsof -a -p "\$(tr '\n' ',' < "\${HOME%/home}/pids")$$" "\$@"
 P
 printf '#!/bin/bash\necho "PID\tStatus\tLabel"\n' > "$S/launchctl"
@@ -80,17 +95,18 @@ esac
 P
 cat > "$S/git" <<P
 #!/bin/bash
-# Writes down every question. In the home that asks, hooks/NAME runs, once, just before the git
-# command it's about.
-H="\${HOME%/home}/hooks"
-printf '%q ' "\$@" >> "$T/git-log"; echo >> "$T/git-log"
+# Writes down every question, each in one go: several homes ask at the same time.
+. "$T/hook.sh"
+line=\$(printf '%q ' "\$@"); printf '%s\n' "\$line" >> "$T/git-log"
 case " \$* " in
   *" worktree remove "*) h=remove-\$(basename "\${@: -1}") ;;
   *" update-ref refs/drainula/"*) h=ref-\$(basename "\$(dirname "\$PWD")") ;;
   *" restore "*) h=put-back-\$(basename "\$PWD") ;;
+  *" status "*" --ignored="*) h=judge-\$(basename "\$PWD") ;;
+  *" status "*) h=read-\$(basename "\$PWD") ;;
   *) h= ;;
 esac
-if [ -n "\$h" ] && [ -e "\$H/\$h" ]; then mv "\$H/\$h" "\$H/ran-\$h"; PATH="\${PATH#$S:}" /bin/bash "\$H/ran-\$h"; fi
+[ -z "\$h" ] || hook "\$h"
 exec "$GIT" "\$@"
 P
 chmod +x "$S"/*; touch "$T/git-log" "$T/xcrun-log"; printf 'AAAA-1\nSTUCK\n' > "$T/sims"

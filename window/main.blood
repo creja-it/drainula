@@ -76,7 +76,7 @@ priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui
         .Look => if !s.drain.running() { s.sheet = .None; s.halfway = .None; look(mut s, mut w) }
         .StopLook => { end_scan(mut w); s.change(msg) }
         .Leave => { w.errand = .None; s.change(msg) }
-        .OpenFile => if attempt("/usr/bin/open", ["-t", config_file()]) is .None { s.notice = "There's no config.toml yet: the first change made here writes it." }
+        .OpenFile => if attempt("/usr/bin/open", ["-t", drainula.config_path(s.home)]) is .None { s.notice = "There's no config.toml yet: the first change made here writes it." }
         .Show(place) => { let _ = attempt("/usr/bin/open", ["-R", place.clone()]) }
         _ => s.change(msg)
     }
@@ -170,11 +170,4 @@ priv fn read_halfway() -> Option<(u64, u64)> needs { std.sys.Fs, std.sys.Env } {
     if parts.len() != 2 { return .None }
     let _ = sweep(path)
     .Some((std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0))
-}
-
-priv fn config_file() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    // The same place where the command line looks for it.
-    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.config" }
-    "$base/drainula/config.toml"
 }

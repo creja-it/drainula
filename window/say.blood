@@ -1,7 +1,7 @@
 /// Numbers and names in few words. Pure.
 namespace drainula.window
 
-pub fn many(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
+pub fn many(n: u64, one: str, more: str) -> str { drainula.count_text(n, one, more) }
 
 /// `s` in at most `max` characters, without its middle: names and folders say most at their ends.
 pub fn short(s: str, max: u64) -> str {

@@ -103,7 +103,7 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
     for i in d.partly() { if !near.contains(i) { above += 1 } }
     let note = if d.stopping { "It finishes this one, and leaves the others." }
         else if s.errand_silent() { "This one is taking long. It goes on even if you stop waiting." }
-        else if above > 0 { "${many(above, "more couldn't go", "more couldn't go")}. All of them are told at the end, with why." } else { "" }
+        else if above > 0 { "$above more couldn't go. All of them are told at the end, with why." } else { "" }
     v.row("note", ui.Box { h: .Fixed { pt: 16.0 }, align: .Center }) { mut v => words(mut v, "text", note, 12.5, DIM) }
     v.describe_live_polite()
     answers(mut v) { mut v =>

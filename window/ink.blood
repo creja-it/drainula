@@ -30,7 +30,7 @@ pub fn inked(outline: Vec<Point>, rough: f64, out: f64, seed: u64) -> Vec<Point>
         let b = outline[(i + 1) % outline.len()]
         let dx = b.x - a.x
         let dy = b.y - a.y
-        let len = std.f64.sqrt(dx * dx + dy * dy)
+        let len = std.f64.hypot(dx, dy)
         if len > 0.0 {
             let steps = std.num.max((len / 1.5).to_i64(), 1)
             for s in 0..steps {
@@ -149,4 +149,4 @@ pub fn stroke(points: [Point], done: f64, thick: f64) -> Vec<Vec<Point>> {
     out
 }
 
-priv fn far(a: Point, b: Point) -> f64 { std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)) }
+priv fn far(a: Point, b: Point) -> f64 { std.f64.hypot(b.x - a.x, b.y - a.y) }

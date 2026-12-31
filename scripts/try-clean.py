@@ -3,7 +3,7 @@
 Each class of scenarios has a made-up home of its own, so that they can go at the same time: the
 history lets only one cleaning at a time into a home.
 """
-import json, os, re, shutil, signal, stat, subprocess, sys, threading, time, traceback
+import array, fcntl, json, os, re, shutil, signal, stat, subprocess, sys, termios, threading, time, traceback
 
 if "T" not in os.environ or os.environ.get("HOME") != os.environ["T"] + "/home":
     raise SystemExit("start scripts/try-clean.sh instead")
@@ -85,9 +85,9 @@ class Home:
             raise RuntimeError(f"git {args}: {r.stderr}")
         return r.stdout.strip()
 
-    def repository(self, name="api"):
+    def repository(self, name="api", *how):
         self.git(self.root, "init", "-q", "--bare", f"{self.root}/{name}.git")
-        self.git(self.root, "init", "-q", f"{self.dev}/{name}")
+        self.git(self.root, "init", "-q", *how, f"{self.dev}/{name}")
         api = f"{self.dev}/{name}"
         write(f"{api}/.gitignore", ".env*\nnode_modules/\nprivate/\n/out/\n")
         for f in ("a.txt", "lib/a.g.dart", "lib/[a].g.dart", "lib/b.g.dart", "pubspec.lock"):
@@ -99,9 +99,9 @@ class Home:
         self.git(api, "fetch", "-q")
         return api
 
-    def tree(self, name, branch=None, detached=False):
+    def tree(self, name, branch=None, detached=False, of="api"):
         path = f"{self.trees}/{name}"
-        self.git(f"{self.dev}/api", "worktree", "add", "-q", *(["--detach"] if detached else ["-b", branch or name]), path, "origin/main")
+        self.git(f"{self.dev}/{of}", "worktree", "add", "-q", *(["--detach"] if detached else ["-b", branch or name]), path, "origin/main")
         return path
 
     def commit(self, path, file="b.txt"):
@@ -114,18 +114,32 @@ class Home:
         """Two hours without anybody are needed, and nobody waits for them here."""
         for path in paths:
             d = read(f"{path}/.git")[8:].rstrip("\n")
-            for f in (path, f"{d}/index", f"{d}/logs/HEAD"):
+            for f in (path, f"{d}/index", f"{d}/logs/HEAD", f"{d}/reftable/tables.list"):
                 if there(f):
                     os.utime(f, (OLD, OLD), follow_symlinks=False)
 
-    def scan(self):
-        r = self.run("scan", "--json")
+    def scan(self, path=None):
+        r = self.run("scan", "--json", path=path)
         return {l["id"]: l for l in map(json.loads, r.stdout.splitlines()) if l["t"] == "found"}
 
     def clean(self, *args, code=None, where="", path=None):
         """The last line about each id, after checking the shape of all of them."""
         r = self.run("clean", *args, "--json", path=path)
-        return self.lines(r.stdout, r.returncode, [a for a in args if not a.startswith("--")], code, where or args[0])
+        return self.lines(r.stdout, r.returncode, self.ids(args), code, where or args[0])
+
+    @staticmethod
+    def ids(args):
+        """The ids in what `clean` is told, without the reasons."""
+        return [a for i, a in enumerate(args) if not a.startswith("--") and (i < 2 or args[i - 2] != "--looked")]
+
+    def seen(self, *ids):
+        """What `clean` is told by who has looked at each of these: the reason is the one of now."""
+        ends = self.clean(*ids, "--dry-run")
+        return [x for i in ids for x in ("--looked", i, ends[i]["why"].removeprefix("Look first: "))]
+
+    @staticmethod
+    def looked(ids, why="as they say"):
+        return [x for i in ids for x in ("--looked", i, why)]
 
     def lines(self, text, got, ids, code, where):
         lines = [json.loads(x) for x in text.splitlines()]
@@ -165,9 +179,20 @@ class Home:
                 seen[p] = (s.st_mode, s.st_ino, os.path.islink(p) and os.readlink(p)) if stat.S_ISDIR(s.st_mode) else (s.st_mode, s.st_ino, s.st_size, s.st_mtime_ns)
         return seen
 
-    def hook(self, name, text):
-        """Runs just before git does what `name` says."""
-        write(f"{self.root}/hooks/{name}", text)
+    def hook(self, name, text, turn=1):
+        """Runs just before what `name` says is asked, when it's asked for the time number `turn`."""
+        later = f"{self.root}/hooks/{name}"
+        for i in range(turn - 1):
+            wait = write(f"{later}.{i}", text)
+            text = f"mv '{wait}' '{later}'"
+        write(later, text)
+
+    def breaks(self, tool, when=""):
+        """A PATH where a tool fails: always, or when it's asked about `when`."""
+        at = f"{self.root}/broken-{tool}{when}"
+        write(f"{at}/{tool}", f'#!/bin/bash\ncase "$*" in *"{when}"*) echo broken >&2; exit 1 ;; esac\nexec "{SHIMS}/{tool}" "$@"\n')
+        os.chmod(f"{at}/{tool}", 0o755)
+        return at
 
     def expect(self, ends, id, t, why=""):
         l = ends.get(id, {"t": "nothing", "why": ""})
@@ -231,7 +256,7 @@ def worktrees():
     h.age(*(p[n] for n in ("new-file", "new-commit", "now-look")))
 
     everything = h.picture()
-    rehearsal = h.clean(W("plain"), W(odd), W("generated"), W("new-file"), W("env"), "--looked", W("lockfile"), "--looked", W("orphan"), "--dry-run", code=1)
+    rehearsal = h.clean(W("plain"), W(odd), W("generated"), W("new-file"), W("env"), *h.seen(W("lockfile"), W("orphan")), "--dry-run", code=1)
     for n in ("plain", odd, "generated", "lockfile", "orphan"):
         h.expect(rehearsal, W(n), "would")
     check("5 generated files" in rehearsal[W("generated")]["why"], "the rehearsal says what would be put back")
@@ -249,7 +274,8 @@ def worktrees():
         f"worktree:{h.trees}/plain/lib", W("nobody"), h.trees, "/", "..", "cache:all", f"cache:{h.home}", f"cache:project-builds:{api}", f"cache:npm:{h.home}", W("away"),
     ]
     before = h.picture()
-    looked = h.clean(*[x for i in made_up for x in ("--looked", i)], code=1, where="made-up ids")
+    # The scan can't know that its repository is only away, and who looks could agree.
+    looked = h.clean(*h.looked(made_up), "--looked", W("away"), f[W("away")]["why"], code=1, where="made-up ids")
     for i in made_up:
         check(looked[i]["t"] == "refused" and looked[i]["why"], f"refused: {i}: {looked[i]}")
     for n, why in (("new-file", "1 file has"), ("new-commit", "1 commit is"), ("locked", "locked"), ("away", "isn't connected")):
@@ -269,7 +295,8 @@ def worktrees():
     h.expect(ends, W("race-lock"), "failed", "didn't want to")
     h.expect(ends, W("race-both"), "partly", "5 generated files and lockfiles were put back")
     check(read(f"{p['race-file']}/just now.txt") == "mine\n" and read(f"{p['race-both']}/just now.txt") == "mine\n", "a file of the last moment is still there")
-    h.hook("ref-api", f"cd '{p['race-commit']}' && echo new > late.txt && {GIT} add late.txt && {GIT} commit -qm late")
+    # Git's own lock keeps everybody out of it, unless somebody takes that away.
+    h.hook("ref-api", f"cd '{p['race-commit']}' && rm '{api}/.git/worktrees/race-commit/HEAD.lock' && echo new > late.txt && {GIT} add late.txt && {GIT} commit -qm late")
     h.expect(h.clean(W("race-commit"), code=1), W("race-commit"), "failed", "another commit")
     check(there(f"{p['race-commit']}/late.txt"), "a commit of the last moment is still there")
     check(h.git(api, "for-each-ref", "refs/drainula") == "", "what didn't go leaves no reference")
@@ -279,7 +306,7 @@ def worktrees():
     # What goes, and nothing else.
     chosen = [p["plain"], p[odd], p["generated"], p["lockfile"], p["env"], f"{h.trees}/orphan"]
     before = h.picture(*chosen, f"{h.home}/.Trash")
-    ends = h.clean(W("plain"), W(odd), W("plain"), W("generated"), "--looked", W("lockfile"), "--looked", W("env"), "--looked", W("orphan"), code=0)
+    ends = h.clean(W("plain"), W(odd), W("plain"), W("generated"), *h.seen(W("lockfile"), W("env"), W("orphan")), code=0)
     for path in chosen:
         h.expect(ends, f"worktree:{path}", "gone")
         check(not there(path), f"{path} is gone")
@@ -418,15 +445,8 @@ def caches():
     os.symlink("..", f"{npm}/0/up")
     write(f"{npm}/con spazi è\na capo/x")
     os.link(precious, f"{npm}/another name of it")
-    at = os.open(npm, os.O_RDONLY)
-    # Deeper than a path can be written.
-    for i in range(400):
-        os.mkdir("deep", dir_fd=at)
-        inner = os.open("deep", os.O_RDONLY, dir_fd=at)
-        os.close(at)
-        at = inner
-    os.close(os.open("bottom", os.O_CREAT | os.O_WRONLY, dir_fd=at))
-    os.close(at)
+    # More levels than there are times a folder is read again.
+    deep(f"{npm}/deep", 1500)
     # As Go leaves its modules.
     write(f"{npm}/shut/in/file")
     os.chmod(f"{npm}/shut/in", 0o555)
@@ -491,11 +511,14 @@ def caches():
         h.expect(ends, id, "refused", why)
     same(before, h.picture(), "caches that stay")
     # Not a cache's own folder, though the judgement can't tell: the last check does.
-    ends = h.clean("cache:swiftpm", "cache:dart-server", "--looked", "cache:pnpm", code=1, where="caches that can't go")
-    h.expect(ends, "cache:swiftpm", "failed", "git repository")
-    h.expect(ends, "cache:dart-server", "failed", "couldn't be looked into")
-    h.expect(ends, "cache:pnpm", "failed", "whole disk")
+    cannot = {"cache:swiftpm": "git repository", "cache:dart-server": "couldn't be looked into", "cache:pnpm": "whole disk"}
+    whys = {i: l["why"] for i, l in h.scan().items()}
+    for how in (["--dry-run"], []):
+        ends = h.clean(*[x for i in cannot for x in ("--looked", i, whys[i])], *how, code=1, where="caches that can't go")
+        for id, why in cannot.items():
+            h.expect(ends, id, "refused", why)
     same(before, h.picture(), "caches that can't go")
+    check(h.records() == [], "what is refused isn't in the history")
 
     old, phone, build = f"cache:claude-versions:{versions}/2.1.9", f"cache:device-support:{phones}/iPhone16,1 27.2 (24B1)", f"cache:project-builds:{app}/build"
     goes = {"cache:npm": npm, "cache:derived-data": f"{other}/DerivedData/a", gradle: f"{h.home}/.gradle/caches", "cache:huggingface": f"{h.home}/.cache/huggingface/hub", old: f"{versions}/2.1.9", phone: f"{phones}/iPhone16,1 27.2 (24B1)", build: f"{app}/build"}
@@ -503,7 +526,7 @@ def caches():
     check(sizes["cache:npm"]["bytes"] > 3000000, "the rehearsal measures a cache")
     same(before, h.picture(), "a rehearsal of caches")
     before = h.picture(*goes.values())
-    ends = h.clean(*[x for i in goes for x in ("--looked", i)], code=0, where="caches that go")
+    ends = h.clean(*[x for i in goes for x in ("--looked", i, whys[i])], code=0, where="caches that go")
     for id, path in goes.items():
         h.expect(ends, id, "gone")
         check(not there(path), f"{path} is gone")
@@ -513,7 +536,7 @@ def caches():
     check(3000000 < ends["cache:npm"]["bytes"] < 9000000 and ends[build]["bytes"] >= 60 << 20, "how much came free")
     check(os.path.islink(f"{L}/Developer/Xcode/DerivedData") and os.listdir(f"{other}/DerivedData") == [], "a cache behind a link is emptied, and the link stays")
 
-    uv = h.expect(h.clean("--looked", "cache:uv", "cache:chrome-model", code=1), "cache:uv", "partly", "Another disk")
+    uv = h.expect(h.clean(*h.seen("cache:uv"), "cache:chrome-model", code=1), "cache:uv", "partly", "Another disk")
     check(not there(f"{h.home}/.cache/uv/one") and uv["total"] >= uv["bytes"] > 0, "a disk inside a cache stays, the rest goes")
     check(not there(f"{model}/a") and there(f"{model}/b/protected") and h.records()[-1]["state"] == "partly", "a cache that goes in part says so")
     check(outside == {p: (os.lstat(p).st_ino, read(p)) for p in outside}, "nothing on another disk or behind a link was touched")
@@ -527,6 +550,12 @@ if "stubborn" in sys.argv: signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if "parent" in sys.argv:
     child = subprocess.Popen([sys.executable, sys.argv[0], "child"])
     open(sys.argv[-1], "w").write(str(child.pid))
+if "renames" in sys.argv:
+    def rename(*_):
+        # Asked again it wouldn't quit, as while it saves something. The pid and the start stay.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.execv(sys.executable, [sys.executable, sys.argv[0], "quitting"])
+    signal.signal(signal.SIGTERM, rename)
 time.sleep(300)
 """
 
@@ -569,7 +598,7 @@ def programs():
         check(found.get(ID(n), {}).get("verdict") == "goes", f"scan: {n} goes, got {found.get(ID(n))}")
     young = next(i for i in found if i.startswith(f"running:{pids['young']}:"))
     never = [ID("plain", OLD + 6), ID("plain", 0), f"running:{pids['plain']}", ID("kept"), ID("unknown"), young, "running:1:0", f"running:{os.getpid()}:{OLD + 5}", "running:0:0", "running:-1:0", "running:sim:NOBODY", "running:sim:"]
-    ends = h.clean(*[x for i in never for x in ("--looked", i)], "running:sim:AAAA-1", code=1, where="programs that stay")
+    ends = h.clean(*h.looked(never), "running:sim:AAAA-1", code=1, where="programs that stay")
     for i in never + ["running:sim:AAAA-1"]:
         check(ends[i]["t"] == "refused", f"refused: {ends[i]}")
     h.expect(ends, ID("plain", OLD + 6), "refused", "doesn't find")
@@ -580,8 +609,10 @@ def programs():
 
     # From one question to the next the pid is another program's.
     write(f"{h.root}/reuse-{pids['reused']}")
-    ends = h.clean(ID("reused"), ID("plain"), ID("parent"), ID("stubborn"), "--looked", "running:sim:AAAA-1", "--looked", "running:sim:STUCK", code=1)
-    h.expect(ends, ID("reused"), "failed", "isn't the same program")
+    ends = h.clean(ID("reused"), "--dry-run", code=1)
+    h.expect(ends, ID("reused"), "refused", "isn't the same program")
+    ends = h.clean(ID("reused"), ID("plain"), ID("parent"), ID("stubborn"), *h.seen("running:sim:AAAA-1", "running:sim:STUCK"), code=1)
+    h.expect(ends, ID("reused"), "refused", "isn't the same program")
     check(ends[ID("plain")]["bytes"] > 0 and not alive(pids["plain"]), "a program that quits")
     h.expect(ends, ID("plain"), "gone")
     h.expect(ends, ID("parent"), "gone", "1 program it had started still running")
@@ -678,7 +709,7 @@ def interruptions():
     h.expect(h.clean(W("b"), code=1, path=broken), W("b"), "refused", "lsof")
     os.rename(f"{broken}/lsof", f"{broken}/git")
     h.expect(h.clean(W("c"), code=1, path=broken), W("c"), "refused")
-    for args in ([], ["--dry-run"], ["--looked"], [W("c"), "--force"], [W("c"), "--dry"]):
+    for args in ([], ["--dry-run"], ["--looked"], ["--looked", W("c")], ["--looked", W("c"), "--dry-run"], ["--looked", W("c"), ""], [W("c"), "--force"], [W("c"), "--dry"]):
         check(h.run("clean", *args).returncode == 2, f"clean {args} is misused")
     check(there(p["b"]) and there(p["c"]), "and none of these touched anything")
     words = h.run("clean", W("c"), W("next-1"), "worktree:/nowhere")
@@ -708,16 +739,351 @@ def versions():
     ends = h.clean(*refused, code=1, where="versions that stay")
     for id, why in refused.items():
         h.expect(ends, id, "refused", why)
-    h.expect(h.clean("--looked", G("7.1"), code=1, where="looked at one in use"), G("7.1"), "refused", "Used by new")
+    h.expect(h.clean("--looked", G("7.1"), "whatever", code=1, where="looked at one in use"), G("7.1"), "refused", "Used by new")
     same(before, h.picture(), "versions that stay")
 
     goes = [f"{dists}/gradle-7.0-bin", f"{nodes}/v20.1.0"]
     before = h.picture(*goes)
-    ends = h.clean(G("7.0"), "--looked", N("20.1.0"), code=0, where="versions that go")
+    ends = h.clean(G("7.0"), *h.seen(N("20.1.0")), code=0, where="versions that go")
     for id, path in zip((G("7.0"), N("20.1.0")), goes):
         h.expect(ends, id, "gone")
         check(not there(path), f"{path} is gone")
     same(before, h.picture(*goes), "versions that go")
+
+
+# ---- links, and folders that aren't what they seem -----------------------------------------------
+def deep(path, levels, each=lambda i, at: None):
+    """A chain of folders longer than a path can be written."""
+    os.makedirs(path)
+    at = os.open(path, os.O_RDONLY)
+    for i in range(levels):
+        each(i, at)
+        os.mkdir("deep", dir_fd=at)
+        inner = os.open("deep", os.O_RDONLY, dir_fd=at)
+        os.close(at)
+        at = inner
+    os.close(os.open("bottom", os.O_CREAT | os.O_WRONLY, dir_fd=at))
+    os.close(at)
+
+
+def links():
+    h = Home("links")
+    L = f"{h.home}/Library"
+    # A repository that is itself one of the folders to look in, and one that is a whole disk.
+    write(f"{h.home}/.config/drainula/config.toml", '[look]\nfolders = ["~/Developer", "~/work/repo"]\n')
+    chosen, volume = f"{h.home}/work/repo", disk(h, "volume")
+    for repo in (chosen, volume):
+        h.git(h.root, "init", "-q", repo)
+        write(f"{repo}/src/main.c")
+    link = lambda to, at: (os.makedirs(os.path.dirname(at), exist_ok=True), os.symlink(to, at))
+    link(f"{chosen}/src", f"{L}/Caches/org.swift.swiftpm")
+    link(f"{volume}/src", f"{h.home}/.npm/_cacache")
+    link("/nowhere/at all", f"{L}/Caches/CocoaPods")
+    link(write(f"{h.root}/a file"), f"{L}/Caches/Homebrew")
+    # Its repository is gone, and it's on another disk than the Trash.
+    api, far = h.repository(), disk(h, "far", f"{h.dev}/far")
+    h.git(h.root, "clone", "-q", api, f"{h.root}/gone")
+    h.git(f"{h.root}/gone", "worktree", "add", "-q", "-b", "orphan", f"{far}/orphan")
+    shutil.rmtree(f"{h.root}/gone")
+    h.age(f"{far}/orphan")
+    cannot = {"cache:swiftpm": "git repository", "cache:npm": "git repository", "cache:cocoapods": "isn't there", "cache:homebrew": "no folder", f"worktree:{far}/orphan": "another disk than the Trash"}
+    whys = {i: l["why"] for i, l in h.scan().items()}
+    before = h.picture()
+    for how in (["--dry-run"], []):
+        ends = h.clean(*[x for i in cannot for x in ("--looked", i, whys[i])], *how, code=1, where=f"links that can't go {how}")
+        for id, why in cannot.items():
+            h.expect(ends, id, "refused", why)
+    same(before, h.picture(), "links that can't go")
+    check(h.records() == [], "what is refused isn't in the history")
+
+    # While the second judgement is made, something else takes the place of what the first was about.
+    gradle, data, model = f"{h.home}/.gradle/caches", f"{L}/Developer/Xcode/DerivedData", f"{L}/Application Support/Google/Chrome/OptGuideOnDeviceModel"
+    write(f"{gradle}/x")
+    link(os.path.dirname(write(f"{h.root}/builds/x")), data)
+    write(f"{model}/x")
+    theirs = [write(f"{h.root}/theirs-{i}/file") for i in range(3)]
+    for id, at, put in (
+        ("cache:gradle", gradle, f"ln -s '{h.root}/theirs-0' '{gradle}'"),
+        ("cache:derived-data", data, f"ln -s '{h.root}/theirs-1' '{data}'"),
+        ("cache:chrome-model", model, f"mv '{h.root}/theirs-2' '{model}'"),
+    ):
+        h.hook("lsof", f"mv '{at}' '{at} before' && {put}", turn=2)
+        h.expect(h.clean(id, code=1), id, "refused", "Something changed")
+        check(there(f"{h.root}/hooks/ran-lsof.1") or there(f"{h.root}/hooks/ran-lsof"), f"{id} was swapped")
+    check(there(theirs[0]) and there(theirs[1]) and there(f"{model}/file") and there(f"{gradle} before/x") and there(f"{h.root}/builds/x"), "what took the place of a cache is still there")
+    check(h.records() == [], "nor is what changed")
+
+    # Something that can't go, deeper than where folders are taken to the top.
+    shutil.rmtree(model)
+    def protect(i, at):
+        if i in (100, 700):
+            os.close(os.open(f"protected-{i}", os.O_CREAT | os.O_WRONLY, dir_fd=at))
+            fd = os.open(f"protected-{i}", os.O_RDONLY, dir_fd=at)
+            subprocess.run([PY, "-c", "import ctypes, sys; sys.exit(ctypes.CDLL(None).fchflags(int(sys.argv[1]), 2))", str(fd)], pass_fds=[fd], check=True)
+            os.close(fd)
+        if i % 50 == 0:
+            os.close(os.open("goes", os.O_CREAT | os.O_WRONLY, dir_fd=at))
+    deep(f"{model}/deep", 1500, protect)
+    ends = h.clean("cache:chrome-model", code=1)
+    left = subprocess.run(["/usr/bin/find", ".", "-type", "f"], cwd=model, capture_output=True, text=True).stdout.splitlines()
+    h.expect(ends, "cache:chrome-model", "partly", "2 things couldn't be removed")
+    check(sorted(os.path.basename(x) for x in left) == ["protected-100", "protected-700"], f"all but what is protected went from the deep folders: {left}")
+
+
+# ---- who looked, and at what ---------------------------------------------------------------------
+def consent():
+    h = Home("consent")
+    api = h.repository()
+    W = lambda n: f"worktree:{h.trees}/{n}"
+    # A name for each way of quoting, and one that would play with the terminal.
+    odd = ["it's \"$HOME\" `x` \\ !è", "a\nb' \\ \x1b[31m$x è"]
+    p = {n: h.tree(n, f"b{i}") for i, n in enumerate(["env", "lock", "plain", *odd, "refused " + odd[0], "refused " + odd[1]])}
+    for n in p:
+        if n not in ("lock", "plain"):
+            write(f"{p[n]}/.env.local", "SECRET=1\n")
+    write(f"{p['env']}/.env.it's", "SECRET=1\n")
+    write(f"{p['lock']}/pubspec.lock", "two\n")
+    write(f"{h.home}/.cache/huggingface/hub/model")
+    write(f"{h.home}/.gradle/caches/x")
+    app = f"{h.dev}/app"
+    h.git(h.dev, "init", "-q", app)
+    write(f"{app}/.gitignore", "build\n")
+    write(f"{app}/pubspec.yaml")
+    big(f"{app}/build/big", 60)
+    program = start(h, h.root, "", script="files-mcp.py")
+    h.age(*p.values())
+    running, model, gradle, build = f"running:{program}:{OLD + 5}", "cache:huggingface", "cache:gradle", f"cache:project-builds:{app}/build"
+
+    # A question that fails is never something to agree to, though the scan says to look.
+    db = f"{h.home}/.t3/userdata/statev2.sqlite"
+    every = [W("env"), W("plain"), model, gradle, build, running, "running:sim:AAAA-1"]
+    before = h.picture()
+    found = h.scan()
+    breaks = {
+        "ps": (h.breaks("ps"), [model, gradle, build, running, "running:sim:AAAA-1"]),
+        "lsof": (h.breaks("lsof"), [W("env"), W("plain"), model, gradle, build, running]),
+        "launchctl": (h.breaks("launchctl"), [running]),
+        "connections": (h.breaks("lsof", "-iTCP"), [running]),
+        "folders": (h.breaks("lsof", "-d cwd"), [running]),
+        "xcrun": (h.breaks("xcrun"), ["running:sim:AAAA-1"]),
+        "T3 Code": (None, [W("env"), W("plain")]),
+    }
+    agreed = 0
+    for who, (path, ids) in breaks.items():
+        if who == "T3 Code":
+            write(db, "not a database\n" * 100)
+        now = h.scan(path)
+        agreed += sum(now.get(i, {}).get("verdict") == "look" for i in ids)
+        ends = h.clean(*[x for i in ids for x in ("--looked", i, now.get(i, found[i])["why"])], code=1, path=path, where=f"{who} fails")
+        for i in ids:
+            h.expect(ends, i, "refused", "couldn't")
+            check(ends[i]["verdict"] == "" and "Look" not in ends[i]["why"], f"{who} fails: nobody can agree to {i}: {ends[i]}")
+    os.remove(db)
+    check(agreed >= 8, f"the scan said to look at them: {agreed}")
+    shutil.rmtree(os.path.dirname(db))
+    same({k: v for k, v in before.items() if not k.startswith(f"{h.root}/broken")}, {k: v for k, v in h.picture(os.path.dirname(db)).items() if not k.startswith(f"{h.root}/broken")}, "failed questions")
+    check(alive(program) and h.records() == [], "nobody was asked to quit")
+
+    # The reason is another by now.
+    why = {i: h.seen(i)[2] for i in (W("env"), W("lock"))}
+    write(f"{p['env']}/.env.prod", "SECRET=1\n")
+    h.age(p["env"])
+    h.expect(h.clean("--looked", W("env"), why[W("env")], code=1), W("env"), "refused", "Look again, it isn't the reason you saw: Git ignores")
+    h.expect(h.clean("--looked", W("env"), why[W("env")], "--dry-run", code=1), W("env"), "refused", ".env.prod")
+    ends = h.clean("--looked", W("env"), why[W("lock")], "--looked", W("lock"), why[W("lock")] + " ", code=1)
+    for i in (W("env"), W("lock")):
+        h.expect(ends, i, "refused", "Look again")
+    h.expect(h.clean("--looked", W("env"), "yes", W("env"), code=1), W("env"), "refused", "Look again")
+    check(there(p["env"]) and there(p["lock"]), "an old reason removes nothing")
+    # Who had nothing to look at agreed to nothing: a find that goes may go.
+    h.expect(h.clean("--looked", W("plain"), "whatever", code=0), W("plain"), "gone")
+
+    # The command that is printed can be copied as it is, from the scan and from a refusal.
+    os.makedirs(f"{h.root}/on the path")
+    os.symlink(BIN, f"{h.root}/on the path/drainula")
+    env = {**h.env, "PATH": f"{h.root}/on the path:{h.env['PATH']}"}
+    printed = h.run("scan").stdout
+    check("\x1b" not in printed, "a name doesn't play with the terminal")
+    commands = [l.strip() for l in printed.splitlines() if l.strip().startswith("drainula clean --looked ")]
+    asked = {n: h.run("clean", W(n)).stdout for n in p if n.startswith("refused ")}
+    check(all("\x1b" not in x for x in asked.values()), "nor in a refusal")
+    def copy(command, shell, n):
+        r = subprocess.run([shell, *(["-f"] if shell == "zsh" else ["--norc"]), "-c", command], env=env, cwd="/", capture_output=True, text=True)
+        check(r.returncode == 0 and not there(p[n]), f"copied into {shell}: {command!r}: {r.returncode} {r.stdout} {r.stderr}")
+    # Which one is about which is known by its last word but one, whatever the quotes.
+    for n in odd:
+        mine = [c for c in commands if ("x1b" in c) == ("\x1b" in n) and "refused " not in c and "api/env" not in c and "worktree:" in c and "lock" not in c.split(" ")[3]]
+        check(len(mine) == 1, f"one command for {n!r}: {commands}")
+        copy(mine[0], "zsh" if n is odd[0] else "bash", n)
+    for n, text in asked.items():
+        mine = [l.strip() for l in text.splitlines() if l.strip().startswith("drainula clean --looked ")]
+        check(len(mine) == 1, f"one command in {text!r}")
+        copy(mine[0], "bash" if n.endswith(odd[0]) else "zsh", n)
+    stop(program)
+
+
+# ---- the worst moments ---------------------------------------------------------------------------
+def moments():
+    h = Home("moments")
+    api = h.repository()
+    names = ["env-late", "file-late", "move-gen", "shut-gen", "half-gen", "commit-late", "commit-ref", "stale", "slow", "after", "unheard", "main-late"]
+    p = {n: h.tree(n, detached=n.startswith("commit-")) for n in names}
+    W = lambda n: f"worktree:{p[n]}"
+    for n in ("file-late", "move-gen", "shut-gen", "half-gen"):
+        write(f"{p[n]}/lib/a.g.dart", "generated\n")
+        write(f"{p[n]}/lib/new.g.dart", "generated\n")
+    write(f"{p['shut-gen']}/aaa/new.g.dart", "generated\n")
+    write(f"{p['half-gen']}/zzz/new.g.dart", "generated\n")
+    os.chmod(f"{p['shut-gen']}/aaa", 0o555)
+    os.chmod(f"{p['half-gen']}/zzz", 0o555)
+    stale = write(f"{api}/.git/worktrees/stale/HEAD.lock", "")
+    h.age(*p.values())
+
+    # Between the first judgement and the second. What git ignores is seen only by judging again; one
+    # more generated file changes no judgement, and is seen only by reading again.
+    h.hook("read-env-late", f"echo SECRET > '{p['env-late']}/.env.local'; touch -t 202601010000 '{p['env-late']}'")
+    h.hook("judge-file-late", f"echo generated > '{p['file-late']}/lib/another.g.dart'", turn=2)
+    ends = h.clean(W("env-late"), W("file-late"), W("stale"), code=1)
+    h.expect(ends, W("env-late"), "refused", "Look first: Git ignores .env.local")
+    h.expect(ends, W("file-late"), "refused", "Something changed")
+    h.expect(ends, W("stale"), "refused", "HEAD.lock")
+    check(read(f"{p['env-late']}/.env.local") == "SECRET\n" and there(f"{p['file-late']}/lib/another.g.dart") and there(stale), "what came between the judgements is still there")
+    check(not there(f"{api}/.git/worktrees/env-late/HEAD.lock") and there(f"{p['stale']}/a.txt"), "git's lock is given back, and only by who took it")
+    check(h.records() == [], "and none of them is in the history")
+
+    # Somebody else's commit, and generated files that would be put back over it.
+    mine = f"rm '{api}/.git/worktrees/move-gen/HEAD.lock' && cd '{p['move-gen']}' && {GIT} commit -qm mine --allow-empty"
+    h.hook("ref-api", mine)
+    before = h.picture()
+    h.expect(h.clean(W("move-gen"), code=1), W("move-gen"), "failed", "another commit")
+    same(before, h.picture(), "generated files of who has just committed")
+    # The first that can't be put back stops everything.
+    ends = h.clean(W("shut-gen"), W("half-gen"), code=1)
+    h.expect(ends, W("shut-gen"), "failed", "couldn't be removed")
+    h.expect(ends, W("half-gen"), "partly", "1 generated file or lockfile was put back")
+    for n in ("shut-gen", "half-gen"):
+        check(read(f"{p[n]}/lib/a.g.dart") == "generated\n" and there(f"{p[n]}/.git"), f"{n}: nothing more was put back, and git wasn't asked to remove it")
+    check(there(f"{p['shut-gen']}/lib/new.g.dart") and h.git(api, "for-each-ref", "refs/drainula") == "", "and no reference is left")
+
+    # While git removes it, and from the last check on, nobody can commit in it.
+    for n, hook in (("commit-late", "remove-commit-late"), ("commit-ref", "ref-api"), ("main-late", "remove-main-late")):
+        h.hook(hook, f"cd '{p[n]}'; {GIT} commit -q --allow-empty -m late; echo $? > '{h.root}/{n}'; {GIT} checkout -q --detach HEAD~0; echo $? >> '{h.root}/{n}'")
+        h.expect(h.clean(W(n), code=0), W(n), "gone")
+        check("0" not in read(f"{h.root}/{n}").split(), f"{n}: nobody could commit: {read(f'{h.root}/{n}')!r}")
+
+    # Interrupted from the keyboard while lsof answers: it isn't taken for one that failed.
+    h.hook("lsof", f"touch '{h.root}/asking'; sleep 1")
+    run = h.run("clean", W("slow"), W("after"), "--json", wait=False)
+    until(lambda: there(f"{h.root}/asking"), "lsof to be asked")
+    os.killpg(run.pid, signal.SIGINT)
+    ends = h.lines(run.communicate(timeout=60)[0], run.returncode, [W("slow"), W("after")], 1, "interrupted during lsof")
+    h.expect(ends, W("slow"), "gone")
+    h.expect(ends, W("after"), "left")
+
+    # Nobody reads any more: found out by the line that says it starts, for which there's no room.
+    first = len(h.run("clean", W("after"), "--dry-run", "--json").stdout.splitlines()[0]) + 1
+    count = len(h.records())
+    r, w = os.pipe()
+    os.set_blocking(w, False)
+    waiting = lambda: (lambda n: (fcntl.ioctl(r, termios.FIONREAD, n), n[0])[1])(array.array("i", [0]))
+    for size in (4096, 1):
+        try:
+            while True:
+                os.write(w, b"." * size)
+        except BlockingIOError:
+            pass
+    full = waiting()
+    os.read(r, first + 20)
+    os.set_blocking(w, True)
+    run = subprocess.Popen([BIN, "clean", W("unheard"), "--json"], env=h.env, cwd="/", stdin=subprocess.DEVNULL, stdout=w, stderr=subprocess.DEVNULL, start_new_session=True)
+    os.close(w)
+    until(lambda: waiting() > full - first - 20, "the first line")
+    time.sleep(0.3)
+    os.close(r)
+    check(run.wait(60) == 1 and there(f"{p['unheard']}/a.txt") and len(h.records()) == count, "what nobody heard about isn't removed")
+
+
+# ---- commits left behind, and a removal cut short ------------------------------------------------
+def aftermath():
+    h = Home("after")
+    api, tables = h.repository(), h.repository("tables", "--ref-format=reftable")
+    names = ["behind", "cut", "cut-moved", "cut-locked", "cut-behind", "not mine", "space "]
+    p = {n: h.tree(n, f"b{i}") for i, n in enumerate(names)}
+    p["in-tables"] = h.tree("in-tables", detached=True, of="tables")
+    p["tables-behind"] = h.tree("tables-behind", of="tables")
+    W = lambda n: f"worktree:{p[n]}"
+    lost = {}
+    def leave(n):
+        """Commits that only git's folder for the worktree still names: two in a row, and another."""
+        start_, out = h.git(p[n], "rev-parse", "HEAD"), []
+        for many in (2, 1):
+            h.git(p[n], "checkout", "-q", "--detach", start_)
+            for i in range(many):
+                tip = h.commit(p[n], f"{n}-{many}-{i}.txt")
+            out.append(tip)
+        h.git(p[n], "checkout", "-q", branch[n])
+        return out
+    branch = {n: h.git(p[n], "branch", "--show-current") for n in p}
+    for n in ("behind", "tables-behind"):
+        lost[n] = leave(n)
+    # One that seems old and isn't there is dropped by git itself, when it tidies up after a commit.
+    h.age(*(p[n] for n in p if n != "not mine"))
+    h.hook("remove-in-tables", f"cd '{p['in-tables']}'; {GIT} commit -q --allow-empty -m late; echo $? > '{h.root}/tried'")
+    ids = [W(n) for n in p if n != "not mine"]
+    ends = h.clean(*ids, code=0)
+    for i in ids:
+        h.expect(ends, i, "gone")
+    check(read(f"{h.root}/tried") != "0\n", "nor in a repository that keeps its refs in tables")
+    records = {r["id"]: r for r in h.records()}
+    for n, repo in (("behind", api), ("tables-behind", tables)):
+        r = records[W(n)]
+        check(r["aside"] == [f"{r['kept_by']}-1", f"{r['kept_by']}-2"], f"{n}: the history names what keeps them: {r}")
+        h.git(repo, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+        h.git(repo, "gc", "-q", "--prune=now")
+        check({h.git(repo, "rev-parse", x) for x in r["aside"]} == set(lost[n]), f"{n}: commits left behind outlive git's cleanup")
+        said = json.loads(h.run("restore", str(r["n"]), "--json").stdout)
+        check(said["ok"] and said["aside"] == r["aside"] and h.git(p[n], "branch", "--show-current") == branch[n], f"{n}: restore names them: {said}")
+        check({h.git(repo, "rev-parse", x) for x in r["aside"]} == set(lost[n]), f"{n}: and they stay")
+    check(records[W("cut")]["aside"] == [], "nothing left behind, nothing to name")
+    check(records[W("behind")]["aside"][1] in h.run("history").stdout, "the history in words names them")
+
+    # A removal cut short after the folder went: git still lists it.
+    n = len(h.records())
+    def cut(name, tell=lambda: None):
+        nonlocal n
+        n += 1
+        h.git(api, "worktree", "add", "-q", p[name], branch[name])
+        tell()
+        shutil.rmtree(p[name])
+        with open(h.history, "a") as f:
+            f.write(json.dumps({**records[W(name)], "n": n, "state": "started", "why": "", "bytes": 0}) + "\n")
+        return n
+    listed = lambda: [l[9:] for l in h.git(api, "worktree", "list", "--porcelain").splitlines() if l.startswith("worktree ")]
+    shutil.rmtree(p["not mine"])
+    at = {
+        "cut": cut("cut"),
+        "cut-moved": cut("cut-moved", lambda: h.git(p["cut-moved"], "commit", "-q", "--allow-empty", "-m", "newer")),
+        "cut-locked": cut("cut-locked", lambda: h.git(api, "worktree", "lock", p["cut-locked"])),
+        "cut-behind": cut("cut-behind", lambda: leave("cut-behind")),
+    }
+    before = listed()
+    check(p["cut"] in before and p["not mine"] in before, f"git still lists what isn't there: {before}")
+    for name, why in (("cut-moved", "another commit"), ("cut-locked", "locked"), ("cut-behind", "nowhere else")):
+        r = h.run("restore", str(at[name]), "--json")
+        check(r.returncode == 1 and why in json.loads(r.stdout)["error"] and not there(p[name]), f"restore {name}: wanted {why!r}, got {r.stdout}")
+    check(listed() == before, "what is refused is still listed")
+    r = json.loads(h.run("restore", str(at["cut"]), "--json").stdout)
+    check(r["ok"] and r.get("branch") == branch["cut"] and h.git(p["cut"], "status", "--porcelain") == "", f"back on its branch after a removal cut short: {r}")
+    check(sorted(listed()) == sorted(before), "the other entries are as they were")
+
+
+# ---- a program that changes its title ------------------------------------------------------------
+def titles():
+    h = Home("titles")
+    pid = start(h, h.root, "", script="files-mcp.py", args=["renames"])
+    id = f"running:{pid}:{OLD + 5}"
+    h.expect(h.clean(id, code=1), id, "failed", "still there after 10 seconds")
+    check(alive(pid) and "quitting" in subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout, "another title isn't another program")
 
 
 def scenario(f):
@@ -728,7 +1094,7 @@ def scenario(f):
 
 
 began = time.time()
-threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, programs, interruptions)]
+threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, programs, interruptions, links, consent, moments, aftermath, titles)]
 for t in threads:
     t.start()
 for t in threads:

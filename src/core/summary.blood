@@ -63,6 +63,7 @@ pub fn summary(lines: Vec<Line>) -> str {
                 let size = if unmeasured.contains(l.id) { if l.bytes > 0 { "${size_text(l.bytes)}+" } else { "?" } } else { size_text(l.bytes) }
                 text.push("    ${pad(size)}  ${printable(l.name)}: ${printable(l.why)}\n")
                 if !l.place.is_empty() { text.push("              ${printable(l.place)}\n") }
+                if v is .Look { text.push("              ${command_for(l.id, l.why)}\n") }
             }
         }
         let kept = chosen(finds, kind, .Stays)

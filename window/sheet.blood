@@ -186,7 +186,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                 v.row("partly$i", ui.Box { min_h: 66.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                         words(mut v, "name", "${short(item.name, 40)}${if item.came > 0 { " · ${drainula.size_text(item.came)} went" } else { "" }}", 13.5, BONE)
-                        every_reason(mut v, why, EMBER)
+                        every_reason(mut v, why, PARTLY_WIDE, EMBER)
                         words(mut v, "place", short(at_home(item.place, s.home), 62), 12.0, DIM)
                     }
                     if !item.place.is_empty() { button(mut v, "show", "Show it", .Plain, .Show(item.place.clone())) }
@@ -198,7 +198,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                 let why = if item.end is .Kept { why } { why.clone() } else { "" }
                 v.col("kept$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    every_reason(mut v, why, DIM)
+                    every_reason(mut v, why, TOLD_WIDE, DIM)
                 }
             }
             if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
@@ -206,7 +206,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                 let item = d.items[i]
                 v.col("noted$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    every_reason(mut v, item.note, DIM)
+                    every_reason(mut v, item.note, TOLD_WIDE, DIM)
                 }
             }
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
@@ -230,9 +230,9 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Every reason whole, each from a line of its own: from here somebody decides what to do.
-priv fn every_reason(mut v: ui.View<Msg>, why: str, color: ui.Color) {
+priv fn every_reason(mut v: ui.View<Msg>, why: str, wide: u64, color: ui.Color) {
     let all = reasons(why)
-    for i in 0..all.len() { words(mut v, "why$i", all[i], 12.0, color) }
+    for i in 0..all.len() { whole(mut v, "why$i", all[i], wide, color) }
 }
 /// Characters in a line of them, alone or beside a button.
 priv const TOLD_WIDE: u64 = 80
@@ -241,7 +241,7 @@ priv const PARTLY_WIDE: u64 = 66
 /// How tall a row with a name and `why` is.
 priv fn tall_of(why: str, wide: u64) -> u64 {
     let tall: u64 = 26
-    for one in reasons(why) { tall += 4 + lines_of(one, wide) * 15 }
+    for one in reasons(why) { tall += 3 + broken(one, wide).len() * 16 }
     std.num.max(tall, 46)
 }
 

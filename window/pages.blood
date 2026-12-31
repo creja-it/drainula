@@ -378,13 +378,15 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
         v.button_box("press", "${f.name}, $size. ${std.text.join(told, ". ")}", .Fill, .Fill, bare, if fixed { .Why } else { .Tick(f.id.clone()) })
         if fixed { v.describe(0, "can't be ticked") } else { v.describe_switch(f.ticked) }
         let leaves = v.style(leaving(s.looking() && s.again))
-        v.row("row", ui.Box { min_h: ROW, gap: 12.0, align: .Center, style: leaves, pad: ui.Insets.xy(ROW_PAD, 8.0) }) { mut v =>
+        // In a tall row the box and the size are beside the name, not in the middle of nowhere.
+        let tall = told.len() > 1 || told[0].len() > wide
+        v.row("row", ui.Box { min_h: ROW, gap: 12.0, align: if tall { .Start } else { .Center }, style: leaves, pad: ui.Insets.xy(ROW_PAD, 8.0) }) { mut v =>
             // Said once, by the button under it.
             v.decorative()
             if !stays { tick(mut v, f.ticked, f.name.len()) } else { v.spacer("box", .Fixed { pt: TICK }, .Fixed { pt: TICK }) }
             v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                 words(mut v, "name", short(f.name, room), 13.5, if stays { DIM } else { BONE })
-                for i in 0..told.len() { words(mut v, "why$i", told[i], 12.0, DIM) }
+                for i in 0..told.len() { whole(mut v, "why$i", told[i], wide, DIM) }
             }
             figure(mut v, "size", size, if stays || !(f.size is .Known) { DIM } else { BONE })
         }

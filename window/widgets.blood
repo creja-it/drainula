@@ -53,6 +53,13 @@ pub fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Colo
     v.text_box(key, text, .Fill, .Hug, style)
 }
 
+/// All of `text`, however long, in lines of `wide` characters.
+pub fn whole(mut v: ui.View<Msg>, key: str, text: str, wide: u64, color: ui.Color) {
+    let lines = broken(text, wide)
+    if lines.len() == 1 { words(mut v, key, text, 12.0, color); return }
+    v.col(key, ui.Box { gap: 1.0 }) { mut v => for i in 0..lines.len() { v.row_ix(i, ui.Box {}) { mut v => words(mut v, "line", lines[i], 12.0, color) } } }
+}
+
 /// A size or a count, at the right end of its row.
 pub fn figure(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
     let style = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_MONO, .Right), color: .Some(color) })

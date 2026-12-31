@@ -31,7 +31,8 @@ step() { say step "" "" "" "" "" "$1" 0 0; }
 
 # Every reason to look, as the scan joins them. With `newreason` there's one more once somebody drains.
 keys_why() {
-  printf '%s' "Git ignores .env.local, and the main checkout doesn't have the same; Only lockfiles changed: 1; 2 commits it left behind are nowhere else"
+  files=.env.local; plays manyfiles && files=".env.local, $(i=1; while [ $i -le 24 ]; do printf 'private/certificates-of-the-staging-environment/key-%s.pem, ' $i; i=$((i + 1)); done)a-file-with-a-very-long-name-and-no-spaces-in-it-that-goes-on-and-on-and-on-and-on-until-it-is-longer-than-the-window-is-wide-and-then-a-little-more-because-somebody-will-have-one.key"
+  printf '%s' "Git ignores $files, and the main checkout doesn't have the same; Only lockfiles changed: 1; 2 commits it left behind are nowhere else"
   plays newreason && [ -e "$FAKE_HOME/drained" ] && printf '%s' "; Git was told not to look at config.json, and there are changes there"
   :
 }

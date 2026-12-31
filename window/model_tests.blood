@@ -152,7 +152,9 @@ test "old versions are together, those that can go first, and one in use is with
 
 test "every reason is told apart, and every cache has a readable name" {
     assert reasons("Git ignores a, b; Only lockfiles changed: 1; ") == ["Git ignores a, b", "Only lockfiles changed: 1"]
-    assert lines_of("one two three", 20) == 1 && lines_of("one two three", 7) == 2 && lines_of("", 7) == 1
+    assert broken("one two three", 20) == ["one two three"] && broken("one two three", 7) == ["one two", "three"] && broken("", 7) == [""]
+    // Nothing is lost, not even of a name longer than a line.
+    assert broken("a caffè-nero/abcdef b", 5) == ["a", "caffè", "-nero", "/abcd", "ef b"]
     assert cache_title("ndk-versions") == "Old Android NDK versions" && cache_title("node-versions") == "Old Node versions" && cache_title("npm") == "npm downloads"
     for name in drainula.cache_names() { assert cache_title(name) != name }
     assert cache_title("new-thing") == "new-thing"

@@ -96,13 +96,7 @@ pub fn read_names(data: [u8], count: u64, mut all: Vec<Entry>) -> bool {
 }
 
 /// Whether a file with this name says what the folder it's in is.
-priv fn is_sign(name: [u8]) -> bool {
-    if name == b".git" { return true }
-    // Few names begin and end like those of `build_folders`.
-    let first = name[0]
-    if first != 'p' && first != 'n' && first != 'C' && first != 'b' && first != 's' { return false }
-    !build_folders(std.text.from_utf8_lossy(name)).is_empty()
-}
+priv fn is_sign(name: [u8]) -> bool { name == b".git" || is_marker(name) }
 
 /// The folders of `mounts` that aren't on a disk of this Mac, and may keep whoever asks waiting for
 /// ever. `mounts` is what `getfsstat` wrote, `count` disks in all.

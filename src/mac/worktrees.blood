@@ -216,7 +216,7 @@ priv fn named_in_tables(a: Around, dir: str) -> Option<Vec<str>> needs { std.sys
     // It fails without a word when there's none.
     let origin = a.ask_git(dir, ["rev-parse", "--verify", "--quiet", "ORIG_HEAD"], 30)
     let logs = a.ask_git(dir, ["reflog", "list"], 30)
-    if !log.ok || !refs.ok || !logs.ok || (!origin.ok && !(origin.trouble.is_empty() && origin.complaint.trim().is_empty())) { return .None }
+    if !log.ok || !refs.ok || !logs.ok || !(origin.ok || origin.is_no()) { return .None }
     // Git keeps a log of these only when it's told to, and doesn't print it whole when tags are in it.
     for name in logs.out.lines() { if name == "ORIG_HEAD" || name.starts_with("refs/worktree/") || name.starts_with("refs/bisect/") || name.starts_with("refs/rewritten/") { return .None } }
     let names: Vec<str> = []
@@ -295,7 +295,11 @@ pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<Work
     for (file, what) in HALFWAY { if !(is_there("$dir/$file") is .Some(yes) && !yes) { o.halfway = what.clone() } }
     if !gone && o.halfway.is_empty() && is_reftable(text_of("$dir/HEAD")) {
         // Two of those files are in the tables too.
-        for (file, what) in HALFWAY { if file.ends_with("_HEAD") && a.ask_git(path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
+        for (file, what) in HALFWAY {
+            if !file.ends_with("_HEAD") { continue }
+            let g = a.ask_git(path, ["rev-parse", "--verify", "--quiet", file.clone()], 20)
+            if g.ok { o.halfway = what.clone() } else if !g.is_no() { o.halfway_unknown = true }
+        }
     }
     if stays_outside(o) is .None { o.holds = holds_of(a, path, common) }
     let inside: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common, known ?? Heard {})) }

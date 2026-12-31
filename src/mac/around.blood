@@ -57,7 +57,7 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     let (ps, jobs, talks) = all {
         ask(a.env, "/", "ps", PS, 20)
         ask(a.env, "/", "launchctl", ["list"], 20)
-        ask(a.env, "/", "lsof", ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
+        ask_lsof_whole(a.env, ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
     }
     let r = Running { folders: Map.new<u64, str>() }
     if jobs.ok { r.jobs = .Some(read_jobs(jobs.out)) }
@@ -73,11 +73,13 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     r.programs = .Some(move programs)
     r.may_be_finds = !pids.is_empty()
     if !r.may_be_finds { return r }
+    // Who didn't answer once would only keep us waiting again.
+    let .Some(connections) = talks else { return r }
     // `lsof` takes long to tell what everybody has open, and a moment to tell where a few are working.
-    r.folders = read_folders(ask(a.env, "/", "lsof", ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30).out)
+    r.folders = read_folders(ask_lsof_whole(a.env, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30) ?? "")
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
     // when it has just shown that it works.
-    if r.folders.len() > 0 && talks.trouble.is_empty() && talks.complaint.trim().is_empty() { r.talks = .Some(read_connections(talks.out)) }
+    if r.folders.len() > 0 && !connections.contains("lsof:") { r.talks = .Some(read_connections(connections)) }
     r
 }
 
@@ -85,7 +87,7 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
 /// goes on, so its status means little.
 pub fn ask_open(a: Around) -> Vec<str> needs { std.sys.Process } {
     let all = Opens.new(std.sys.Process.pid().to_u64())
-    let whole = ask_in_pieces(a.env, "lsof", LSOF, 30, { piece => all.hear(piece) })
+    let whole = ask_lsof(a.env, LSOF, 30, { piece => all.hear(piece) })
     if whole { all.paths() } else { [] }
 }
 

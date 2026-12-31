@@ -97,3 +97,8 @@ test "the offers are written as config apply reads them" {
     let edits: Vec<Edit> = [Edit { key: "keep.folders", op: .Add, values: ["a \"b\""] }, Edit { key: "keep.programs", op: .Remove, values: ["x", "y"] }]
     assert read_edits(write_edits(edits))? == edits
 }
+
+test "a field given twice, or one too many, isn't an edit" {
+    let one = "\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"a\",\"why\":\"w\""
+    for more in ["\"op\":\"remove\"", "\"run\":\"rm\""] { assert read_ai_answer("{\"edits\":[{$one,$more}]}") is .Edits { edits, left, .. } && edits.is_empty() && left.len() == 1 }
+}

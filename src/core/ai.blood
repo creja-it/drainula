@@ -107,7 +107,7 @@ priv const AI_EDITS: u64 = 24
 /// Reads what came back: Claude Code's envelope, or the bare answer, also with words and fences around it.
 pub fn read_ai_answer(text: str) -> AiAnswer {
     let .Some(doc) = object_in(text) else { return .Unreadable }
-    if doc.get_view("is_error") is .Some(bad) && bad is .Bool { value } && value { return .Failed { said: field_text(doc, "result") } }
+    if doc.get_view("is_error") is .Some(bad) && bad is .Bool { value } && value { return .Failed { said: text_member(doc, "result") } }
     if doc.get_view("structured_output") is .Some(inner) && inner is .Object { .. } { return read_ai_object(inner) }
     if doc.get_view("type") is .Some(_) && doc.get_view("result") is .Some(said) {
         return if object_in(said.as_str() ?? "") is .Some(inner) { read_ai_object(inner) } else { .Unreadable }
@@ -120,10 +120,8 @@ priv fn object_in(text: str) -> Option<std.json.Value> {
     try { .Some(std.json.Value.parse(text[from..to + 1])?) } catch { std.json.Bad { .. } => .None }
 }
 
-priv fn field_text(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
-
 priv fn read_ai_object(doc: std.json.Value) -> AiAnswer {
-    let question = printable(field_text(doc, "question").trim())
+    let question = printable(text_member(doc, "question").trim())
     let options: Vec<str> = []
     if doc.get_view("options") is .Some(.List { items }) {
         for i in 0..items.len() {
@@ -140,21 +138,21 @@ priv fn read_ai_object(doc: std.json.Value) -> AiAnswer {
         try { edits.push(read_proposed(items[i])?) }
         catch { ConfigError { msg } => left.push(LeftOut { what: ai_what(items[i]), why: msg }) }
     }
-    .Edits { edits, left, why: printable(field_text(doc, "why").trim()) }
+    .Edits { edits, left, why: printable(text_member(doc, "why").trim()) }
 }
 
 /// Its reason is taken off, and what remains must be an edit like any other, with nothing more in it.
 priv fn read_proposed(v: std.json.Value) -> Proposed fails { ConfigError } {
     let .Object { keys, values } = v else { fail ConfigError { msg: "It isn't a change to a setting" } }
-    let parts: Vec<str> = []
-    for i in 0..keys.len() { if keys[i] != "why" { parts.push("${std.json.encode(keys[i])}:${std.json.encode(values[i])}") } }
-    let all = read_edits("{${std.text.join(parts, ",")}}")?
-    Proposed { edit: all[0].clone(), why: printable(field_text(v, "why").trim()) }
+    let rest = std.json.object()
+    for i in 0..keys.len() { if keys[i] != "why" { rest.push(keys[i], values[i]) } }
+    let edit = read_edit(rest.finish())?
+    Proposed { edit, why: printable(text_member(v, "why").trim()) }
 }
 
 /// What to call an edit nobody could read.
 priv fn ai_what(v: std.json.Value) -> str {
-    let words = [w.clone() for w in [field_text(v, "op"), field_text(v, "key"), field_text(v, "value")] if !w.is_empty()]
+    let words = [w.clone() for w in [text_member(v, "op"), text_member(v, "key"), text_member(v, "value")] if !w.is_empty()]
     if words.is_empty() { "Something that isn't a change" } else { printable(std.text.join(words, " ")) }
 }
 

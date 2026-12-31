@@ -379,7 +379,7 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
                 words(mut v, "name", short(f.name, room), 13.5, if stays { DIM } else { BONE })
                 for i in 0..told.len() { whole(mut v, "why$i", told[i], line, DIM) }
             }
-            figure(mut v, "size", size, if stays || !(f.size is .Known) { DIM } else { BONE })
+            figure(mut v, "size", size, if stays || !(f.size is .Known | .AtLeast) { DIM } else { BONE })
         }
     }
 }
@@ -420,7 +420,7 @@ priv fn drained(s: State, past: Vec<u64>, room: u64, mut v: ui.View<Msg>) {
                 words(mut v, "name", short(p.name, room), 13.5, DIM)
                 let why = match p.back {
                     .Refused { why } => why.clone()
-                    .Asked if s.errand_silent() => "This is taking long. It goes on even if you stop waiting."
+                    .Asked if s.back_silent(p.n) => "This is taking long. It goes on even if you stop waiting."
                     _ => about_past(s, p)
                 }
                 words(mut v, "why", short(why, room), 12.0, if p.back is .Refused { .. } { EMBER } else { DIM })
@@ -445,7 +445,7 @@ pub fn bring_back(s: State, p: Past, mut v: ui.View<Msg>) {
         match p.back {
             .Can => button(mut v, "press", "Bring back", .Plain, .Back(p.n))
             .Refused { .. } => button(mut v, "press", "Try again", .Plain, .Back(p.n))
-            .Asked => if s.errand_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) } else { figure(mut v, "going", "bringing back…", DIM) }
+            .Asked => if s.back_silent(p.n) { button(mut v, "leave", "Stop waiting", .Plain, .Leave) } else { figure(mut v, "going", "bringing back…", DIM) }
             .Done => {
                 stamp(mut v, "done", "BACK", 11.0, INK, LIT, 8, down)
                 button(mut v, "show", "Show it", .Plain, .Show(p.place.clone()))

@@ -34,6 +34,9 @@ pub fn answer(mut s: State, code: i64, printed: str, said: str) -> Vec<str> {
     args
 }
 
+/// The removal that is next, and it goes.
+pub fn goes_well(mut s: State) -> Vec<str> { answer(mut s, 0, std.json.encode(told("gone", s.drain.items[s.drain.at].id, "", 0, 0)), "") }
+
 test "a scan ticks what can go and nothing else" {
     let s = some_finds()
     assert s.ticked(.None).count == 4
@@ -129,14 +132,33 @@ test "refused for a reason nobody had read, it's unticked, and goes with the new
     assert answer(mut s, 0, "", "") == ["clean", "--looked", "w3", "why of w3; and another", "--json"]
 }
 
-test "what needs a look and is refused for something else keeps its tick" {
-    let s = some_finds()
-    for id in ["w1", "w2", "c1", "p1", "w3"] { s.tick(id) }
-    s.change(.Ask(.None))
-    s.change(.Drain)
-    let no = drainula.Line { verdict: "look", ..told("refused", "w3", "Something changed in it while it was being checked", 0, 0) }
-    let _ = answer(mut s, 1, std.json.encode(no), "")
-    assert s.drain.items[0].end is .Kept { .. } && !s.drain.items[0].asks && ticked(s, "w3")
+test "a yes is for one find, once, however it ended" {
+    let ends: [(str, i64); 5] = [("gone", 0), ("partly", 1), ("refused", 1), ("failed", 1), ("", 137)]
+    for (end, code) in ends {
+        let s = some_finds()
+        for id in ["w1", "w2", "c1", "p1", "w3"] { s.tick(id) }
+        s.change(.Ask(.None))
+        s.change(.Drain)
+        assert answer(mut s, code, if end.is_empty() { "" } else { std.json.encode(told(end, "w3", "Something changed in it while it was being checked", 0, 0)) }, "") == ["clean", "--looked", "w3", "why of w3", "--json"]
+        assert end == "gone" || !ticked(s, "w3") && !s.drain.items[0].asks
+        // One that is made again before a whole look passes without it is another one.
+        look_at(mut s, [found("w3", "worktree", "look", 0)])
+        assert !ticked(s, "w3")
+    }
+}
+
+test "a yes isn't kept for later by a look cut short" {
+    let s = State {}
+    s.start_scan()
+    s.take(found("w3", "worktree", "look", 0))
+    s.stop_look()
+    s.tick("w3")
+    s.start_scan()
+    s.take(drainula.Line { why: "why of w3; and another", ..found("w3", "worktree", "look", 0) })
+    s.stop_look()
+    assert !ticked(s, "w3")
+    look_at(mut s, [found("w3", "worktree", "look", 0)])
+    assert !ticked(s, "w3")
 }
 
 test "old versions are together, those that can go first, and one in use is with what stays" {
@@ -177,10 +199,10 @@ test "programs go first, one run each, and only ticks given to a look are said a
     s.tick("w3")
     s.change(.Ask(.None))
     s.change(.Drain)
-    assert answer(mut s, 0, "", "") == ["clean", "p1", "--json"]
-    assert answer(mut s, 0, "", "") == ["clean", "w2", "--json"]
+    assert goes_well(mut s) == ["clean", "p1", "--json"]
+    assert goes_well(mut s) == ["clean", "w2", "--json"]
     assert answer(mut s, 1, std.json.encode(told("kept", "w1", "2 files changed since you looked", 0, 0)), "") == ["clean", "w1", "--json"]
-    assert answer(mut s, 0, "", "") == ["clean", "--looked", "w3", "why of w3", "--json"]
+    assert goes_well(mut s) == ["clean", "--looked", "w3", "why of w3", "--json"]
     assert answer(mut s, 1, "", "") == ["clean", "c1", "--json"]
     assert s.drain.over
     assert s.drain.gone(true) == Sum { count: 2, bytes: 3_000_000_000, unknown: 1 }
@@ -208,9 +230,74 @@ test "stopping waits for the one it's on and leaves the others" {
     s.change(.Stop)
     s.change(.Close)
     assert s.sheet is .Drain && !s.drain.over
-    s.errand_ended(0, "", "")
+    s.errand_ended(0, std.json.encode(told("gone", "p1", "", 0, 0)), "")
     assert s.drain.over && s.drain.items[0].end is .Gone && s.drain.items[1].end is .Skipped
     assert s.next_errand() is .Some(args) && args[0] == "history"
+}
+
+test "stopped while something else is ending, not even the first one begins" {
+    let s = some_finds()
+    s.errands.push(.Restore { n: 3 })
+    let _ = s.next_errand()
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    for _ in 0..200 { s.beat() }
+    // What is taking long isn't the drain's.
+    assert s.errand_silent() && !s.clean_silent() && s.back_silent(3) && !s.back_silent(4)
+    s.change(.Stop)
+    assert s.drain.over && s.drain.items[0].end is .Skipped && s.busy is .Some(.Restore { .. })
+    s.errand_ended(0, "{\"ok\":true}", "")
+    assert s.next_errand() is .Some(args) && args[0] == "history" && s.next_errand() is .None
+}
+
+test "only an answer about that very thing says that it went" {
+    let answers: [str; 5] = ["", "what?", std.json.encode(told("gone", "w1", "", 9, 9)), std.json.encode(told("vanished", "c1", "", 9, 9)), "{\"ok\":true}"]
+    for printed in answers {
+        let s = some_finds()
+        s.change(.Ask(.Some(.Cache)))
+        s.change(.Drain)
+        let _ = answer(mut s, 0, printed, "")
+        assert s.drain.items[0].end is .Unsure { why } && why.starts_with("It ended without saying")
+        assert s.drain.gone(true) == Sum {} && s.index_of("c1") is .Some(_)
+        s.past = [Past { n: 3, name: "w", place: "/a/w", at: 0 }]
+        s.errands = []
+        s.change(.Back(3))
+        let _ = answer(mut s, 0, if printed.contains("ok") { "{\"ok\":false}" } else { printed.clone() }, "")
+        assert s.past[0].back is .Refused { .. } && !s.behind
+    }
+}
+
+test "nothing goes without an engine that works, or settings that say what to keep" {
+    for i in 0..3 {
+        let s = some_finds()
+        s.change(.Ask(.None))
+        if i == 0 { s.missing = true } else if i == 1 { s.dead = "Permission denied" } else { s.broken = "/c/config.toml: line 4" }
+        s.change(.Drain)
+        assert s.sheet is .None && s.errands.is_empty() && !s.drain.running()
+        s.change(.Ask(.None))
+        assert s.sheet is .None
+    }
+    let s = State { missing: true, past: [Past { n: 3, name: "w", place: "/a/w", at: 0 }] }
+    s.change(.Back(3))
+    assert s.past[0].back is .Refused { .. } && s.errands.is_empty()
+}
+
+test "a part of a size is at least that, and only no size at all isn't measured" {
+    let s = State {}
+    s.start_scan()
+    s.take(found("c1", "cache", "goes", 5_000_000_000))
+    s.take(found("c2", "cache", "goes", 0))
+    s.take(told("size", "c1", "At least this much: some of it couldn't be read", 5_000_000_000, 0))
+    s.take(told("size", "c2", "At least this much: measuring it took more than 120 seconds", 12_000_000_000, 0))
+    s.take(told("done", "", "", 0, 0))
+    assert s.can_go() == Sum { count: 2, bytes: 17_000_000_000, least: true } && s.not_measured(s.can_go()).is_empty()
+    assert find_size(s.now.finds[0]) == "at least 12.0 GB" && drain_lines(s, .None)[0].1 == "at least 17.0 GB"
+    assert !std.text.join(subtitle(s), " ").contains("measured")
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    assert s.drain.items[0].known && s.drain.items[0].least
+    let _ = answer(mut s, 0, std.json.encode(told("gone", "c2", "", 13_000_000_000, 13_000_000_000)), "")
+    assert !s.drain.items[0].least
 }
 
 test "nothing is drained without being asked, nor with nothing ticked" {
@@ -426,14 +513,14 @@ test "a removal that never ends can be left, and the others don't begin" {
     for _ in 0..200 { s.beat() }
     assert s.errand_silent() && !s.errand_lost()
     s.change(.Leave)
-    assert s.drain.over && s.drain.items[0].end is .Kept { .. } && s.drain.items[1].end is .Skipped
+    assert s.drain.over && s.drain.items[0].end is .Unsure { .. } && s.drain.items[1].end is .Skipped
 }
 
 test "a drain says the space before it, and after it once it's measured again" {
     let s = some_finds()
     s.change(.Ask(.Some(.Cache)))
     s.change(.Drain)
-    let _ = answer(mut s, 0, "", "")
+    let _ = goes_well(mut s)
     assert s.drain.over && s.drain.before == 36_000_000_000 && s.drain.after == 0
     // The look after it reads the settings too, and how it went stays on screen.
     s.change(.Settings)
@@ -479,7 +566,7 @@ test "one that went in part isn't gone, and says why" {
     s.change(.Ask(.Some(.Cache)))
     s.change(.Drain)
     let _ = answer(mut s, 1, lines([told("disk", "", "", 35_000_000_000, 460_000_000_000), told("partly", "c1", "2 files couldn't be removed", 6_000_000_000, 8_000_000_000), told("warning", "", "The history couldn't be written", 0, 0), told("disk", "", "", 41_000_000_000, 460_000_000_000)]), "")
-    assert s.drain.items[0].end is .Partly { why } && why == "2 files couldn't be removed" && s.drain.partly().len() == 1 && s.drain.kept().is_empty()
+    assert s.drain.items[0].end is .Partly { why } && why == "2 files couldn't be removed; The history couldn't be written" && s.drain.partly().len() == 1 && s.drain.kept().is_empty()
     assert s.drain.gone(true) == Sum { bytes: 6_000_000_000 } && s.index_of("c1") is .Some(_)
 }
 
@@ -495,7 +582,7 @@ test "an interruption says what it didn't reach, and what it left without a word
     let _ = answer(mut s, 1, lines([told("left", "w2", "", 0, 0), told("done", "", "", 0, 0)]), "")
     assert s.drain.items[0].end is .Kept { why } && why.contains("before its turn")
     let _ = answer(mut s, 137, lines([told("started", "w1", "", 0, 0)]), "")
-    assert s.drain.items[1].end is .Kept { why } && why.contains("before saying how it went")
+    assert s.drain.items[1].end is .Unsure { why } && why.contains("without saying how it went")
 }
 
 test "a clean that can't start says why" {
@@ -536,13 +623,12 @@ test "a drain empties by weight, and what stays isn't gone" {
     s.change(.Drain)
     assert s.drain.left() == 1.0
     // A program, the bigger of two worktrees, the other, and a cache.
-    let _ = answer(mut s, 0, "", "")
+    let _ = goes_well(mut s)
     let after_program = s.drain.left()
     assert after_program < 1.0 && after_program > 0.9
     let _ = answer(mut s, 1, "", "it's in use")
     assert s.drain.left() == after_program
-    let _ = answer(mut s, 0, "", "")
-    let _ = answer(mut s, 0, "", "")
+    for _ in 0..2 { let _ = goes_well(mut s) }
     assert s.drain.left() > 0.0 && s.drain.left() < 0.3
 }
 
@@ -585,6 +671,6 @@ test "a worktree that went has its place before the history is read" {
     let s = some_finds()
     s.change(.Ask(.Some(.Worktree)))
     s.change(.Drain)
-    for _ in 0..2 { let _ = answer(mut s, 0, "", "") }
+    for _ in 0..2 { let _ = goes_well(mut s) }
     assert s.drain.over && s.reading_past() && s.past.is_empty()
 }

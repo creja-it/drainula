@@ -61,7 +61,7 @@ test "draining asks once, says how it went, and brings a worktree back" {
     press(mut w, mut s, page_id().child("foot").child("drain").child("press"))
     press(mut w, mut s, paper_id().child("answers").child("yes").child("press"))
     assert s.drain.running() && s.errands.len() == 1
-    for _ in 0..4 { let _ = answer(mut s, 0, "", "") }
+    for _ in 0..4 { let _ = goes_well(mut s) }
     assert s.drain.over
     let _ = answer(mut s, 0, "{\"ok\":true,\"items\":[{\"n\":7,\"state\":\"gone\",\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\",\"commit\":\"c1\"}]}", "")
     let at = s.drain.items.find_index({ i => i.id == "w1" }) ?? 99
@@ -349,7 +349,7 @@ test "one that can't go stays in the drain's list, and one that goes leaves it" 
     let _ = pass(mut w, mut s, 500)
     let items = paper_id().child("work").child("items")
     let _ = answer(mut s, 1, "", "it's in use")
-    let _ = answer(mut s, 0, "", "")
+    let _ = goes_well(mut s)
     show(mut w, s)
     assert w.rect_of(items.child("item0")) is .Some(_) && w.rect_of(items.child("item1")) is .None && w.rect_of(items.child("item2")) is .Some(_)
 }

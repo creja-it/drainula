@@ -71,7 +71,7 @@ priv fn amount(s: State, mut v: ui.View<Msg>) {
     let (disk, memory) = (d.gone(true), d.gone(false))
     let only_programs = d.items.find_index({ i => !(i.kind is .Running) }) is .None
     let some = disk.count + memory.count > 0 || disk.bytes > 0
-    let big = if d.over && !some { "Nothing went" } else if only_programs { kind_count(.Running, memory.count) } else if d.over && disk.bytes == 0 { "${disk.count + memory.count} gone" } else if disk.bytes == 0 { "0 MB" } else { drainula.size_text(disk.bytes) }
+    let big = if d.over && !some { if !d.partly().is_empty() { "Went only in part" } else if !d.unsure().is_empty() { "Not known yet" } else { "Nothing went" } } else if only_programs { kind_count(.Running, memory.count) } else if d.over && disk.bytes == 0 { "${disk.count + memory.count} gone" } else if disk.bytes == 0 { "0 MB" } else { drainula.size_text(disk.bytes) }
     // Kept here also before the end: a stamp comes down only if it was up.
     let down = turning(mut v, "landed", d.over && some, LAND)
     v.row("amount", ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
@@ -101,13 +101,14 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
     let above: u64 = 0
     for i in d.kept() { if !near.contains(i) { above += 1 } }
     for i in d.partly() { if !near.contains(i) { above += 1 } }
+    for i in d.unsure() { if !near.contains(i) { above += 1 } }
     let note = if d.stopping { "It finishes this one, and leaves the others." }
-        else if s.errand_silent() { "This one is taking long. It goes on even if you stop waiting." }
-        else if above > 0 { "$above more couldn't go. All of them are told at the end, with why." } else { "" }
+        else if s.clean_silent() { "This one is taking long. It goes on even if you stop waiting." }
+        else if above > 0 { "$above more didn't go as they should. All of them are told at the end, with why." } else { "" }
     v.row("note", ui.Box { h: .Fixed { pt: 16.0 }, align: .Center }) { mut v => words(mut v, "text", note, 12.5, DIM) }
     v.describe_live_polite()
     answers(mut v) { mut v =>
-        if s.errand_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) }
+        if s.clean_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) }
         button(mut v, "stop", if d.stopping { "Stopping…" } else { "Stop after this one" }, press_if(!d.stopping, .Plain), .Stop)
     }
 }
@@ -120,7 +121,8 @@ priv fn item_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let (why, color) = match item.end {
         .Kept { why } => (why.clone(), EMBER)
         .Partly { why } => ("Only in part: $why", EMBER)
-        _ => (if now { if d.step.is_empty() { "Checking it again…" } else { d.step.clone() } } else { "Waiting" }, DIM)
+        .Unsure { why } => (why.clone(), EMBER)
+        _ => (if now && !(s.busy is .Some(.Clean { .. })) { "Waiting for what was going on before…" } else if now { if d.step.is_empty() { "Checking it again…" } else { d.step.clone() } } else { "Waiting" }, DIM)
     }
     // A new one comes from a row below, together with those that move up.
     let moves = v.style(ui.Style { enter_dy: NEAR_H, ..moving_row(0) })
@@ -133,7 +135,7 @@ priv fn item_row(s: State, i: u64, mut v: ui.View<Msg>) {
                 words(mut v, "why", short(why, 52), 12.0, color)
                 if now { v.describe_live_polite() }
             }
-            figure(mut v, "size", if item.known { size_about(item.kind is .Running, item.bytes) } else { "size unknown" }, DIM)
+            figure(mut v, "size", if item.known { size_about(item.kind is .Running, item.bytes, item.least) } else { "size unknown" }, DIM)
         }
     }
 }
@@ -143,6 +145,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let disk = d.gone(true)
     let partly = d.partly()
     let kept = d.kept()
+    let unsure = d.unsure()
     let memory = d.gone(false)
     amount(s, mut v)
     let skipped: u64 = 0
@@ -150,6 +153,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
     else if !partly.is_empty() { said.push("Nothing went completely. What is left is below, with why.") }
+    else if !unsure.is_empty() { said.push(if unsure.len() == 1 { "The new look says if it went." } else { "The new look says which ones went." }) }
     else if kept.len() == d.items.len() && d.items.find_index({ i => !i.asks }) is .None { said.push("Nothing was removed.") }
     else if kept.len() == d.items.len() { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
     let asks: u64 = 0
@@ -167,11 +171,12 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     }
     // Their place is there also while the history is being read, or the sheet would grow twice.
     let back = [i for i in 0..d.items.len() if d.items[i].end is .Gone && d.items[i].kind is .Worktree && (s.reading_past() || s.past_at(d.items[i].place) is .Some(_))]
-    let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
-    if !kept.is_empty() || !partly.is_empty() || !back.is_empty() || !noted.is_empty() {
-        let all = back.len() * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 }) + (if partly.is_empty() { 0 } else { 36 })
+    let noted = [i for i in 0..d.items.len() if d.items[i].end is .Gone && !d.items[i].note.is_empty()]
+    if !kept.is_empty() || !partly.is_empty() || !unsure.is_empty() || !back.is_empty() || !noted.is_empty() {
+        let all = back.len() * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if unsure.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 }) + (if partly.is_empty() { 0 } else { 36 })
         for i in partly { if d.items[i].end is .Partly { why } { all += tall_of(why, PARTLY_WIDE) + 20 } }
         for i in kept { if d.items[i].end is .Kept { why } { all += tall_of(why, TOLD_WIDE) } }
+        for i in unsure { if d.items[i].end is .Unsure { why } { all += tall_of(why, TOLD_WIDE) } }
         for i in noted { all += tall_of(d.items[i].note, TOLD_WIDE) }
         let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
@@ -192,10 +197,11 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                     if !item.place.is_empty() { button(mut v, "show", "Show it", .Plain, .Show(item.place.clone())) }
                 }
             }
+            if !unsure.is_empty() { head(mut v, "unsure-head", "NOT KNOWN YET · ${unsure.len()}", true, 0.0) }
+            for i in unsure { if d.items[i].end is .Unsure { why } { told_row(mut v, "unsure$i", d.items[i].name, why, edge) } }
             if !kept.is_empty() { head(mut v, "kept-head", "COULDN'T GO · ${kept.len()}", true, 0.0) }
             for i in kept {
-                let why = if d.items[i].end is .Kept { why } { why.clone() } else { "" }
-                told_row(mut v, "kept$i", d.items[i].name, why, edge)
+                if d.items[i].end is .Kept { why } { told_row(mut v, "kept$i", d.items[i].name, why, edge) }
             }
             if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
             for i in noted { told_row(mut v, "noted$i", d.items[i].name, d.items[i].note, edge) }

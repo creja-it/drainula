@@ -218,6 +218,17 @@ priv fn judge(home: str, w: Choice, it: About, mut places: Places) -> Result<Jud
     } catch { Unsure { msg } => .Err(id_line(NOT_TOUCHED, w.id, msg)) }
 }
 
+/// Why it can't go when a worktree of any repository is inside it, or "".
+priv fn guest_in(a: Around, l: Line, thing: Thing) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+    let folder = match thing {
+        .Worktree { .. } => l.place.clone()
+        .Cache { way } => way.real.clone()
+        .Program | .Simulator => return ""
+    }
+    let guest = worktree_within(a, folder)
+    if guest.is_empty() { "" } else { "A worktree of another repository is inside it: $guest" }
+}
+
 /// From the judgement to the end, for one thing. What comes back is its last line. A rehearsal goes
 /// through the same steps up to the first that would change something.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
@@ -240,6 +251,8 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         size = m.bytes
     }
     let .Some(fd) = history else {
+        let guest = guest_in(a, l, thing)
+        if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
         let spare: u64 = if thing is .Worktree { tree } { tree.spare.len() } else { 0 }
         return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
     }
@@ -267,6 +280,8 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         if !same { return ending_line(NOT_TOUCHED, l, "Something changed in it while it was being checked", 0, size) }
     }
 
+    let guest = guest_in(a, l, thing)
+    if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
     // Judging may have taken minutes, and who has closed the window in the meantime wants no more.
     v.listen()
     if !v.heard { return ending_line(NO_TURN, l, "Nobody was there to hear about it any more", 0, size) }

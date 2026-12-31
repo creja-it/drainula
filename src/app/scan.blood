@@ -120,7 +120,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
         for l in find_versions(a, walked, listed) { if l.t == "found" { found(told, q, ready, l) } else { say(told, l) } }
         std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {
-            if look_with(a, listed.paths[i], listed.pasts.lookup(listed.paths[i])) is .Some(l) { found(told, q, ready, l) }
+            if look_with(a, listed.paths[i], listed.known.lookup(listed.paths[i])) is .Some(l) { found(told, q, ready, l) }
         } }
 
         let (simulators, trouble) = judge_simulators(a, phones.join_ok())

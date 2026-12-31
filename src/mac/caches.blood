@@ -67,12 +67,18 @@ priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.s
 }
 
 /// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
-/// sources in `build`.
+/// sources in `build`. Ignored isn't enough: git says it also of a `build` that it tracks as `Build`.
 priv fn is_only_built(a: Around, path: str) -> bool needs { std.sys.Process } {
     let project = folder_of(path)
     let name = last_name(path)
     if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
-    let tracked = ask_git(a.env, project, ["ls-files", "-z", "--", name.clone()], 20)
+    // Counted from the top: git compares the folders above without minding the case only if they're
+    // in the question.
+    let above = ask_git(a.env, project, ["rev-parse", "--show-prefix"], 20)
+    if !above.ok { return false }
+    let args: Vec<str> = ["ls-files", "-z", "--"]
+    for spec in pathspecs("${above.out.strip_suffix("\n") ?? above.out.clone()}$name") { args.push(spec.clone()) }
+    let tracked = ask_git(a.env, project, args, 20)
     tracked.ok && tracked.out.is_empty()
 }
 

@@ -38,7 +38,7 @@ test "an index with nothing hidden, and with something" {
             file(mut b, "a", 0, 0)
             file(mut b, name, flags, more)
             close_index(mut b, "TREE")
-            assert hides_files(b.view_of()) == .Some(hides)
+            assert read_index(b.view_of()) == .Some(Listing { hides })
         }
     }
 }
@@ -48,14 +48,27 @@ test "an index that can't be followed to its end isn't believed" {
     file(mut b, "a.txt", 0, 0)
     let cut = b.clone()
     close_index(mut b, "sdir")
-    assert hides_files(b.view_of()) is .None
+    assert read_index(b.view_of()) is .None
     close_index(mut cut, "TREE")
-    assert hides_files(cut.view_of()) == .Some(false)
-    assert hides_files(cut.view_of()[0..cut.len() - 1]) is .None
+    assert read_index(cut.view_of()) == .Some(Listing {})
+    assert read_index(cut.view_of()[0..cut.len() - 1]) is .None
     cut.push_byte(0)
-    assert hides_files(cut.view_of()) is .None
+    assert read_index(cut.view_of()) is .None
     let more = begin_index(2, 2)
     file(mut more, "a.txt", 0, 0)
     close_index(mut more, "TREE")
-    assert hides_files(more.view_of()) is .None && hides_files(b"") is .None
+    assert read_index(more.view_of()) is .None && read_index(b"") is .None
+}
+
+test "other repositories in an index" {
+    let b = begin_index(2, 2)
+    file(mut b, "a.txt", 0, 0)
+    let at = b.len()
+    file(mut b, "libs/sub", 0, 0)
+    b.set(at + 26, 0xE0)
+    close_index(mut b, "TREE")
+    assert read_index(b.view_of()) == .Some(Listing { inner: ["libs/sub"] })
+    // In version 4 names lean on the ones before: git is asked.
+    b.set(7, 4)
+    assert read_index(b.view_of()) is .None
 }

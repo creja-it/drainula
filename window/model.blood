@@ -20,7 +20,13 @@ pub struct Find {
     turn: u64 = 0
 }
 
-@derive(Copy, Eq) pub enum Size { Waiting, Known, Unknown }
+@derive(Copy, Eq) pub enum Size {
+    Waiting
+    Known
+    /// Only a part could be measured: it's more than that.
+    AtLeast
+    Unknown
+}
 
 pub enum Scan {
     Idle
@@ -70,10 +76,14 @@ pub enum End {
     Kept { why: str }
     /// Something went for good and something is still there.
     Partly { why: str }
+    /// Nobody said how it went: it may be there or not.
+    Unsure { why: str }
     Skipped
 }
 
 pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, seen: Option<str> = .None, end: End = .Waiting, asks: bool = false
+    /// `bytes` is only the part that could be measured.
+    least: bool = false
     /// What came free of one that went only in part.
     came: u64 = 0
     /// Something to know about one that went.
@@ -189,6 +199,8 @@ pub struct State {
     still: bool = false
     /// What the keyboard is on, when that has to be seen.
     ring: Option<ui.Rect> = .None
+    /// The list it's in, when only a part of the control is in it: the rest is under the header or the foot.
+    ring_in: Option<ui.Rect> = .None
     ring_on: ui.Id = ui.NO_KEY
     /// Where it was on the control before, and how many times it moved to another one.
     ring_was: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -209,6 +221,8 @@ pub struct Hint {
     due: bool = false
     /// Where the control is; until then nothing is shown.
     at: Option<ui.Rect> = .None
+    /// The control is out of sight: there's nothing to wait for until it's back.
+    away: bool = false
 }
 
 pub enum Msg {
@@ -282,6 +296,11 @@ priv fn said_in(answer: str, name: str) -> str {
     text_of(v, name)
 }
 
+priv fn says_ok(answer: str) -> bool {
+    let v = try { std.json.Value.parse(answer.trim())? } catch { std.json.Bad { .. } => return false }
+    v.get_view("ok") is .Some(x) && (x.as_bool() ?? false)
+}
+
 pub fn State.take(mut s: State, line: drainula.Line) {
     s.heard = true
     match line.t {
@@ -313,7 +332,8 @@ priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>, agreed: 
         "warning" => r.warnings.push(line.why.clone())
         "found" => r.take_find(line, spared, agreed)
         "size" => if r.index_of(line.id) is .Some(i) {
-            if line.why.is_empty() { r.finds[i].bytes = line.bytes; r.finds[i].size = .Known } else { r.finds[i].size = .Unknown }
+            r.finds[i].bytes = line.bytes
+            r.finds[i].size = if line.why.is_empty() { .Known } else if line.bytes > 0 { .AtLeast } else { .Unknown }
         }
         _ => {}
     }
@@ -366,6 +386,7 @@ priv fn State.cut_short(mut s: State, move how: Scan) {
     s.again = false
     s.whole = false
     s.now.settle()
+    s.forget_agreed()
 }
 
 priv fn Round.index_of(r: Round, id: str) -> Option<u64> { r.finds.find_index { f => f.id == id } }
@@ -391,13 +412,23 @@ pub fn State.beat(mut s: State) {
 
 pub fn State.scan_silent(s: State) -> bool { s.looking() && s.scan_quiet > QUIET }
 /// What goes or comes back is taking long: the person may stop waiting for it.
-pub fn State.errand_silent(s: State) -> bool { s.errand_quiet > QUIET && s.busy is .Some(.Clean { .. } | .Restore { .. }) }
+pub fn State.errand_silent(s: State) -> bool { s.clean_silent() || s.errand_quiet > QUIET && s.busy is .Some(.Restore { .. }) }
+pub fn State.clean_silent(s: State) -> bool { s.errand_quiet > QUIET && s.busy is .Some(.Clean { .. }) }
+/// The same, for the worktree with that number.
+pub fn State.back_silent(s: State, n: u64) -> bool { s.errand_silent() && s.busy is .Some(.Restore { n: one }) && one == n }
 /// It can be stopped without asking: nothing depends on its end.
 pub fn State.errand_lost(s: State) -> bool { s.errand_quiet > SMALL_QUIET && s.busy is .Some(.Settings | .History | .Change { .. } | .Apply { .. }) }
 
 // Sums
 
-@derive(Copy, Eq, Show) pub struct Sum { count: u64 = 0, bytes: u64 = 0, unknown: u64 = 0 }
+@derive(Copy, Eq, Show) pub struct Sum {
+    count: u64 = 0
+    bytes: u64 = 0
+    /// How many have no size at all.
+    unknown: u64 = 0
+    /// Some were measured only in part.
+    least: bool = false
+}
 
 pub fn State.sum(s: State, counts: |Find| -> bool) -> Sum {
     let all = Sum {}
@@ -405,7 +436,8 @@ pub fn State.sum(s: State, counts: |Find| -> bool) -> Sum {
         if !counts(f) { continue }
         all.count += 1
         all.bytes += f.bytes
-        if !(f.size is .Known) { all.unknown += 1 }
+        if f.size is .AtLeast { all.least = true }
+        if f.size is .Waiting | .Unknown { all.unknown += 1 }
     }
     all
 }
@@ -495,8 +527,9 @@ priv fn State.forget_agreed(mut s: State) {
     for (id, why) in agreed { if s.index_of(id) is .Some(i) && s.now.finds[i].ticked && s.now.finds[i].why == why { s.agreed.push((id.clone(), why.clone())) } }
 }
 
-/// Half a list, or an old one, is no base for a drain while a better one is on its way.
-pub fn State.can_drain(s: State, only: Option<Kind>) -> bool { !s.looking() && !s.drain.running() && s.ticked(only).count > 0 }
+/// Half a list, or an old one, is no base for a drain while a better one is on its way. And without a command line
+/// that works, or settings that say what to keep, nothing can go.
+pub fn State.can_drain(s: State, only: Option<Kind>) -> bool { !s.missing && s.dead.is_empty() && s.broken.is_empty() && !s.looking() && !s.drain.running() && s.ticked(only).count > 0 }
 
 /// Programs first: one of them may be at work in a worktree that goes too.
 priv const ORDER: [Kind; 3] = [Kind.Running, Kind.Worktree, Kind.Cache]
@@ -506,7 +539,7 @@ pub fn State.start_drain(mut s: State, only: Option<Kind>) {
     for kind in ORDER {
         for f in s.now.finds {
             if f.kind != kind || !f.ticked || !within(kind, only) { continue }
-            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known, seen: if f.verdict is .Look { s.agreed_to(f.id) } else { .None } })
+            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known | .AtLeast, least: f.size is .AtLeast, seen: if f.verdict is .Look { s.agreed_to(f.id) } else { .None } })
         }
     }
     if items.is_empty() { s.sheet = .None; return }
@@ -531,15 +564,26 @@ priv fn State.next_item(mut s: State) {
     s.errands.push(.History)
 }
 
+/// After the one it's on. When that one still waits for something else to end, it doesn't begin.
+priv fn State.stop_drain(mut s: State) {
+    if !s.drain.running() { return }
+    s.drain.stopping = true
+    if s.busy is .Some(.Clean { .. }) { return }
+    s.errands.retain { e => !(e is .Clean { .. }) }
+    s.next_item()
+}
+
 priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
     let at = s.drain.at
     if at >= s.drain.items.len() { return }
-    let gone = code == 0
+    let id = s.drain.items[at].id.clone()
     let why = said.clone()
-    let (measured, begun, partly) = (false, false, false)
+    let (measured, begun, gone, partly, told) = (false, false, false, false, false)
     let notes: Vec<str> = []
     for text in printed.lines() {
         let .Some(line) = drainula.read_line(text) else { continue }
+        // What is said of another thing says nothing of this one.
+        if line.id != id && !(line.t == "disk" || line.t == "warning") { continue }
         match line.t {
             // The first is the space before it, the last the space after.
             "disk" => {
@@ -548,38 +592,48 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
             }
             "gone" => {
                 gone = true
-                if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true }
-                if !line.why.is_empty() { notes.push(line.why.clone()) }
+                if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true; s.drain.items[at].least = false }
+                if !line.why.is_empty() { notes.push(why_at_home(line.why, s.home)) }
             }
             "started" => begun = true
             "partly" => { partly = true; s.drain.items[at].came = line.bytes }
             // What needs a look can be refused for the rest too.
-            "refused" => if line.why.starts_with(drainula.LOOK_FIRST) || line.why.starts_with(drainula.LOOK_AGAIN) { s.ask_again(at) }
-            "left" => why = "Drainula was stopped before its turn, so it wasn't touched."
+            "refused" => { told = true; if line.why.starts_with(drainula.LOOK_FIRST) || line.why.starts_with(drainula.LOOK_AGAIN) { s.ask_again(at) } }
+            "failed" => told = true
+            "left" => { told = true; why = "Drainula was stopped before its turn, so it wasn't touched." }
             "warning" => notes.push(line.why.clone())
             _ => {}
         }
     }
+    // A yes is for one find, once: what is there next with the same name and the same reason may be another.
+    s.agreed.retain { x => x.0 != id }
+    if s.index_of(id) is .Some(i) && s.now.finds[i].verdict is .Look { s.now.finds[i].ticked = false }
     if gone {
-        let id = s.drain.items[at].id.clone()
         s.drain.items[at].end = .Gone
         s.drain.items[at].note = std.text.join(notes, ". ")
         s.now.finds.retain { f => f.id != id }
     } else if partly {
-        s.drain.items[at].end = .Partly { why: if why.is_empty() { "Something is still there." } else { why } }
+        s.drain.items[at].end = .Partly { why: with_notes(if why.is_empty() { "Something is still there." } else { why }, notes) }
+    } else if !told && (begun || code == 0 || code == LEFT) {
+        s.drain.items[at].end = .Unsure { why: with_notes(if why.is_empty() { "It ended without saying how it went. The next look says if it's still there." } else { why }, notes) }
     } else {
-        if why.is_empty() { why = if begun { "It stopped before saying how it went. The next look says if it's still there." } else { "Drainula refused, without saying why." } }
-        s.drain.items[at].end = .Kept { why }
+        s.drain.items[at].end = .Kept { why: with_notes(if why.is_empty() { "Drainula refused, without saying why." } else { why }, notes) }
     }
     s.drain.at = at + 1
     s.next_item()
+}
+
+/// Each on a line of its own, as reasons are.
+priv fn with_notes(why: str, notes: Vec<str>) -> str {
+    let all: Vec<str> = [why.clone()]
+    for note in notes { if note != why { all.push(note.clone()) } }
+    std.text.join(all, "; ")
 }
 
 /// It was refused for a reason nobody had read. The old tick is no answer to it: only a new one is.
 priv fn State.ask_again(mut s: State, at: u64) {
     let id = s.drain.items[at].id.clone()
     s.drain.items[at].asks = true
-    s.agreed.retain { x => x.0 != id }
     if s.index_of(id) is .Some(i) { s.now.finds[i].ticked = false }
 }
 
@@ -600,6 +654,8 @@ pub fn Drain.kept(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.item
 
 pub fn Drain.partly(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Partly { .. }] }
 
+pub fn Drain.unsure(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Unsure { .. }] }
+
 /// How much of it is still there, from 1 to 0, as heavy as it is. Programs hold no disk, so they weigh little;
 /// what couldn't be measured, and everything when nothing is known, weighs the same.
 pub fn Drain.left(d: Drain) -> f64 {
@@ -619,7 +675,7 @@ pub fn Drain.left(d: Drain) -> f64 {
 /// The few to show while it works: the last that couldn't go stay where they were, above the one it's on.
 pub fn Drain.near(d: Drain, most: u64) -> Vec<u64> {
     let at = std.num.min(d.at, d.items.len())
-    let past = [i for i in 0..at if d.items[i].end is .Kept { .. } | .Partly { .. }]
+    let past = [i for i in 0..at if d.items[i].end is .Kept { .. } | .Partly { .. } | .Unsure { .. }]
     let room = std.num.max(most - std.num.min(d.items.len() - at, most), most / 2)
     let from = past.len() - std.num.min(past.len(), room)
     let out = past.slice(from, past.len())
@@ -699,11 +755,15 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
         .Apply { .. } => s.ai_applied(code, printed, why)
         .History => s.books = if code == 0 && s.take_past(printed) { .Read } else { .Failed }
         .Clean { .. } => s.item_ended(code, why, printed)
-        .Restore { n } => { if code == 0 { s.behind = true }; for p in mut s.past {
-            if p.n != n { continue }
-            if code == 0 { p.note = said_in(printed, "why") }
-            p.back = if code == 0 { .Done } else { .Refused { why: if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
-        } }
+        .Restore { n } => {
+            let back = code == 0 && says_ok(printed)
+            if back { s.behind = true }
+            for p in mut s.past {
+                if p.n != n { continue }
+                if back { p.note = said_in(printed, "why") }
+                p.back = if back { .Done } else { .Refused { why: if code == 0 { "It ended without saying how it went. Look again to see if it's back." } else if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
+            }
+        }
         .Change { key, op, value } => {
             let .Some(at) = KEYS.find_index { k => k == key } else { return }
             if code == 0 {
@@ -762,6 +822,7 @@ priv fn unsigned(said: str) -> str { if said.starts_with("drainula: ") { said["d
 pub fn State.bring_back(mut s: State, n: u64) {
     for p in mut s.past {
         if p.n != n || p.back is .Asked | .Done { continue }
+        if s.missing { p.back = .Refused { why: "Drainula's command line isn't next to this window." }; continue }
         p.back = .Asked
         s.errands.push(.Restore { n })
     }
@@ -872,8 +933,8 @@ pub fn State.change(mut s: State, msg: Msg) {
         .Why => s.hint.due = true
         .Hinted => s.hint.due = true
         .Ask(only) => if s.can_drain(only) { s.sheet = .Ask { only } }
-        .Drain => if s.sheet is .Ask { only } { s.start_drain(only) }
-        .Stop => s.drain.stopping = true
+        .Drain => if s.sheet is .Ask { only } { if s.can_drain(only) { s.start_drain(only) } else { s.sheet = .None } }
+        .Stop => s.stop_drain()
         .Close => if !s.drain.running() { s.sheet = .None }
         .Back(n) => s.bring_back(n)
         .Draft { field, text } => { s.drafts[field] = text.clone(); s.wrong[field] = ""; s.marked = .None }

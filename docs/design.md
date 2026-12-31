@@ -54,6 +54,8 @@ A program is a find when all of these hold: its parent is `launchd` (pid 1); nei
 group is the pid of a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
 What runs from inside an app (`.app/Contents/`) is the app's own and never a find, except headless browsers, Gradle and Kotlin daemons
 (they run on Android Studio's Java) and scripts run by a Python that comes as a bundle.
+The kind is read from what runs (the executable, the script or the package behind `node`, `npx`, `uv run` and the like), never from its arguments or the folders on the way; `mcp` has to be a word of its own in that name.
+When an option may hide which it is, it's no known kind.
 In this order: `keep.programs` matches → `stays`; younger than `wait.program_hours` → `stays`; then the table.
 A program that `goes` but has a TCP connection open with one outside its own family is only a `look`: somebody may be talking to it.
 So is one that would go when `launchctl` or `lsof` couldn't answer.
@@ -78,8 +80,8 @@ of each repository found that has a `worktrees` folder: git keeps one there for 
 Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (as `pwd -P` does; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. So is the question of step 13, after reading in the files of git's folders which commits are named there. `git status` is asked for each, always.
-`lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
-A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
+`lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count. It asks every disk, and one that doesn't answer keeps it waiting where it can't even be stopped: after 30 seconds it's left behind, and that's an `lsof` that couldn't say.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`. One mounted inside a folder of the walk is never entered, and its `warning` names it; so is one that comes only when somebody goes in. One of `look.folders` that is there and can't be reached is left out the same way.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked. `why` then holds **every reason to look**, with `; ` between them: first what couldn't be had back (12, 11, 9), then what couldn't be asked (`lsof`, T3 Code). Who agrees to remove it has read them all. The first `stays` ends it:
 
@@ -89,13 +91,13 @@ A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and 
 4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`. So does one whose branch nobody could say. A repository with its refs in tables (`reftable`) has only `refs/heads/.invalid` in `HEAD`: there git is asked for the branch, for what is halfway and for the logs
 5. touched less than `wait.worktree_minutes` ago (the folder, and `index` and `logs/HEAD` in its git folder) → `stays`
 6. its repository is gone → `look`: git can't say what's inside
-7. a rebase, merge, cherry-pick, revert or bisect is halfway → `stays`
+7. a rebase, merge, cherry-pick, revert or bisect is halfway, or something in it isn't of it → `stays`: another worktree of its repository, going by the paths of `git worktree list`, or a folder where another disk is mounted. Git would go into both without asking. Both are asked at each judgement, and when nobody can say → `stays`
 8. commits no remote has, and not contained in a main branch (`origin/main`, `origin/master`, `origin/development`, `origin/dev`, `main`, `master`, `development`, `dev`) → `stays`, with how many
-9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, unless it's a file git tracks in a `build/`: that's a source; and when only lockfiles are left → `look`
-10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules of its own: their history goes with it
+9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `.dart_tool/`, `.next/`, `node_modules/`) don't count; and when only lockfiles are left → `look`, with their names. What is new in a folder called `build` and git doesn't ignore is somebody's, like anywhere else
+10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules, whether git put them there or somebody cloned them by hand: their history goes with it
 11. files git was told not to look at (`assume-unchanged`, `skip-worktree`), which `git status` leaves out, that are on disk and different from what git has → `look`, with their names. In a sparse checkout they aren't on disk, and nothing is lost
-12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
-13. commits that only its own git folder names (in `logs/HEAD` after a `checkout --detach`, in `ORIG_HEAD`, under `refs/worktree/`), and that no branch, tag, remote or stash of the repository holds, now or in its log → they go with it. Mended and rebased work leaves them often, so the verdict doesn't change, but `why` says how many there are. When git can't say → `stays`
+12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names. Only plain files are read: a pipe with such a name counts as different
+13. commits that only its own git folder names (in `logs/HEAD` after a `checkout --detach`, in `ORIG_HEAD`, under `refs/worktree/`, also through a tag), and that no branch, tag, remote or stash of the repository holds, now or in its log → they go with it. Mended and rebased work leaves them often, so the verdict doesn't change, but `why` says how many there are. When git can't say, or something named there leads to no commit → `stays`
 14. otherwise → `goes`
 
 ## Caches
@@ -105,7 +107,7 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 | Name | Folder | Verdict |
 |---|---|---|
 | `derived-data` | `~/Library/Developer/Xcode/DerivedData` | `goes` |
-| `gradle` | `~/.gradle/caches`, `~/.gradle/wrapper/dists` | `goes` |
+| `gradle` | `~/.gradle/caches` | `goes` |
 | `coredevice` | `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas` | `goes` |
 | `dart-server` | `~/.dartServer` | `goes` |
 | `npm` | `~/.npm/_cacache` (not `_npx`: MCP servers run from there) | `goes` |
@@ -122,13 +124,38 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 | `codex-versions` | in `~/.codex/packages/standalone/releases`, all but the newest and the one `current` points to | `goes` |
 | `project-builds` | `build`, `.dart_tool`, `.next`, `target` folders of the projects in `look.folders`, over 50 MB | `goes` |
 
+One version is older than another only when both are finished: `1.0.0` and `1.0.0-beta.1` can't be told apart for certain, so both stay. Symbols of a device go by the version of the system, and by its build (`24B156`) only when that's the same. Those of a beta (`24D5034f`) neither go nor take the place of others.
 A name with more than one folder is one find per folder, and so is every old version and every build folder: `cache:NAME:PATH` is always the very folder that goes.
 A build folder is a find only if git ignores it and has no file of it under control: some projects keep their sources in `build`. Git is asked without minding the case, from the top of the repository down: on most Macs the `build` on disk may be what git tracks as `Build`. `keep.folders` counts here too.
 Those inside a worktree aren't finds: they go with it, and would be counted twice.
-`stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
+`stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it; another disk is mounted inside it, or, for a build folder, a worktree of its repository is there, as in step 7 of the worktrees. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`, and when what it leads to isn't there or doesn't answer, as with a disk that isn't connected.
 Sizes are those of `du -skHx`: the space taken on disk, a file with two names once, the link itself followed but not those inside, without leaving the disk. They come from `getattrlistbulk`, which tells many entries at a time, with as many workers as the fast cores, four at most. Each find has a time limit.
-A disk that isn't of this Mac (a network one, or one mounted by a program) could keep whoever asks waiting for ever: there, and where a folder doesn't open by its number, `du` and `pwd -P` are started instead, with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
+A disk that isn't of this Mac (a network one, or one mounted by a program) could keep whoever asks waiting for ever: there, and where a folder doesn't open by its number, `du` and `pwd -P` are started instead, with a time limit. One that couldn't be measured says so, and one on a disk that doesn't answer isn't measured at all. When only a part could be read, `bytes` is that part and `why` says it's more.
+
+### Versions of tools
+
+After an update the old version of a tool stays. Each one installed is a find, `cache:NAME:PATH`, judged by who asks for it:
+
+| Name | Folder | Who asks | Unused |
+|---|---|---|---|
+| `blood-versions` | `~/.blood/toolchains/v*` | `toolchain` in `workspace.blood` and `package.blood`; `~/.blood/default` | `look` |
+| `gradle-versions` | `~/.gradle/wrapper/dists/gradle-*` | `distributionUrl` in `gradle/wrapper/gradle-wrapper.properties` | `goes` |
+| `flutter-versions` | `~/fvm/versions/*` | `.fvmrc`, `.fvm/fvm_config.json`; `~/fvm/default` | `look` |
+| `node-versions` | the versions of nvm and fnm | `.nvmrc`, `.node-version`, `engines.node` and `volta.node` in `package.json`; the aliases of nvm and of fnm, `default` first | `look` |
+| `python-versions` | the versions of uv and pyenv | `.python-version`, `requires-python`, the `home` of `.venv` and `venv`; the tools of uv, the commands in `~/.local/bin`, the `version` of pyenv | `look` |
+| `rust-versions` | `~/.rustup/toolchains/*` | `rust-toolchain`, `rust-toolchain.toml`; the default and the overrides of rustup | `look` |
+| `ndk-versions` | `~/Library/Android/sdk/ndk/*` | `ndkVersion` in the Gradle files | `look` |
+
+Only Gradle's can be `goes`: it downloads a missing one by itself, and its folders have the very name projects ask for. For the others Drainula reads what people wrote its own way, not the tool's, and that isn't enough to remove anything without somebody looking.
+The projects are those in `look.folders` and in the folders of the agents, with every worktree, also those that could go. The walk that looks for repositories collects these files too, so it has the same limit: five levels deep. The files in the folders above each of `look.folders`, up to the home, count too.
+`stays` when: `keep.caches` has its name; a project asks for it; it may be the default; none of the same kind in that folder is newer for certain; a program runs from it; an alias, a command in `~/.local/bin` or another tool leads to it; a folder of the `PATH` is in it. The last is a help and not a guarantee: an app that is opened from the Finder has a short `PATH`, without what a shell adds to it.
+- A range, an alias or a channel protects every version it could mean, not only the one the tool would choose. So does a default.
+- Only two finished versions of the same maker and for the same machine can be told apart by age. A release candidate, a nightly, a channel or somebody's own build always stays.
+
+What may be about any version is a doubt, and with one all those of that tool that nothing keeps are `look`: a request that can't be made out, also when it's empty or only its beginning makes sense; an alias or a default that leads nowhere; anything that is there and couldn't be read, `look.folders` and the agents' folders included. What couldn't be read isn't something to agree to: `clean` leaves the version, `--looked` or not. Only what isn't there counts as nothing.
+Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, how many global npm packages would go, and for a version that is a clone, as FVM's are, the files somebody changed or added in it, also those git was told to keep quiet about, the commits, stashed ones too, that are nowhere else, and that somebody made worktrees of it.
+`clean` walks once for all the versions it's given, and again right before each goes: a project may have begun to ask for it after the scan.
 
 ## Configuration
 
@@ -177,7 +204,7 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-**The `size` of a find always comes after its `found`, but not after all of them.** Those that can go are measured first, and one worker begins while finds are still being looked for. After the step `Measuring`, which comes when all are told, the other workers join it, and `look` and `stays` have their turn. Among those with the same verdict the ones that look smaller come first, so most sizes are known early.
+**The `size` of a find always comes after its `found`, but not after all of them.** Those that can go are measured first, and one worker begins while finds are still being looked for. The other workers join it when only the `project-builds` are left to tell, because those are waited for. After the step `Measuring`, which comes when all are told, `look` and `stays` have their turn. Among those with the same verdict the ones that look smaller come first, so most sizes are known early.
 Only `project-builds` are measured before they're told: under 50 MB they aren't finds, and git isn't even asked.
 Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds` the order changes from one scan to the next, and so does the order of the sizes.
 A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.
@@ -199,17 +226,17 @@ Worktrees, build folders and caches are judged twice. After the first judgement 
 `--dry-run` goes through the same steps up to the first that would change something, so what it refuses is what `clean` refuses.
 
 - **Program:** `SIGTERM`, only if pid, start time and command still match when asked a last time. Never `SIGKILL`: after 10 seconds it says it's still there, going by pid, start time and user, since many change their title while they quit. Only the program itself is told; if something it had started goes on, `why` says so. A simulator: `xcrun simctl shutdown`.
-- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. When generated files or lockfiles changed, exactly those are put back first, as they are in the commit that was judged, after checking once more that it's still there, and stopping at the first that can't be; if git still refuses, something else came in and it stays.
-  From before the second judgement to the end `clean` holds the lock git takes to move `HEAD` (`HEAD.lock` in git's folder for the worktree, `reftable/tables.list.lock` when refs are in tables): nobody can commit or change branch in it meanwhile. Killed right there, `clean` leaves the lock behind; git then names the file, and it has to be deleted by hand.
+- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. Whatever the judgement said, it's asked once more right before that whether another worktree or another disk is inside it; the same goes for a cache. And both are gone through once, before the history, for a `.git` file of a worktree of any other repository that still knows it: then it's refused. A `.git` folder doesn't count, since packages are downloaded with one. When generated files or lockfiles changed, exactly those are put back first, as they are in the commit that was judged, after checking once more that it's still there, and stopping at the first that can't be; if git still refuses, something else came in and it stays.
+  From before the second judgement to the end `clean` holds the lock git takes to move `HEAD` (`HEAD.lock` in git's folder for the worktree, `reftable/tables.list.lock` when refs are in tables): nobody can commit or change branch in it meanwhile. When the lock is there already it's refused, in a rehearsal too, and `why` says which file it is: killed right there, `clean` leaves it behind, and it has to be deleted by hand.
   An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
 - **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on. It's done by folder handles, from `/` down, so a link put in the way leads nowhere. Folders closed to writing are opened to their owner. What can't be removed is counted and said, and the rest goes.
-  A cache is refused when it's in a git repository (but for a build folder that isn't a link), looking all the way up from where it really is to the home or to `/`: it would be somebody's project. So is a whole disk, and a link that leads nowhere.
+  A cache that a link leads to, itself or a folder above it, is refused when it's in a git repository, looking all the way up from where it really is to the home or to `/`: it would be somebody's project. For a version of a tool the look starts from the folder above, as the version may be a clone itself. Without a link on the way nothing is looked for: build folders are inside their projects, and what nvm and pyenv install is inside their clones. So is a whole disk, and a link that leads nowhere.
 
 What git ignores in a worktree goes without git looking at it. So an ignored file made in the moment between the judgement and the removal goes too: it's the one thing nothing checks twice.
 
-A commit that only a branch on the remote holds is lost once that branch is deleted there and pruned here, so before a worktree goes its commit gets a reference in its repository, `refs/drainula/TIME-N`, and git's own cleanup leaves it alone. `restore` removes the reference. The commits only its own git folder still named get one each, `refs/drainula/TIME-N-1` and so on, but for those that come before others of them; `history` and `restore` name these, and they stay after `restore` too, since the new worktree doesn't know them. Who doesn't want one any more deletes it with `git update-ref -d`.
+A commit that only a branch on the remote holds is lost once that branch is deleted there and pruned here, so before a worktree goes its commit gets a reference in its repository, `refs/drainula/TIME-N`, and git's own cleanup leaves it alone. `restore` removes the reference. The commits only its own git folder still named get one each, `refs/drainula/TIME-N-1` and so on, but for those that come before others of them; `history` and `restore` name these, and they stay after `restore` too, since the new worktree doesn't know them. When git doesn't remove the worktree after all, it still names its commits: the references are taken away, and the history says none. Who doesn't want one any more deletes it with `git update-ref -d`.
 
-An interruption (`SIGINT`, `SIGTERM`, `SIGHUP`, or nobody reading the answers any more) stops `clean` after the thing it's on; the others are `left`. One whose `started` nobody could read isn't touched either.
+An interruption (`SIGINT`, `SIGTERM`, `SIGHUP`, or nobody reading the answers any more) stops `clean` after the thing it's on; the others are `left`. Whether somebody still reads is asked before each thing, and again once it's judged, before the history: then it's `left` too.
 Only one `clean` or `restore` at a time: a second one is refused.
 
 `clean --json` prints lines like the scan's, with the same fields. Each id has a `started` and then one end, or only a `left`:
@@ -241,10 +268,11 @@ An id given twice counts once, and having looked counts; with two reasons, the l
 A thing still `started` was cut short, or is going on now. If the first line can't be written the thing isn't touched. A line cut short spoils only itself.
 
 `history --json` prints `"ok":true` with `file`, `broken` (how many lines couldn't be read) and `items`, oldest first, each with
-`n`, `state`, `at` (seconds since 1970), `id`, `kind`, `name`, `place`, `why`, `bytes`, `repository`, `branch` (empty when it was on none), `commit`, `kept_by` (the reference), `aside` (those of the commits it had left behind) and `trash` (where it is there). A worktree with a `commit` can be restored.
+`n`, `state`, `at` (seconds since 1970), `id`, `kind`, `name`, `place`, `why`, `bytes`, `repository`, `branch` (empty when it was on none), `commit`, `kept_by` (the reference), `aside` (those of the commits it had left behind), `entry` (git's own folder for the worktree), `listed` (its path as git has it there), `inode` (the number of its folder) and `trash` (where it is there). `kept_by` and `aside` are empty when those references aren't there; after `started` alone they may not have been made. A worktree with a `commit` can be restored.
 
 `restore N` makes a worktree again where it was, at its branch, or at its commit when the branch moved, is gone or is checked out elsewhere. It refuses a folder that exists, a repository or a commit that is gone, and a place that now leads elsewhere.
-When the removal was cut short after the folder went, git still lists the worktree: that entry alone is dropped first, never with `--force`, and only if it's at the same commit, isn't locked and names no commit that nothing else holds.
+A thing already `restored` is refused: what became of it since isn't written anywhere.
+When the removal was cut short after the folder went, git still lists the worktree, in `entry`, and that alone is dropped first, never with `--force`. It must be the one that was left there: still about the path in `listed`, written before the removal, of a thing that ended as `started` or `gone`, at the same commit, with nothing staged, not locked and with no commit that nothing else holds. And the disk must not find the folder by its number, which it would if it had only been moved. In doubt nothing is touched, and `error` says what git still lists.
 Restoring brings back what git had: not the ignored files, nor what was put back. The repository's hooks don't run. `--json` prints `"ok":true` with `n`, `place`, `branch` (empty when it's only at its commit), `commit`, `why` it isn't on its branch and `aside`, as in the history.
 
 ## Set up with an AI

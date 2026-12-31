@@ -69,15 +69,18 @@ pub fn rolled_width(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
 
 /// A text whose digits are on wheels: when its number changes they turn to the new one. It's read aloud once,
 /// as it will be.
-pub fn rolled(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+pub fn rolled(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color, heading: bool = false) {
     let font = ui.Font.aligned(size, face, .Center)
     let digit = std.f32.ceil(v.measure_text("0", font))
     let high = std.f32.round(size * 1.4)
     let style = v.style(ui.Style { font, color: .Some(color) })
     let all = pieces(text)
     let units = units_end(all)
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: high } }) { mut v =>
-        v.describe(0, text)
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: high } }) { mut v =>
+        // Not seen, but heard: only a text can be a heading, or give its name to the row it's in.
+        let heard = v.style(ui.Style { font, color: .Some(ui.Color.clear()) })
+        v.text_box("heard", text, .Fill, .Fill, heard)
+        if heading { v.describe_heading() }
         v.row("wheels", ui.Box { w: .Hug, h: .Fill }) { mut v =>
             v.decorative()
             for i in 0..all.len() {

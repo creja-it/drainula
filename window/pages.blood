@@ -10,7 +10,7 @@ priv const SIDE: f32 = 32.0
 priv const ROW_PAD: f32 = 12.0
 
 /// The first and the last are further than any list.
-priv const TURNS: [(ui.KeyIn, i64); 4] = [(.PageDown, 1), (.PageUp, -1), (.End, 100000), (.Home, -100000)]
+pub const TURNS: [(ui.KeyIn, i64); 4] = [(.PageDown, 1), (.PageUp, -1), (.End, 100000), (.Home, -100000)]
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(PAPER) })
@@ -181,8 +181,7 @@ priv fn tonight(s: State, mut v: ui.View<Msg>) {
         let faded = v.style(ui.Style { opacity: 1.0 - 0.5 * old })
         v.col("numbers", ui.Box { gap: 4.0, style: faded }) { mut v =>
             v.col("head", ui.Box { h: .Fixed { pt: 68.0 }, justify: .End, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
-                rolled(mut v, "big", headline(s), 48.0, ui.FACE_BOLD, BONE)
-                v.describe_heading()
+                rolled(mut v, "big", headline(s), 48.0, ui.FACE_BOLD, BONE, true)
             }
             v.col("about", ui.Box { h: .Fixed { pt: 48.0 }, gap: 4.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
                 for text in subtitle(s) { words(mut v, text, text, 13.5, DIM) }
@@ -379,7 +378,7 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
                 words(mut v, "name", short(f.name, room), 13.5, if stays { DIM } else { BONE })
                 for i in 0..told.len() { whole(mut v, "why$i", told[i], line, DIM) }
             }
-            figure(mut v, "size", size, if stays || !(f.size is .Known) { DIM } else { BONE })
+            figure(mut v, "size", size, if stays || !(f.size is .Known | .AtLeast) { DIM } else { BONE })
         }
     }
 }
@@ -389,7 +388,7 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
 priv fn told_in_row(s: State, f: Find, wide: u64) -> Vec<str> {
     // Where they're all together, each says what it is.
     let first = if s.looking() && !s.again || part_of(f) is .Old { "${verdict_text(f.verdict)} · " } else { "" }
-    if !(f.verdict is .Look) { return ["$first${f.why}"] }
+    if !(f.verdict is .Look) { return ["$first${why_at_home(f.why, s.home)}"] }
     let all = reasons(f.why)
     if all.is_empty() { all.push("It didn't say why") }
     all[0] = "$first${all[0]}"
@@ -420,7 +419,7 @@ priv fn drained(s: State, past: Vec<u64>, room: u64, mut v: ui.View<Msg>) {
                 words(mut v, "name", short(p.name, room), 13.5, DIM)
                 let why = match p.back {
                     .Refused { why } => why.clone()
-                    .Asked if s.errand_silent() => "This is taking long. It goes on even if you stop waiting."
+                    .Asked if s.back_silent(p.n) => "This is taking long. It goes on even if you stop waiting."
                     _ => about_past(s, p)
                 }
                 words(mut v, "why", short(why, room), 12.0, if p.back is .Refused { .. } { EMBER } else { DIM })
@@ -445,7 +444,7 @@ pub fn bring_back(s: State, p: Past, mut v: ui.View<Msg>) {
         match p.back {
             .Can => button(mut v, "press", "Bring back", .Plain, .Back(p.n))
             .Refused { .. } => button(mut v, "press", "Try again", .Plain, .Back(p.n))
-            .Asked => if s.errand_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) } else { figure(mut v, "going", "bringing back…", DIM) }
+            .Asked => if s.back_silent(p.n) { button(mut v, "leave", "Stop waiting", .Plain, .Leave) } else { figure(mut v, "going", "bringing back…", DIM) }
             .Done => {
                 stamp(mut v, "done", "BACK", 11.0, INK, LIT, 8, down)
                 button(mut v, "show", "Show it", .Plain, .Show(p.place.clone()))

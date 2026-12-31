@@ -64,7 +64,7 @@ pub fn Job.listen(mut j: Job) -> Heard needs { std.sys.Fs } {
     heard
 }
 
-/// Whole lines only: the last one may still be half written.
+/// Whole lines only.
 priv fn Job.new_lines(mut j: Job, over: bool) -> Vec<str> needs { std.sys.Fs } {
     let bytes = std.bytes.Bytes.new()
     try {
@@ -76,18 +76,20 @@ priv fn Job.new_lines(mut j: Job, over: bool) -> Vec<str> needs { std.sys.Fs } {
         }
     } catch { std.sys.IoError { .. } => return [] }
     let end = bytes.len()
+    // The last one may still be half written.
     if !over { while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 } }
     j.at += end
     lines_in(bytes.view_of()[0..end])
 }
 
-/// A name that isn't text spoils its own line, not the others.
-priv fn lines_in(bytes: [u8]) -> Vec<str> {
+/// A name that isn't text spoils its own line, not the others; and that line is there to be counted, as one that
+/// can't be read.
+pub fn lines_in(bytes: [u8]) -> Vec<str> {
     let lines: Vec<str> = []
     let from: u64 = 0
     for i in 0..bytes.len() {
         if bytes[i] != '\n' && i + 1 < bytes.len() { continue }
-        let line = std.text.from_utf8_slice(bytes[from..i + 1]) ?? ""
+        let line = std.text.from_utf8_slice(bytes[from..i + 1]) ?? "?"
         if !line.trim().is_empty() { lines.push(line.trim().clone()) }
         from = i + 1
     }

@@ -3,11 +3,12 @@
 # docs/design.md about made-up projects, and only ever writes in $FAKE_HOME.
 # FAKE is what to play, one or more words with commas between them; the file $FAKE_HOME/mode, if there,
 # wins over it, to change the play while the window is open. PACE is the wait between lines, in seconds.
-#   what is found    empty lookonly unmeasured many nofolders
+#   what is found    empty lookonly unmeasured partsize (sizes only in part) many nofolders
 #   how a scan goes  cut (stops with a reason) nodone (stops saying nothing) error (refuses at once)
 #                    silent (never goes on) garbled (lines nobody can read) warnings slow
 #   settings         broken nosettings (no answer that makes sense) slowconfig deafconfig (never answers)
-#   removals         cleanfail (each refused) cleanpartly (caches go only in part) cleanhang (never ends) slowclean
+#   removals         cleanfail (each refused) cleanpartly (caches go only in part) cleanmute (ends well
+#                    without a word) cleanhang (never ends) slowclean
 #   coming back      nohistory restorefail restorehang slowrestore
 set -u
 FAKE=${FAKE:-normal}
@@ -110,7 +111,8 @@ scan() {
   step "Measuring"
   echo "$all" | while IFS='|' read -r v id k n p w b; do
     [ "$k" = running ] && continue
-    if [ "$b" = '?' ]; then say size "$id" "$k" "$v" "$n" "$p" "It took too long" 0 0; else say size "$id" "$k" "$v" "$n" "$p" "" "$b" 0; fi
+    if plays partsize && [ "$k" = cache ]; then say size "$id" "$k" "$v" "$n" "$p" "At least this much: some of it couldn't be read" "$b" 0
+    elif [ "$b" = '?' ]; then say size "$id" "$k" "$v" "$n" "$p" "It took too long" 0 0; else say size "$id" "$k" "$v" "$n" "$p" "" "$b" 0; fi
     [ $pause = 0 ] || sleep "$pause"
   done
   if plays warnings; then
@@ -135,6 +137,7 @@ ROW
   sleep "$PACE"
   plays slowclean && sleep 2
   plays cleanhang && forever
+  plays cleanmute && exit 0
   plays cleanfail && ended 1 refused "$id" "$k" stays "$n" "$p" "A program is using it now" 0 0
   case $id in
     */dark-mode) ended 1 refused "$id" "$k" stays "$n" "$p" "2 files changed" 0 0;;

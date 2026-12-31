@@ -10,9 +10,61 @@ pub struct Ending {
     pub bytes: u64 = 0
     pub total: u64 = 0
     pub trash: str = ""
+    /// The references that kept its commits were taken away again: it's still there and names them.
+    pub refs_dropped: bool = false
 }
 
 priv fn failed(why: str) -> Ending { Ending { t: FAILED.clone(), why: why.clone() } }
+
+/// Why `folder` can't go with all that is in it, or "": another worktree or another disk is inside. The
+/// judgement asks it too, and here it's asked again, whatever that said, as the last thing before the
+/// removal: whoever removes goes into them without asking. `common` is where the repository keeps what
+/// is git's, "" when there's none.
+priv fn not_of_it(a: Around, folder: str, common: str) -> str needs { std.sys.Fs, Disk } {
+    let holds = if common.is_empty() { Holds { disk: disk_inside(folder) } } else { holds_of(a, folder, common) }
+    if stays_for(holds) is .Some(j) { j.why.clone() } else { "" }
+}
+
+/// How many folders a task reads before it takes others.
+priv const A_FEW: u64 = 64
+
+/// A worktree of any repository somewhere inside `folder`, going by its `.git` file; "" when there's
+/// none. It goes through all of it, so it's asked once, when all the rest is settled. A `.git` folder
+/// isn't a reason: packages are downloaded with one. What can't be read, or is deeper than a path can be
+/// written, isn't known, and no git could work there.
+pub fn worktree_within(a: Around, folder: str) -> str needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
+    let level: Vec<str> = [folder.clone()]
+    while !level.is_empty() {
+        let now = std.mem.replace(mut level, [])
+        let parts = std.tasks.for_n_bounded((now.len() + A_FEW - 1) / A_FEW, WIDTH) { k => {
+            let buffer = std.bytes.Bytes.zeroed(BUFFER)
+            let next: Vec<str> = []
+            let found = ""
+            for i in k * A_FEW..std.num.min((k + 1) * A_FEW, now.len()) {
+                let gone = false
+                for e in Disk.list_names(now[i], mut buffer, mut gone) ?? [] {
+                    if e.is_folder && e.name != ".git" { next.push("${now[i]}/${e.name}") }
+                    if e.name == ".git" && e.is_file && now[i] != folder && is_live_worktree(a, now[i]) { found = now[i].clone() }
+                }
+            }
+            (next, found)
+        } }
+        for (next, found) in parts {
+            if !found.is_empty() { return found.clone() }
+            for f in next { level.push(f.clone()) }
+        }
+    }
+    ""
+}
+
+/// Whether git still knows a worktree by the `.git` file in `folder`; also when it can't be found out.
+priv fn is_live_worktree(a: Around, folder: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    match git_file_of(a.env, a.far, folder) {
+        .None => true
+        .Some(.Worktree(dir)) => !(is_there(dir) is .Some(yes) && !yes)
+        .Some(_) => false
+    }
+}
 
 // ---- programs --------------------------------------------------------------------------------------
 
@@ -89,11 +141,14 @@ pub fn stop_simulator(a: Around, l: Line) -> Ending needs { std.sys.Process } {
 
 /// Why emptying where a cache leads would take more than the cache, or "". The judgement has already
 /// refused the home, whole disks and folders with projects; here it's about one project alone.
-priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs { std.sys.Fs } {
+priv fn leads_astray(a: Around, l: Line, real: str) -> str needs { std.sys.Fs } {
     if is_too_wide(real, a.home, a.looks) { return "It leads to a folder that holds more than a cache" }
-    // A build folder is inside its project by nature, unless it's a link.
-    if l.id.starts_with(BUILD_ID) && !is_link { return "" }
-    let at = real.clone()
+    if is_there("$real/.git") is .None { return "It couldn't be looked into" }
+    // Without a link on the way it's just where it says: a build folder is inside its project by nature,
+    // and what nvm and pyenv install is inside their clones.
+    if real == l.place { return "" }
+    // An SDK may be a clone itself.
+    let at = if tool_of_id(l.id) is .Some(_) { folder_of(real) } else { real.clone() }
     // All the way up. Only the home and what it's in don't count: a home may be a repository, for the
     // settings its owner keeps, and all caches are in it.
     while at.len() > 1 && !is_inside(a.home, at) {
@@ -118,12 +173,19 @@ pub struct Way {
 priv fn read_way(a: Around, l: Line) -> Result<Way, str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return .Err("It isn't there any more") }
     let real = real_path_of(a, l.place)
-    let astray = leads_astray(a, l, real, is_link)
+    let astray = leads_astray(a, l, real)
     if !astray.is_empty() { return .Err(astray) }
     let .Some(spot) = Disk.look_up(real) else { return .Err(if is_link { "It's a link that leads nowhere" } else { "It couldn't be looked into" }) }
     let .Some(above) = Disk.look_up(folder_of(real)) else { return .Err("It couldn't be looked into") }
     if above.dev != spot.dev { return .Err("It's a whole disk") }
     if is_link && !spot.is_folder { return .Err("It's a link that leads to no folder") }
+    let common = ""
+    if l.id.starts_with(BUILD_ID) {
+        let .Some(c) = only_built(a, l.place) else { return .Err("Git couldn't say whether it's only what was built") }
+        common = c.clone()
+    }
+    let inside = not_of_it(a, real, common)
+    if !inside.is_empty() { return .Err(inside) }
     .Ok(Way { is_link, real, dev: spot.dev, inode: spot.inode })
 }
 
@@ -158,6 +220,9 @@ pub struct Tree {
     pub spare: Vec<Spare> = []
     /// Commits only git's folder for it still names, but for those that come before others of them.
     pub behind: Vec<str> = []
+    /// Where it is as git has it, and which folder.
+    pub listed: str = ""
+    pub inode: u64 = 0
 }
 
 /// Settings on top of `ask_git`'s for what writes: nobody's hooks, large files left as pointers,
@@ -183,9 +248,11 @@ priv fn spare_in(env: Vec<str>, path: str) -> Option<Vec<Spare>> needs { std.sys
 /// Reads all of it, or says why the worktree can't go. Asked once before the judgement and once after:
 /// when the two agree, the judgement was about the very same files.
 pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .Err(NOT_A_FIND.clone()) }
+    let .Some(.Worktree(dir)) = git_file_of(a.env, a.far, path) else { return .Err(NOT_A_FIND.clone()) }
     if is_too_wide(path, a.home, a.looks) { return .Err("It holds more than a worktree") }
     let t = Tree { dir: dir.clone(), repository: common_folder(dir), orphan: is_there(dir) is .Some(there) && !there }
+    let inside = not_of_it(a, path, if t.orphan { "" } else { t.repository })
+    if !inside.is_empty() { return .Err(inside) }
     if t.orphan {
         let disk = volume_of(dir)
         if !disk.is_empty() && !(is_there(disk) is .Some(yes) && yes) { return .Err("Its repository is on a disk that isn't connected") }
@@ -204,22 +271,34 @@ pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Proc
     t.spare = spare.clone()
     let .Some(behind) = left_behind(a, path, dir) else { return .Err("Git couldn't say whether it left commits behind that are nowhere else") }
     t.behind = behind.tips.clone()
+    t.listed = worktree_of(dir)
+    let .Some(spot) = Disk.look_up(path) else { return .Err("It couldn't be looked into") }
+    t.inode = spot.inode
     .Ok(t)
 }
 
 priv const FAR_FROM_TRASH: str = "It's on another disk than the Trash: move it there by hand"
 
-/// Takes the lock git itself takes to move `HEAD`: as long as it's there nobody can commit or change
-/// branch in the worktree, and git removes it with the rest. `.None` when git holds it, or when one
-/// was left there by a program that was cut short.
-pub fn hold_still(t: Tree) -> Option<str> needs { std.sys.Fs } {
-    if t.orphan { return .Some("") }
+/// The lock git itself takes to move `HEAD`, or "" when there's no git to do it.
+pub fn lock_of(t: Tree) -> str needs { std.sys.Fs } {
+    if t.orphan { return "" }
     // Where refs are in tables, one lock is for all that is the worktree's own.
-    let lock = if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+    if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+}
+
+/// Why `lock` can't be taken, or "": git holds it, or a program that was cut short left it there.
+pub fn why_locked(lock: str) -> str needs { std.sys.Fs } {
+    if lock.is_empty() || is_there(lock) is .Some(yes) && !yes { "" } else { "Git is at work in it, or was cut short there and left $lock behind" }
+}
+
+/// Takes it: as long as it's there nobody can commit or change branch in the worktree, and git removes
+/// it with the rest.
+pub fn hold_still(lock: str) -> Option<str> needs { std.sys.Fs } {
+    if lock.is_empty() { return .Some("") }
     try {
         let fd = std.sys.Fs.open(lock, .CreateNew)?
         std.sys.Fs.close_quiet(move fd)
-        .Some(lock)
+        .Some(lock.clone())
     } catch { std.sys.IoError { .. } => .None }
 }
 
@@ -230,6 +309,9 @@ pub fn let_go(lock: str) needs { std.sys.Fs } { if !lock.is_empty() { let _ = tr
 priv fn is_at(a: Around, l: Line, t: Tree) -> bool needs { std.sys.Process, std.sys.Fs } {
     ask_git(a.env, l.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() == t.commit && branch_of(a, l.place, t.dir) is .Some(on) && on == t.branch
 }
+
+/// Why it can't go after all, or "".
+priv fn why_not_now(a: Around, l: Line, t: Tree) -> str needs { std.sys.Process, std.sys.Fs, Disk } { if is_at(a, l, t) { not_of_it(a, l.place, t.repository) } else { MOVED } }
 
 /// Keeps the commit from git's own cleanup until the worktree is made again: a commit that only a
 /// remote branch holds is lost once that branch is deleted there and pruned here.
@@ -285,15 +367,15 @@ priv fn put_back(a: Around, l: Line, t: Tree) -> (u64, str) needs { std.sys.Proc
 pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     if !keep_commits(a, t, r) {
         drop_commits(a, t, r)
-        return failed("Git couldn't set its commits aside")
+        return Ending { refs_dropped: true, ..failed("Git couldn't set its commits aside") }
     }
     // Before anything in it changes: files put back over somebody's new commit would be their loss.
-    let trouble = if is_at(a, l, t) { "" } else { MOVED }
+    let trouble = why_not_now(a, l, t)
     let done: u64 = 0
     if trouble.is_empty() && !t.spare.is_empty() {
         let (some, why) = put_back(a, l, t)
         done = some
-        trouble = if !why.is_empty() { why } else if is_at(a, l, t) { "" } else { MOVED }
+        trouble = if why.is_empty() { why_not_now(a, l, t) } else { why }
     }
 
     let answer = Answer { ok: false }
@@ -311,11 +393,11 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
                 why: "${if answer.trouble.is_empty() { "Some files couldn't be removed" } else { answer.trouble }}. ${if known { "The rest" } else { "The rest, which git doesn't know any more," }} is where it was"
             }
         }
-        trouble = "Git didn't want to remove it: something changed in it just now"
+        trouble = "Git didn't want to remove it: ${why_not_removed(answer.complaint)}"
     }
     drop_commits(a, t, r)
-    if done == 0 { return failed(trouble) }
-    Ending { t: PARTLY.clone(), total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
+    if done == 0 { return Ending { refs_dropped: true, ..failed(trouble) } }
+    Ending { t: PARTLY.clone(), refs_dropped: true, total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
 }
 
 /// Moves a worktree without a repository to the Trash: git can't say what is lost with it.

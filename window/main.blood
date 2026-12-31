@@ -84,6 +84,8 @@ priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui
     }
     match msg {
         .Ask(_) | .Details => if !(s.sheet is .None) { cmds.focus(first_answer()) }
+        // The button that was pressed isn't there any more.
+        .Drain => if s.drain.running() { cmds.focus(stop_button()) }
         .Folders => cmds.focus(folders_field())
         .Slide { .. } => cmds.after(std.time.millis(STILL_MS), .Slid(s.slide_turn))
         _ => {}

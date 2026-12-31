@@ -18,17 +18,24 @@ pub fn at_home(place: str, home: str) -> str {
     drainula.at_home(place, home)
 }
 
+/// A reason that ends with a place, as "Another worktree is inside it: /Users/sam/x".
+pub fn why_at_home(why: str, home: str) -> str {
+    let at = why.find(": /") ?? return why.clone()
+    "${why[0..at + 2]}${at_home(why[at + 2..why.len()].clone(), home)}"
+}
+
 pub fn hours_text(hours: i64) -> str { if hours >= 48 && hours % 24 == 0 { "${hours / 24} days" } else if hours == 1 { "1 hour" } else { "$hours hours" } }
 
 pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(minutes / 60) } else { "$minutes min" } }
 
-/// Memory is counted more than once by the system, so it's never more than "about".
-pub fn size_about(memory: bool, bytes: u64) -> str { "${if memory && bytes > 0 { "about " } else { "" }}${drainula.size_text(bytes)}" }
+/// Memory is counted more than once by the system, so it's never more than "about". `least` when some of it
+/// couldn't be measured.
+priv fn size_about(memory: bool, bytes: u64, least: bool = false) -> str { "${if bytes == 0 { "" } else if least { "at least " } else if memory { "about " } else { "" }}${drainula.size_text(bytes)}" }
 
 /// How much a sum is.
 pub fn sum_text(sum: Sum, memory: bool) -> str {
     if sum.count > 0 && sum.bytes == 0 && sum.unknown > 0 { return "size unknown" }
-    size_about(memory, sum.bytes)
+    size_about(memory, sum.bytes, sum.least)
 }
 
 /// While the scan is on, what isn't measured yet will be.
@@ -140,7 +147,7 @@ pub fn find_size(f: Find) -> str {
     match f.size {
         .Waiting => "measuring…"
         .Unknown => "size unknown"
-        .Known => size_about(f.kind is .Running, f.bytes)
+        .Known | .AtLeast => size_about(f.kind is .Running, f.bytes, f.size is .AtLeast)
     }
 }
 

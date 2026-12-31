@@ -11,6 +11,15 @@ priv const OVERLAP: f32 = 60.0
 /// What holds the pages, and the sheet that can be over them.
 pub fn page_id() -> ui.Id { ui.key("root").child("page") }
 pub fn paper_id() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
+pub fn sheet_answer_id(name: str) -> ui.Id { paper_id().child("answers").child(name).child("press") }
+
+/// Beside a list and never in it: the header, the foot of a page and the answers of a sheet.
+priv fn beside(id: ui.Id) -> bool {
+    for (_, name) in PAGES { if id == page_id().child("header").child(name) { return true } }
+    for name in ["more", "look", "drain", "again", "file"] { if id == page_id().child("foot").child(name).child("press") { return true } }
+    for name in ["no", "yes", "stop", "leave", "again"] { if id == sheet_answer_id(name) { return true } }
+    false
+}
 
 /// What can be scrolled now: only one thing at a time.
 pub fn scrolls(s: State) -> ui.Id {
@@ -107,7 +116,7 @@ pub fn row_id(list: ui.Id, id: str) -> ui.Id { list.child(id).child("press") }
 /// has to be drawn for it.
 pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
     let on = if !w.hovered().is_none() { w.hovered() } else if w.focus_visible() { w.focused() } else { ui.Id.none() }
-    let changed = s.ring_goes(if w.focus_visible() { w.focused() } else { ui.Id.none() }, if w.focus_visible() { outline(w, s) } else { .None })
+    let changed = s.ring_goes(if w.focus_visible() { w.focused() } else { ui.Id.none() }, if w.focus_visible() { outline(w, mut s) } else { .None })
     let shown = s.hint.at is .Some(_)
     let from_row = s.hint.at is .Some(at) && at.w > ROW_WIDE
     if on != s.hint.on {
@@ -119,19 +128,25 @@ pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
         // Why it can't be pressed may have changed since.
         s.hint.text = hint_for(s, on)
         s.hint.at = if s.hint.text.is_empty() { .None } else { seen(w, s, on) }
-        return true
+        s.hint.away = s.hint.at is .None
+        return changed || shown || s.hint.at is .Some(_)
     }
+    if s.hint.away && seen(w, s, on) is .Some(_) { s.hint.away = false }
     // It has scrolled away from under what is said of it.
     if s.hint.at is .Some(at) && seen(w, s, on) != .Some(at) { s.hint.at = .None }
     changed || shown != (s.hint.at is .Some(_))
 }
 
 /// Where the outline goes. In a sheet it's told from the sheet itself, which may be on its way somewhere.
-priv fn outline(w: ui.Scene<Msg>, s: State) -> Option<ui.Rect> {
+priv fn outline(w: ui.Scene<Msg>, mut s: State) -> Option<ui.Rect> {
+    s.ring_in = .None
     let .Some(at) = seen(w, s, w.focused()) else { return .None }
-    if s.sheet is .None { return .Some(at) }
-    let .Some(paper) = w.rect_of(paper_id()) else { return .None }
-    .Some(ui.Rect { x: at.x - paper.x - PAD.to_f32(), y: at.y - paper.y - PAD.to_f32(), ..at })
+    let (x, y) = if s.sheet is .None { (0.0f32, 0.0f32) } else {
+        let .Some(paper) = w.rect_of(paper_id()) else { return .None }
+        (paper.x + PAD.to_f32(), paper.y + PAD.to_f32())
+    }
+    if !beside(w.focused()) && w.rect_of(scrolls(s)) is .Some(view) && (at.y < view.y || at.y + at.h > view.y + view.h) { s.ring_in = .Some(ui.Rect { x: view.x - x, y: view.y - y, ..view }) }
+    .Some(ui.Rect { x: at.x - x, y: at.y - y, ..at })
 }
 
 /// True when it has to be drawn again.
@@ -150,21 +165,24 @@ pub fn reached(s: State, at: ui.Rect, mut v: ui.View<Msg>) {
     let was = s.ring_was
     let x = (at.x + (was.x - at.x) * left - 2.0).to_f64()
     let y = (at.y + (was.y - at.y) * left - 2.0).to_f64()
-    let shape = box_shape(x, y, (at.w + (was.w - at.w) * left + 4.0).to_f64(), (at.h + (was.h - at.h) * left + 4.0).to_f64())
-    ring(mut v, inked(shape, 1.2, 0.0, 5), inked(shape, 1.2, -1.8, 5), EMBER)
+    let (w, h) = ((at.w + (was.w - at.w) * left + 4.0).to_f64(), (at.h + (was.h - at.h) * left + 4.0).to_f64())
+    let .Some(view) = s.ring_in else { drawn(mut v, box_shape(x, y, w, h)); return }
+    v.col("cut", ui.Box { h: .Fill, pad: ui.Insets { left: view.x, top: view.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { clip_children: true })
+        v.stack("list", ui.Box { w: .Fixed { pt: view.w }, h: .Fixed { pt: view.h }, style }) { mut v => drawn(mut v, box_shape(x - view.x.to_f64(), y - view.y.to_f64(), w, h)) }
+    }
 }
 
-pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due }
+priv fn drawn(mut v: ui.View<Msg>, shape: Vec<Point>) { ring(mut v, inked(shape, 1.2, 0.0, 5), inked(shape, 1.2, -1.8, 5), EMBER) }
+
+pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due && !h.away }
 
 /// Where a control is, unless most of it is under the edge of the list it's in.
 priv fn seen(w: ui.Scene<Msg>, s: State, id: ui.Id) -> Option<ui.Rect> {
     let .Some(at) = w.rect_of(id) else { return .None }
     let .Some(view) = w.rect_of(scrolls(s)) else { return .Some(at) }
-    // Beside the list, or above and below it.
-    if at.x + at.w <= view.x || at.x >= view.x + view.w || !(s.sheet is .None) { return .Some(at) }
     let middle = at.y + at.h / 2.0
-    let page = w.vp().h
-    if middle < view.y && at.y + at.h > view.y || middle > view.y + view.h && at.y < view.y + view.h || middle < 0.0 || middle > page { .None } else { .Some(at) }
+    if !beside(id) && (middle < view.y || middle > view.y + view.h) { .None } else { .Some(at) }
 }
 
 /// What there is to say about a control that isn't already written on it.
@@ -195,7 +213,7 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
 priv fn about(s: State, f: Find) -> str {
     let all: Vec<str> = []
     if f.name.len() > 60 { all.push(f.name.clone()) }
-    if f.verdict is .Stays { all.push("This one stays. ${sentence(f.why)}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") }
+    if f.verdict is .Stays { all.push("This one stays. ${sentence(why_at_home(f.why, s.home))}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") }
     if !f.place.is_empty() { all.push(at_home(f.place, s.home)) }
     std.text.join(all, "\n")
 }

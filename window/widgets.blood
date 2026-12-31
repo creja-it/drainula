@@ -188,7 +188,6 @@ pub fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move 
         pad: ui.Insets.xy(12.0, 6.0), radius: 3.0, bg: .Some(PAPER), border_w: 1.0, border: .Some(LINE)
         // Empty, it shows its label.
         color: .Some(if value.is_empty() { DIM } else { BONE }), caret_ink: .Some(INK), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-        focus_for: v.scope_id().child(key)
     })
     v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style }, send)
 }

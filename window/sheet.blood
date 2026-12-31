@@ -54,7 +54,7 @@ priv fn ask(s: State, only: Option<Kind>, mut v: ui.View<Msg>) {
     if looked.count > 0 {
         words(mut v, "looked", "${many(looked.count, "of them wasn't sure to go: you ticked it yourself.", "of them weren't sure to go: you ticked them yourself.")}", 13.0, EMBER)
     }
-    words(mut v, "how", "Each one is checked again right before it goes. A worktree can be made again from here, without the files git ignored; a cache comes back by itself; a program is asked to quit.", 12.5, DIM)
+    words(mut v, "how", what_happens(s, only), 12.5, DIM)
     answers(mut v) { mut v =>
         button(mut v, "no", "Not now", .Plain, .Close)
         button(mut v, "yes", "Drain", .Red, .Drain)
@@ -77,7 +77,7 @@ priv fn amount(s: State, mut v: ui.View<Msg>) {
     v.row("amount", ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
         rolled(mut v, "big", big, 32.0, ui.FACE_BOLD, BONE)
         v.describe_heading()
-        if !d.over { words(mut v, "so-far", if only_programs { "quit so far" } else { "drained so far" }, 13.5, DIM) }
+        if !d.over { words(mut v, "so-far", if only_programs { "quit so far" } else if memory.count > 0 { "drained so far, and ${kind_count(.Running, memory.count)} quit" } else { "drained so far" }, 13.5, DIM) }
         else if some { stamp(mut v, "stamp", if only_programs { "QUIT" } else { "DRAINED" }, 15.0, INK, LIT, 5, down) }
         if !d.over && d.at < d.items.len() { rolled(mut v, "count", "${d.at + 1} of ${d.items.len()}", 12.5, ui.FACE_MONO, DIM) }
     }
@@ -102,7 +102,7 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
     for i in d.kept() { if !near.contains(i) { above += 1 } }
     for i in d.partly() { if !near.contains(i) { above += 1 } }
     let note = if d.stopping { "It finishes this one, and leaves the others." }
-        else if s.errand_silent() { "This one is taking long. It goes on also if you stop waiting." }
+        else if s.errand_silent() { "This one is taking long. It goes on even if you stop waiting." }
         else if above > 0 { "${many(above, "more couldn't go", "more couldn't go")}. All of them are told at the end, with why." } else { "" }
     v.row("note", ui.Box { h: .Fixed { pt: 16.0 }, align: .Center }) { mut v => words(mut v, "text", note, 12.5, DIM) }
     v.describe_live_polite()
@@ -147,8 +147,8 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     for i in d.items { if i.end is .Skipped { skipped += 1 } }
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
-    else if !partly.is_empty() { said.push("Nothing went whole. What is left is here below, with why.") }
-    else if kept_all(d) { said.push("Nothing was removed. Each one says why: once that's put right, drain again.") }
+    else if !partly.is_empty() { said.push("Nothing went completely. What is left is below, with why.") }
+    else if kept_all(d) { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
     let comes = v.style(coming())
@@ -250,7 +250,7 @@ priv fn details(s: State, mut v: ui.View<Msg>) {
     let shown: Vec<str> = []
     let all: u64 = 0
     for one in said {
-        let text = sentence(short(at_home(one, s.home), 400))
+        let text = short(at_home(one, s.home), 400)
         all += (text.len() / MONO_LINE + 1) * 16 + 10
         shown.push(text)
     }

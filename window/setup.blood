@@ -31,6 +31,7 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
             v.col("wait1", ui.Box {}) { mut v => refused(s, 5, mut v) }
         } else if s.unread.is_empty() { words(mut v, "reading", "Reading the settings…", 13.0, DIM) }
         else {
+            v.spacer("above", .Fill, .Fixed { pt: 12.0 })
             stamp(mut v, "unread", "THE SETTINGS COULDN'T BE READ", 12.5, INK, LIT, 8)
             words(mut v, "how", "Nothing was changed. Try again, and if it's the same look at config.toml.", 13.0, BONE)
             v.row("do", ui.Box { gap: 12.0 }) { mut v =>

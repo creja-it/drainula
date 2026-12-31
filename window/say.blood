@@ -129,6 +129,16 @@ pub fn drain_lines(s: State, only: Option<Kind>) -> Vec<(str, str)> {
     lines
 }
 
+/// What comes of each kind that is ticked.
+pub fn what_happens(s: State, only: Option<Kind>) -> str {
+    let all: Vec<str> = ["Each is checked again right before it goes."]
+    let told: [(Kind, str); 3] = [
+        (Kind.Running, "A program is asked to quit."), (Kind.Worktree, "A worktree can be made again from here, except for what git ignores."), (Kind.Cache, "A cache comes back by itself.")
+    ]
+    for (kind, what) in told { if s.sum({ f => f.ticked && f.kind == kind && (if only is .Some(k) { k == kind } else { true }) }).count > 0 { all.push(what.clone()) } }
+    std.text.join(all, " ")
+}
+
 /// What the button that drains says: `Drain 38.2 GB…`.
 pub fn drain_label(s: State, only: Option<Kind>) -> str {
     let disk = s.sum { f => f.ticked && !(f.kind is .Running) && (if only is .Some(k) { k == f.kind } else { true }) }

@@ -395,7 +395,7 @@ priv fn drained(s: State, past: Vec<u64>, room: u64, mut v: ui.View<Msg>) {
                 words(mut v, "name", short(p.name, room), 13.5, DIM)
                 let why = match p.back {
                     .Refused { why } => why.clone()
-                    .Asked if s.errand_silent() => "This is taking long. It goes on also if you stop waiting."
+                    .Asked if s.errand_silent() => "This is taking long. It goes on even if you stop waiting."
                     _ => about_past(s, p)
                 }
                 words(mut v, "why", short(why, room), 12.0, if p.back is .Refused { .. } { EMBER } else { DIM })

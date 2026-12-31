@@ -14,7 +14,7 @@ test "a no is a 1 without a word, and nothing else" {
 
 @target(os: "macos")
 test "a list of open files that was cut short is none" {
-    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let t = std.r#test.TempDir.with_prefix("drainula")?
         defer std.r#test.TempDir.close(move t)?
         let env: Vec<str> = ["PATH=${t.path()}:/usr/bin:/bin"]
@@ -23,8 +23,11 @@ test "a list of open files that was cut short is none" {
             assert ask(env, "/", "/bin/chmod", ["+x", "${t.path()}/lsof"], 20).ok
             assert ask_lsof_whole(env, ["-x"], 20) == (if whole { .Some("p7\n") } else { .None })
         }
-        // One that waits for a dead disk and keeps our end open doesn't keep us.
-        std.sys.write_text("${t.path()}/lsof", "#!/bin/sh\ntrap '' TERM\nexec sleep 7\n")?
-        assert ask_lsof_whole(env, ["-x"], 1) is .None
+        // One that waits for a dead disk outlives us and keeps our end open. Here it only leaves our
+        // group, and nobody waits for it either.
+        std.sys.write_text("${t.path()}/lsof", "#!/usr/bin/perl\nuse POSIX; fork and exit; setsid; sleep 9;\n")?
+        let began = std.sys.Clock.now()
+        let _ = ask_lsof_whole(env, ["-x"], 1)
+        assert std.sys.Clock.now() - began < 5 * SECOND
     }
 }

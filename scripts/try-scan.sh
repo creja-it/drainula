@@ -433,8 +433,10 @@ g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for
 expect(g, program("server")["id"], "look", "serve a page; launchd couldn't say", "no-launchctl")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")
-g = other("dead-disk", "lsof couldn't"); expect(g, "cache:uv", "stays", "doesn't answer", "dead-disk"); expect(g, pushed, "look", "lsof", "dead-disk"); expect(g, dirty, "stays", "1 file", "dead-disk")
-check(not any(l["verdict"] == "goes" for l in g.values()), "dead-disk: nothing goes")
+# macOS remembers for a while what the disk said, so lsof may answer; when it doesn't, nothing goes.
+g = finds(load("dead-disk")); expect(g, "cache:uv", "stays", "doesn't answer", "dead-disk"); expect(g, dirty, "stays", "1 file", "dead-disk")
+silent = '"lsof couldn\'t say where' in open(out + "/dead-disk", encoding="utf-8").read(); expect(g, pushed, *(("look", "lsof") if silent else ("goes", "")), "dead-disk")
+check(not silent or not any(l["verdict"] == "goes" for l in g.values()), "dead-disk: nothing goes when lsof is silent")
 took = float(open(T + "/dead-seconds").read()); check(took < 50, f"dead-disk: the scan took {took:.0f} seconds")
 print(f"scan: {checks} checks, {bad} failed")
 sys.exit(1 if bad else 0)

@@ -78,80 +78,12 @@ pub fn tool_of_id(id: str) -> Option<Tool> {
     .None
 }
 
-/// What the name of a version's folder says, or what a file asks for: a maker, numbers, a machine.
-@derive(Eq, Show)
-pub struct Version {
-    /// Which Python, for instance; "" for the usual one.
-    pub maker: str = ""
-    pub numbers: Vec<u64> = []
-    /// `-aarch64-apple-darwin`
-    pub host: str = ""
-    /// It's finished and nobody's own: there's nothing else in the name. Only two of these can be told
-    /// apart by age.
-    pub plain: bool = false
-    /// For people, and for the files that leave the rest out.
-    pub short: str
-}
-
-priv const HOSTS: [str; 6] = ["-aarch64-", "-x86_64-", "-arm64e-", "-macos-", "-darwin-", "-linux-"]
-
-pub fn read_version(folder: str) -> Version {
-    let end = folder.len()
-    for h in HOSTS { if first_at(folder, h) is .Some(at) { end = std.num.min(end, at) } }
-    let text = folder[0..end].clone()
-    let (maker, rest) = split_maker(text)
-    let version = rest.strip_suffix("-bin") ?? rest.strip_suffix("-all") ?? rest.clone()
-    let (numbers, used) = leading_numbers(version)
-    // A commit may start with a digit too.
-    if numbers.len() < 2 { return Version { maker, host: folder[end..].clone(), short: text } }
-    Version { maker, numbers, host: folder[end..].clone(), plain: used == version.len(), short: if maker.is_empty() { rest } else { text } }
-}
-
-/// `pypy` and `3.10` in `pypy3.10`, `pypy-3.10` and `pypy@3.10`. The usual maker of each tool is "".
-priv fn split_maker(text: str) -> (str, str) {
-    let at: u64 = 0
-    while at < text.len() && is_letter(text.byte(at)) { at += 1 }
-    let maker = fold(text[0..at].clone())
-    let rest = text[at..].clone()
-    if at > 0 && (rest.starts_with("-") || rest.starts_with("@")) { rest = rest[1..].clone() }
-    (if is_one_of(maker, ["v", "gradle", "cpython", "python"]) { "" } else { maker }, rest)
-}
-
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
-
-/// Numbers with dots between them, and where they end.
-priv fn leading_numbers(text: str) -> (Vec<u64>, u64) {
-    let all: Vec<u64> = []
-    let at: u64 = 0
-    while at < text.len() && is_digit(text.byte(at)) {
-        let end = at
-        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
-        all.push(number(text[at..end]) ?? std.u64.MAX)
-        at = end
-        if at + 1 < text.len() && text.byte(at) == '.' && is_digit(text.byte(at + 1)) { at += 1 } else { break }
-    }
-    (all, at)
-}
-
-/// The number at `i`, where one that isn't written is a zero.
-priv fn at_or_zero(all: Vec<u64>, i: u64) -> u64 { if i < all.len() { all[i] } else { 0 } }
-
-/// -1, 0 or 1.
-priv fn compare(a: Vec<u64>, b: Vec<u64>) -> i64 {
-    for i in 0..std.num.max(a.len(), b.len()) {
-        let x = at_or_zero(a, i)
-        let y = at_or_zero(b, i)
-        if x != y { return if x < y { -1 } else { 1 } }
-    }
-    0
-}
-
 /// Why `v` stays among `others`, or "" when one of them is newer for certain.
 pub fn newest_text(v: Version, others: Vec<Version>) -> str {
     let sure = v.plain
     for o in others {
         if o.maker != v.maker || o.host != v.host || o.short == v.short { continue }
-        if v.plain && o.plain && compare(o.numbers, v.numbers) > 0 { return "" }
+        if is_older(v, o) { return "" }
         if !o.plain && compare(o.numbers, v.numbers) >= 0 { sure = false }
     }
     if sure { "It's the newest of its kind" } else { "None of those installed is newer for certain" }
@@ -489,8 +421,6 @@ priv fn values_of(text: str, word: str) -> Vec<Wants> {
     }
     all
 }
-
-priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
 
 priv fn skip_spaces(b: [u8], from: u64) -> u64 {
     let at = from

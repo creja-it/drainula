@@ -22,9 +22,17 @@ pub fn read_git_file(text: str, folder: str) -> GitFile {
     let slashed = "$dir/"
     // Looked for after `.git`, because a repository may well live in a folder called `modules`.
     let inner = if first_at(slashed, "/.git/") is .Some(at) { slashed[at + 5..].clone() } else { "" }
-    if inner.contains("/modules/") { return .Submodule }
+    if inner.contains("/modules/") || is_module_of_worktree(slashed) { return .Submodule }
     if last_name(folder_of(dir)) == "worktrees" { return .Worktree(dir) }
     .Main(dir)
+}
+
+/// Whether git's folder is in the `modules` of a worktree's own: `/api.git/worktrees/x/modules/lib/`.
+/// A bare repository has no `.git` on the way to tell where git's part begins.
+priv fn is_module_of_worktree(slashed: str) -> bool {
+    let parts = slashed.split("/")
+    for i in 0..parts.len() { if parts[i] == "worktrees" && i + 2 < parts.len() && parts[i + 2] == "modules" && !slashed.contains("/.git/") { return true } }
+    false
 }
 
 /// The repository's name, from the folder git keeps it in: `api` for `/a/api/.git`.
@@ -96,7 +104,7 @@ pub struct Changes {
     /// Changed or new files that are somebody's work.
     pub theirs: u64 = 0
     /// Changed or new lockfiles: usually an install did it, sometimes somebody.
-    pub locks: u64 = 0
+    pub locks: Vec<str> = []
     /// Files and folders git ignores.
     pub ignored: Vec<str> = []
     /// Everything changed that isn't in `theirs`, lockfiles too: what has to be put back before the
@@ -118,9 +126,9 @@ pub fn read_status(text: str) -> Changes {
         if entry.starts_with("!!") { c.ignored.push(path) }
         // Every new file is listed by itself, so a new folder here is a repository of its own.
         else if is_new && path.ends_with("/") { c.theirs += 1 }
-        else if is_generated(path, !is_new) { c.spare.push(Spare { path, is_new }) }
+        else if is_generated(path) { c.spare.push(Spare { path, is_new }) }
         else if is_one_of(fold(last_name(path)), LOCKFILES) {
-            c.locks += 1
+            c.locks.push(path.clone())
             c.spare.push(Spare { path, is_new })
         }
         else { c.theirs += 1 }
@@ -132,18 +140,27 @@ pub fn read_status(text: str) -> Changes {
 @derive(Eq, Show)
 pub struct Hidden { pub path: str, pub mode: str, pub hash: str }
 
-/// The files with `assume-unchanged` or `skip-worktree` in what `git ls-files -v -s -z` printed:
+/// What git's list of files says that `git status` doesn't.
+@derive(Eq, Show)
+pub struct Unseen {
+    pub hidden: Vec<Hidden> = []
+    /// Where submodules are.
+    pub inner: Vec<str> = []
+}
+
+/// The files with `assume-unchanged` or `skip-worktree`, and the submodules, in what `git ls-files -v -s -z` printed:
 /// `h 100644 HASH 0<tab>PATH`, where a small letter is the first and an `S` the second. `.None` when a
 /// line can't be read: it might have been one of them.
-pub fn read_hidden(text: str) -> Option<Vec<Hidden>> {
-    let all: Vec<Hidden> = []
+pub fn read_unseen(text: str) -> Option<Unseen> {
+    let all = Unseen {}
     for entry in text.split("\0") {
         if entry.is_empty() { continue }
         let .Some(tab) = first_at(entry, "\t") else { return .None }
         let words = entry[0..tab].clone().split(" ")
         if words.len() != 4 || words[0].len() != 1 { return .None }
         let tag = words[0].byte(0)
-        if tag == 'S' || (tag >= 'a' && tag <= 'z') { all.push(Hidden { path: entry[tab + 1..].clone(), mode: words[1].clone(), hash: words[2].clone() }) }
+        if tag == 'S' || (tag >= 'a' && tag <= 'z') { all.hidden.push(Hidden { path: entry[tab + 1..].clone(), mode: words[1].clone(), hash: words[2].clone() }) }
+        if words[1] == "160000" { all.inner.push(entry[tab + 1..].clone()) }
     }
     .Some(all)
 }
@@ -155,14 +172,14 @@ priv const LOCKFILES: [str; 21] = [
 ]
 priv const GENERATED_DART: [str; 9] = [".g.dart", ".freezed.dart", ".mocks.dart", ".gr.dart", ".gen.dart", ".pb.dart", ".pbenum.dart", ".pbjson.dart", ".pbserver.dart"]
 
-/// Whether a build or an install writes this file by itself.
-pub fn is_generated(path: str, tracked: bool) -> bool {
+/// Whether a build or an install writes this file by itself. A folder called `build` isn't enough: git
+/// was asked, and what it doesn't ignore there is somebody's.
+pub fn is_generated(path: str) -> bool {
     let p = fold(path)
     for end in GENERATED_DART { if p.ends_with(end) { return true } }
     let slashed = "/$p"
     for dir in ["/node_modules/", "/.dart_tool/", "/.next/"] { if slashed.contains(dir) { return true } }
-    // What somebody committed in a folder called `build` is a source, not an output.
-    !tracked && slashed.contains("/build/")
+    false
 }
 
 /// Folders that are installed or built, and full of certificates and databases that belong to packages.
@@ -201,6 +218,25 @@ pub struct Outside {
     pub repository_gone: bool = false
     /// `A rebase`, or "".
     pub halfway: str = ""
+    pub holds: Holds = Holds {}
+}
+
+/// What is in a folder and isn't of it, but would go with it. "" is nothing, `.None` is that nobody
+/// could say.
+@derive(Eq, Show)
+pub struct Holds {
+    /// Another worktree of the same repository, or its main checkout.
+    pub worktree: Option<str> = .Some("")
+    /// Where another disk is mounted.
+    pub disk: Option<str> = .Some("")
+}
+
+/// Git, and whoever empties a folder, would go into them without asking.
+pub fn stays_for(h: Holds) -> Option<Judgement> {
+    let .Some(worktree) = h.worktree else { return .Some(stays("Nobody could say whether another worktree is inside it")) }
+    if !worktree.is_empty() { return .Some(stays("Another worktree is inside it: $worktree")) }
+    let .Some(disk) = h.disk else { return .Some(stays("The Mac couldn't say whether another disk is mounted inside it")) }
+    if disk.is_empty() { .None } else { .Some(stays("Another disk is mounted inside it: $disk")) }
 }
 
 /// What git said. `.None` is a question it couldn't answer.
@@ -232,7 +268,7 @@ pub fn stays_outside(o: Outside) -> Option<Judgement> {
     let .Some(m) = o.idle_minutes else { return .Some(stays("The disk couldn't say when it was last touched")) }
     if m < o.wait_minutes { return .Some(stays("Touched less than ${wait_text(o.wait_minutes)} ago")) }
     if !o.halfway.is_empty() { return .Some(stays("${o.halfway} is halfway")) }
-    .None
+    stays_for(o.holds)
 }
 
 /// All the steps, in the order of docs/design.md. `stays` wins wherever it comes. Every reason to look
@@ -258,7 +294,7 @@ pub fn judge_worktree(o: Outside, git: Option<Inside>) -> Judgement {
         if !files.is_empty() { lost.push("Git ignores ${names_text(files)}, and the main checkout doesn't have the same") }
     } else { lost.push("The files git ignores couldn't all be checked") }
     if g.hidden is .Some(files) && !files.is_empty() { lost.push("Git was told not to look at ${names_text(files)}, and there are changes there") }
-    if g.changes is .Some(c) && c.locks > 0 { lost.push("Only lockfiles changed: ${c.locks}") }
+    if g.changes is .Some(c) && !c.locks.is_empty() { lost.push("Only lockfiles changed: ${names_text(c.locks)}") }
     // Mended and rebased commits leave these everywhere, so they're counted but aren't a reason to look.
     let left = if behind.count == 0 { "" } else { "${count_text(behind.count, "commit it left behind is", "commits it left behind are")} nowhere else" }
     if !lost.is_empty() || !doubts.is_empty() {

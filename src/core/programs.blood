@@ -260,34 +260,111 @@ priv fn tool_of(command: str) -> (str, Vec<str>) {
     (tool_name(words[at]), words.slice(at + 1, words.len()))
 }
 
-/// Whether a word names an MCP server. The folders on the way to a script don't count: a site may
-/// live in a folder called `mcp`.
+/// The options of each runner that take the word after them.
+priv fn takes_a_word(runner: str, option: str) -> bool {
+    if runner.starts_with("python") { return is_one_of(option, ["-W", "-X"]) }
+    match runner {
+        "node" | "tsx" => is_one_of(option, ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"])
+        "npx" | "npm" | "pnpm" | "yarn" | "bunx" => is_one_of(option, ["-p", "--package", "-w", "--workspace", "-C", "--dir", "--prefix", "--filter"])
+        "bun" => is_one_of(option, ["--cwd", "-r", "--preload"])
+        "uv" | "uvx" => is_one_of(option, ["--from", "--with", "--with-editable", "--with-requirements", "--directory", "--project", "-p", "--python", "--env-file", "--extra", "--group"])
+        "env" => is_one_of(option, ["-u", "-C"])
+        "java" => is_one_of(option, ["-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-opens", "--add-exports", "--add-modules", "--add-reads"])
+        _ => false
+    }
+}
+
+priv const LONE_OPTIONS: [str; 22] = ["-y", "--yes", "-q", "--quiet", "-s", "--silent", "-l", "-i", "-u", "-B", "-E", "-I", "-S", "-O", "-OO", "-A", "-v", "--verbose", "--watch", "--bun", "--offline", "--isolated"]
+
+/// The options that stand alone, as far as they're known.
+priv fn stands_alone(runner: str, option: str) -> bool {
+    if option.contains("=") || is_one_of(option, LONE_OPTIONS) { return true }
+    let begins: [str; 7] = ["--no-", "--inspect", "--experimental-", "--trace-", "--allow-", "--enable-", "--disable-"]
+    for b in begins { if option.starts_with(b) { return true } }
+    if runner == "java" { for b in ["-D", "-X", "-ea", "-da", "-server", "-client", "-javaagent:", "-agentlib:"] { if option.starts_with(b) { return true } } }
+    false
+}
+
+/// The words that only say to run what comes next, and whether one of them has to be there: without it
+/// the next word is a command of the runner's, or a script with any name in somebody's package.
+priv fn verbs_of(runner: str) -> (Vec<str>, bool) {
+    match runner {
+        "npm" | "pnpm" | "yarn" => (["exec", "x", "dlx"], true)
+        "bun" => (["x", "run"], false)
+        "uv" => (["tool", "run"], true)
+        "deno" | "dart" => (["run"], false)
+        "tsx" => (["watch"], false)
+        _ => ([], false)
+    }
+}
+
+/// Which of `words` is the program that really runs: `/a/x.py` in `env A=1 python3 -u /a/x.py --y z`.
+/// `.None` when it can't be told: code given on the spot, or an option that may take the next word.
+/// Never one of its arguments: what they name isn't running.
+priv fn what_runs(words: Vec<str>) -> Option<u64> {
+    let at: u64 = 0
+    while at < words.len() && is_runner(tool_name(words[at])) {
+        let runner = tool_name(words[at])
+        let (verbs, needed) = verbs_of(runner)
+        let is_shell = is_one_of(runner, ["sh", "bash", "zsh"])
+        at += 1
+        while at < words.len() {
+            let w = words[at].clone()
+            if (w == "-m" && runner.starts_with("python")) || (w == "-jar" && runner == "java") { return if at + 1 < words.len() { .Some(at + 1) } else { .None } }
+            if w == "--" || (is_shell && w.starts_with("-") && !w.starts_with("--") && w.ends_with("c")) {
+                at += 1
+                break
+            }
+            if takes_a_word(runner, w) { at += 2 }
+            else if w.starts_with("-") { if stands_alone(runner, w) { at += 1 } else { return .None } }
+            else if runner == "env" && w.contains("=") { at += 1 }
+            else if verbs.contains(w) {
+                needed = false
+                at += 1
+            } else { break }
+        }
+        if needed { return .None }
+        // With `bun` a plain word may be a script of the package, as with `npm run`.
+        if runner == "bun" && at < words.len() && words[at - 1] != "x" && !words[at].contains(".") && !words[at].contains("/") { return .None }
+        if runner == "java" { break }
+    }
+    if at < words.len() { .Some(at) } else { .None }
+}
+
+/// Whether the program `word` is an MCP server, going by the name of its package or its own. The
+/// folders on the way don't count: a site may live in a folder called `mcp`.
 priv fn names_mcp(word: str) -> bool {
     let w = fold(word)
-    let part = if last_at(w, "/node_modules/") is .Some(at) { w[at + 14..].clone() } else if w.starts_with("@") { w.clone() } else { last_name(w) }
-    if part.contains("modelcontextprotocol") { return true }
-    let run = ""
-    for i in 0..part.len() + 1 {
-        let c: u8 = if i < part.len() { part.byte(i) } else { ' ' }
-        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { run.push_byte(c) }
-        else {
-            if run.starts_with("mcp") || run.ends_with("mcp") { return true }
-            run = ""
+    let name = last_name(w)
+    let package = if w.starts_with("@") || w.starts_with("npm:") { w.replace("npm:", "") } else { "" }
+    if last_at(w, "/node_modules/") is .Some(at) {
+        let parts = w[at + 14..].clone().split("/")
+        package = if parts[0].starts_with("@") && parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() }
+    }
+    if package.contains("modelcontextprotocol") || name.contains("modelcontextprotocol") { return true }
+    // Whose package it is says nothing about it.
+    for text in [name, last_name(package)] {
+        let run = ""
+        for i in 0..text.len() + 1 {
+            let c: u8 = if i < text.len() { text.byte(i) } else { ' ' }
+            if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { run.push_byte(c) }
+            else {
+                if run == "mcp" { return true }
+                run = ""
+            }
         }
     }
     false
 }
 
-/// Whether an agent was started as a server: `claude mcp serve`, `codex mcp-server`. Only the words
-/// right after its name say so; further on there are prompts and file names.
-priv fn serves_mcp(command: str, agent: str) -> bool {
-    let words = command.split(" ")
-    for i in 0..words.len() {
-        if tool_name(words[i]) != agent { continue }
-        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
-        return next == "mcp-server" || (next == "mcp" && i + 2 < words.len() && words[i + 2] == "serve")
-    }
-    false
+/// Whether the word at `i` may be only the beginning of a path with a space in it: `ps` puts nothing
+/// around them.
+priv fn may_go_on(words: Vec<str>, i: u64) -> bool {
+    if i + 1 >= words.len() || !words[i].contains("/") { return false }
+    let next = words[i + 1].clone()
+    if next.contains("://") { return false }
+    for c in ["/", "-", ".", "@", "~"] { if next.starts_with(c) { return false } }
+    next.contains("/")
 }
 
 /// A command without its first option and what follows.
@@ -303,45 +380,83 @@ priv fn without_python_bundle(command: str) -> str {
     command.clone()
 }
 
-/// What a program is, if it's a kind that gets left behind.
+/// The same for Java, that lives in a folder with a space in its name when it's Android Studio's.
+priv fn without_java_folder(command: str) -> str {
+    let head = before_options(command)
+    if head.starts_with("/") && !head.contains(" /") && last_name(head) == "java" { "java${command[head.len()..]}" } else { command.clone() }
+}
+
+priv const BROWSERS: [str; 7] = ["chrome", "google-chrome", "chromium", "chromium-browser", "firefox", "firefox-bin", "nightly"]
+/// WebKit's is called Playwright, after who builds it.
+priv const BROWSER_APPS: [str; 9] = ["google chrome", "google chrome for testing", "google chrome beta", "google chrome dev", "google chrome canary", "chromium", "firefox", "nightly", "playwright"]
+/// Those that are never seen.
+priv const SHELLS: [str; 3] = ["headless_shell", "headless-shell", "chrome-headless-shell"]
+
+/// Whether the program is a browser nobody sees: by its own name or its app's, never by the folders on
+/// the way or by what it was given.
+priv fn is_headless_browser(command: str, words: Vec<str>) -> bool {
+    let own = fold(last_name(words[0]))
+    if is_one_of(own, SHELLS) { return true }
+    let is_browser = is_one_of(own, BROWSERS)
+    let head = before_options(command)
+    if first_at(head, ".app/Contents/MacOS/") is .Some(at) {
+        let app = head[0..at].clone()
+        // With a space before the app's own name it may be the argument of another program.
+        is_browser = !folder_of(app).contains(" ") && is_one_of(fold(last_name(app)), BROWSER_APPS)
+    }
+    if !is_browser { return false }
+    for w in words { if w == "--headless" || w == "-headless" || w.starts_with("--headless=") { return true } }
+    false
+}
+
+/// All the words of a command, options too.
+priv fn all_words(command: str) -> Vec<str> { command.split(" ").filter { w => !w.is_empty() } }
+
+/// What a program is, if it's a kind that gets left behind. Only what runs says so, never what it was
+/// given: most of these go by themselves. When it can't be told, it's no kind at all.
 pub fn known_program(full: str) -> Option<Known> {
     let command = without_python_bundle(full)
-    let words = plain_words(command)
+    let words = all_words(command)
     if words.is_empty() { return .None }
-    let options: Vec<str> = []
-    for w in command.split(" ") { if w.starts_with("-") { options.push(w.clone()) } }
-    let head = fold(before_options(command))
-    let is_browser = head.contains("chrom") || head.contains("firefox") || head.contains("webkit") || head.contains("headless")
-    let is_headless = head.ends_with("headless_shell") || head.ends_with("headless-shell")
-    for o in options { if o == "--headless" || o == "-headless" || o.starts_with("--headless=") { is_headless = true } }
-    if is_browser && is_headless { return known(.Browser, "Headless browser") }
+    if is_headless_browser(command, words) { return known(.Browser, "Headless browser") }
     // Android Studio lends its Java to daemons that then outlive it, so these two come before the rule about apps.
-    if words.contains("org.gradle.launcher.daemon.bootstrap.GradleDaemon") { return known(.Daemon, "Gradle daemon") }
-    if words.contains("org.jetbrains.kotlin.daemon.KotlinCompileDaemon") { return known(.Daemon, "Kotlin daemon") }
+    let java = all_words(without_java_folder(command))
+    if what_runs(java) is .Some(i) {
+        if java[i] == "org.gradle.launcher.daemon.bootstrap.GradleDaemon" { return known(.Daemon, "Gradle daemon") }
+        if java[i] == "org.jetbrains.kotlin.daemon.KotlinCompileDaemon" { return known(.Daemon, "Kotlin daemon") }
+    }
     // Apps look after their own helpers.
     if command.contains(".app/Contents/") { return .None }
-    let (tool, rest) = tool_of(command)
-    let first = if rest.is_empty() { "" } else { rest[0].clone() }
-    if (tool == "flutter_tools.snapshot" || tool == "flutter") && (first == "run" || first == "attach") { return known(.FlutterRun, "flutter $first") }
-    if tool == "log" && first == "stream" { return known(.LogStream, "log stream") }
-    if tool == "tsserver" { return known(.Helper, "TypeScript server") }
-    if tool == "esbuild" { for o in options { if o.starts_with("--service") { return known(.Helper, "esbuild service") } } }
-    if tool.starts_with("analysis_server") && tool.ends_with(".snapshot") { return known(.Helper, "Dart analysis server") }
-    if tool == "language-server" && tool_name(words[0]).starts_with("dart") { return known(.Helper, "Dart analysis server") }
+    let .Some(at) = what_runs(words) else { return .None }
+    let word = words[at].clone()
+    // `tool` leaves out how a script ends. Where somebody's script could be taken for the real thing,
+    // and go, `name` is asked for.
+    let name = fold(last_name(word))
+    let tool = tool_name(word)
+    let before = if at == 0 { "" } else { words[at - 1].clone() }
+    let first = ""
+    for i in at + 1..words.len() { if first.is_empty() && !words[i].starts_with("-") { first = words[i].clone() } }
+    if (name == "flutter_tools.snapshot" || name == "flutter") && (first == "run" || first == "attach") { return known(.FlutterRun, "flutter $first") }
+    if (word == "/usr/bin/log" || (word == "log" && (at == 0 || before == "-c"))) && first == "stream" { return known(.LogStream, "log stream") }
+    if name == "tsserver" || name == "tsserver.js" { return known(.Helper, "TypeScript server") }
+    if name == "esbuild" { for i in at + 1..words.len() { if words[i].starts_with("--service") { return known(.Helper, "esbuild service") } } }
+    if name.starts_with("analysis_server") && name.ends_with(".snapshot") { return known(.Helper, "Dart analysis server") }
+    if word == "language-server" && tool_name(before).starts_with("dart") { return known(.Helper, "Dart analysis server") }
     if tool == "next-server" || (tool == "next" && (first == "dev" || first == "start" || first.is_empty())) { return known(.DevServer, "Next server") }
     if tool == "vite" && first != "build" && first != "optimize" { return known(.DevServer, "Vite server") }
     if tool == "astro" && (first == "dev" || first == "preview") { return known(.DevServer, "Astro server") }
     if tool == "expo" && first == "start" { return known(.DevServer, "Expo server") }
     if tool == "http.server" { return known(.DevServer, "Python web server") }
-    let agent = is_one_of(tool, AGENTS)
-    if agent && serves_mcp(command, tool) { return known(.Mcp, "MCP server") }
-    if agent { return known(.Agent, "$tool agent") }
-    if command.contains("/claude/versions/") && words[0].contains("/claude/versions/") { return known(.Agent, "claude agent") }
-    if command.contains("/cursor-agent/versions/") { return known(.Agent, "cursor-agent agent") }
-    if names_mcp(words[0]) { return known(.Mcp, "MCP server") }
-    if is_runner(tool_name(words[0])) {
-        for i in 1..std.num.clamp(words.len(), 1, 4) { if names_mcp(words[i]) { return known(.Mcp, "MCP server") } }
+    if is_one_of(tool, AGENTS) {
+        // `claude mcp serve`, `codex mcp-server`. Only the words right after its name say so; further on
+        // there are prompts and file names.
+        let next = if at + 1 < words.len() { words[at + 1].clone() } else { "" }
+        let serves = next == "mcp-server" || (next == "mcp" && at + 2 < words.len() && words[at + 2] == "serve")
+        return if serves && name == tool { known(.Mcp, "MCP server") } else { known(.Agent, "$tool agent") }
     }
+    if word.contains("/claude/versions/") { return known(.Agent, "claude agent") }
+    if word.contains("/cursor-agent/versions/") { return known(.Agent, "cursor-agent agent") }
+    if names_mcp(word) && !may_go_on(words, at) { return known(.Mcp, "MCP server") }
     .None
 }
 

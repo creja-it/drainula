@@ -12,7 +12,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ -x "$BIN" ] || { echo "build it first: blood build drainula.main -o dist/drainula" >&2; exit 2; }
 T=$(cd "$(mktemp -d)" && pwd -P)
 PIDS="$T/pids"; touch "$PIDS"
+DISKS=()
 finish() {
+  for d in ${DISKS[@]+"${DISKS[@]}"}; do hdiutil detach -quiet -force "$d" || true; done
   while read -r p; do kill "$p" 2>/dev/null || true; done < "$PIDS"
   chmod -R u+rwx "$T" 2>/dev/null || true
   rm -rf "$T"
@@ -41,7 +43,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build cloned cloned-4 private-tag private-blob; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 # Git's own folder for it ends with a space too, as older gits call it.
@@ -63,6 +65,9 @@ aside "$W/left-one" left-one; aside "$W/left-look" left-look
 git -C "$DEV/api" worktree add -q --detach "$W/left-detached" origin/main 2>/dev/null
 lonely "$W/left-detached"; git -C "$W/left-detached" tag kept-by-a-tag; git -C "$W/left-detached" reset -q --hard origin/main; lonely "$W/left-detached"; git -C "$W/left-detached" reset -q --hard origin/main
 git -C "$W/private-ref" update-ref refs/worktree/mine "$(git -C "$W/private-ref" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$W/private-tag" tag -a -m x passing "$(git -C "$W/private-tag" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$W/private-tag" update-ref refs/worktree/mine "$(git -C "$W/private-tag" rev-parse passing)"; git -C "$W/private-tag" tag -d passing >/dev/null
+git -C "$W/private-blob" update-ref refs/worktree/mine "$(echo mine | git -C "$W/private-blob" hash-object -w --stdin)"
 # This one is still in the log of its branch, which stays.
 lonely "$W/amended"; git -C "$W/amended" commit -q --amend -m mended; git -C "$W/amended" push -q origin amended
 for n in merging rebasing; do echo mine > "$W/$n/a.txt"; git -C "$W/$n" commit -qam mine; git -C "$W/$n" push -q origin "$n"; done
@@ -70,10 +75,10 @@ git -C "$W/merging" merge -q other >/dev/null 2>&1 || true
 git -C "$W/rebasing" rebase -q other >/dev/null 2>&1 || true
 git -C "$W/bisecting" bisect start -q >/dev/null 2>&1
 
-echo b > "$W/generated/lib/a.g.dart"; echo x > "$W/generated/build/new.o"
+echo b > "$W/generated/lib/a.g.dart"
 echo b > "$W/lockfile/pubspec.lock"; echo b > "$W/lockfile/lib/a.g.dart"
 echo b > "$W/tracked-build/build/make.sh"
-echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"
+echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"; echo b > "$W/new-in-build/build/new-feature.ts"
 echo 'X=1' > "$W/env-new/production.env"
 echo "OTHER=1" > "$W/env-differs/.env"; echo "SAME=1" > "$W/env-same/.env"; echo "X=1" > "$W/env-only/.env.local"
 ln -s "$DEV/api/.env" "$W/env-link/.env.link"
@@ -81,8 +86,16 @@ echo b > "$W/left-look/pubspec.lock"; echo b > "$W/many-reasons/pubspec.lock"; e
 git -C "$W/many-reasons" update-index --assume-unchanged a.txt; echo mine > "$W/many-reasons/a.txt"
 mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
-git init -q "$W/nested-clone/clones/x"
+git init -q "$W/nested-clone/clones/x"; mkdir "$W/pipe/private" "$DEV/api/private"; mkfifo "$W/pipe/private/.env"; touch "$DEV/api/private/.env"
 cp -R "$W/copied" "$W/a-copy"
+# Where a submodule goes, a clone somebody made by hand: git's folder for the worktree doesn't know.
+for n in cloned cloned-4; do
+  git clone -q "$T/remote.git" "$W/$n/libs/sub"; git -C "$W/$n" update-index --add --cacheinfo "160000,$(git -C "$W/$n/libs/sub" rev-parse HEAD),libs/sub"
+  git -C "$W/$n" commit -qm sub; git -C "$W/$n" push -q origin "$n"
+done
+git -C "$W/cloned-4" update-index --index-version 4
+# In a folder git ignores, so nothing shows from outside: work of somebody else's.
+git -C "$DEV/api" worktree add -q "$W/outer/node_modules/inner" -b inner origin/main 2>/dev/null; echo mine > "$W/outer/node_modules/inner/a.txt"; git -C "$DEV/api" worktree lock "$W/outer/node_modules/inner"
 # Git is told not to look at some files: what changed there must be seen all the same.
 git -C "$W/assumed" update-index --assume-unchanged a.txt; echo mine > "$W/assumed/a.txt"
 git -C "$W/assumed" update-index --index-version 4; git -C "$W/pushed" update-index --index-version 4
@@ -114,12 +127,20 @@ git clone -q --bare "$T/remote.git" "$DEV/bare/.bare"; echo "gitdir: ./.bare" > 
 git -C "$DEV/bare" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; git -C "$DEV/bare" fetch -q
 git -C "$DEV/bare" worktree add -q "$DEV/bare/main" main 2>/dev/null
 git -C "$DEV/bare" worktree add -q "$DEV/bare/feature" -b feature origin/main 2>/dev/null
+# Submodules in a folder called `worktrees`, of one of its worktrees and of a repository kept elsewhere.
+git -C "$DEV/bare" worktree add -q "$DEV/bare/subs" -b subs origin/main 2>/dev/null
+git -C "$DEV/bare/subs" submodule --quiet add "$T/remote.git" worktrees/lib 2>/dev/null
+git init -q --separate-git-dir "$DEV/apart.git" "$DEV/apart"; git -C "$DEV/apart" submodule --quiet add "$T/remote.git" worktrees/lib 2>/dev/null
 
 # A repository that keeps its refs in tables: the files in git's folder say nothing.
 git init -q --ref-format=reftable "$DEV/tables"; cd "$DEV/tables"; echo a > a.txt; git add a.txt; git commit -qm one; git checkout -q --detach
 git worktree add -q "$DEV/tables-trees/on-main" main 2>/dev/null
-for n in in-main picking moved-on; do git worktree add -q "$DEV/tables-trees/$n" -b "$n" main 2>/dev/null; done
+for n in in-main picking moved-on before tagged logged; do git worktree add -q "$DEV/tables-trees/$n" -b "$n" main 2>/dev/null; done
 git worktree add -q "$DEV/tables-trees/left" --detach main 2>/dev/null; lonely "$DEV/tables-trees/left"; git -C "$DEV/tables-trees/left" checkout -q --detach main
+git -C "$DEV/tables-trees/before" update-ref ORIG_HEAD "$(git -C "$DEV/tables-trees/before" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$DEV/tables-trees/tagged" tag -a -m x passing "$(git -C "$DEV/tables-trees/tagged" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$DEV/tables-trees/tagged" update-ref refs/worktree/mine "$(git -C "$DEV/tables-trees/tagged" rev-parse passing)"; git -C "$DEV/tables-trees/tagged" tag -d passing >/dev/null
+git -C "$DEV/tables-trees/logged" -c core.logAllRefUpdates=always update-ref refs/worktree/mine HEAD
 lonely "$DEV/tables-trees/moved-on"; git -C "$DEV/tables-trees/picking" cherry-pick main >/dev/null 2>&1 || true
 
 # ---- build folders ------------------------------------------------------------------------------
@@ -140,6 +161,19 @@ project app-unplugged "build
 project app-seen ""; big "$DEV/app-seen/build"
 project app-busy; big "$DEV/app-busy/build"; mkdir "$DEV/app-busy/lib"
 project app-routine-1; big "$DEV/app-routine-1/build"
+project app-outer; big "$DEV/app-outer/build"; git -C "$DEV/app-outer" add -A; git -C "$DEV/app-outer" commit -qm one; git -C "$DEV/app-outer" worktree add -q "$DEV/app-outer/build/wt" -b wt 2>/dev/null; lonely "$DEV/app-outer/build/wt"
+project app-mounted; big "$DEV/app-mounted/build"
+
+# ---- disks --------------------------------------------------------------------------------------
+# A small one with a repository in it, seen in three places: among the projects, in a worktree and in a
+# build folder. Read-only, so that macOS doesn't write in it on its own.
+git init -q "$DEV/disk/solo"; echo a > "$DEV/disk/solo/a"; git -C "$DEV/disk/solo" add a; git -C "$DEV/disk/solo" commit -qm one; git -C "$DEV/disk/solo" worktree add -q "$DEV/disk/in-main" -b in-main 2>/dev/null
+g="$DEV/disk/solo/.git/worktrees/in-main"; touch -t 202601010000 "$DEV/disk/in-main" "$g/index" "$g/logs/HEAD"
+hdiutil create -quiet -srcfolder "$DEV/disk" -fs HFS+ -format UDRO "$T/disk.dmg"; rm -rf "$DEV/disk"
+for d in "$DEV/disk" "$W/mounted/node_modules/disk" "$DEV/app-mounted/build/disk"; do
+  mkdir -p "$d"; cp "$T/disk.dmg" "$T/disk-${#DISKS[@]}.dmg"; DISKS+=("$d")
+  hdiutil attach -quiet -nobrowse -readonly -noverify -mountpoint "$d" "$T/disk-$((${#DISKS[@]} - 1)).dmg"
+done
 
 # ---- caches -------------------------------------------------------------------------------------
 L="$HOME/Library"
@@ -157,8 +191,8 @@ dd if=/dev/zero of="$G/a/one" bs=1m count=5 2>/dev/null; ln "$G/a/one" "$G/a/b/t
 dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $(seq 900); do echo "$i" > "$G/a/b/c/a file with a rather long name, so that they do not fit in one answer $i"; done
 echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
-V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
-D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
+V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8 2.1.10-beta.1; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
+D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPhone17,1 27.2 (24B100)" "$D/iPhone17,1 27.2.1 (24B156)" "$D/iPhone17,2 27.0 (24A5279h)" "$D/iPhone17,2 27.0 (24A331)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
 
 # ---- programs -----------------------------------------------------------------------------------
 cat > "$T/files-mcp.py" <<'P'
@@ -183,6 +217,10 @@ start mcp "$T" "$PY" "$T/files-mcp.py" --token=hunter2
 start young "$T" "$PY" "$T/files-mcp.py" --young
 start kept "$T" "$PY" "$T/files-mcp.py" --word-to-keep
 start listener "$T" "$PY" "$T/quiet.py" listen "$T/port"
+# What they're given names a server and a browser, and they're neither.
+mkdir "$T/chromium"; cp "$T/quiet.py" "$T/chromium/crawl.py"
+start sync "$T" "$PY" "$T/quiet.py" --config mcp.yaml
+start crawl "$T" "$PY" "$T/chromium/crawl.py" --headless
 start server "$T" "$PY" -m http.server 0 --bind 127.0.0.1
 mkdir "$T/leaving"; start leaving "$T/leaving" "$PY" "$T/files-mcp.py"
 # Runs from inside a cache, and waits for a standard input that never comes.
@@ -194,7 +232,7 @@ sleep 0.5; rmdir "$T/leaving"
 
 cat > "$SHIMS/ps" <<P
 #!/bin/bash
-/bin/ps "\$@" | awk -v old="\$(cat "$T"/pid-{mcp,kept,talker,server,leaving} | tr '\n' ' ')" '
+/bin/ps "\$@" | awk -v old="\$(cat "$T"/pid-{mcp,kept,talker,server,leaving,sync,crawl} | tr '\n' ' ')" '
   BEGIN { split(old, o, " "); for (i in o) is[o[i]] = 1 }
   \$1 in is { sub(/[A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [0-9]+/, "Thu Jan  1 00:00:05 2026") } { print }'
 P
@@ -231,7 +269,7 @@ C
 
 # ---- old dates ----------------------------------------------------------------------------------
 OLD=202601010000
-for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/tables-trees/* "$DEV"/bare/main "$DEV"/bare/feature; do
+for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/tables-trees/* "$DEV"/bare/main "$DEV"/bare/feature "$DEV"/bare/subs "$DEV"/bare/subs/worktrees/lib "$DEV"/apart/worktrees/lib; do
   g=$(sed 's/^gitdir: //' "$f/.git"); touch -h -t $OLD "$f"
   for i in index logs/HEAD reftable/tables.list; do [ ! -e "$g/$i" ] || touch -t $OLD "$g/$i"; done
 done
@@ -282,16 +320,16 @@ def expect(f, id, verdict, why="", where="whole"):
     check((l is None) if verdict is None else (l is not None and l["verdict"] == verdict and why in l["why"]), f"{where}: {id.replace(T, '')}: wanted {verdict} {why!r}, got {got}")
 
 lines = load("whole"); f = finds(lines)
-REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: 1"
+REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: pubspec.lock"
 trees = {
     "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"), "space at the end ": ("goes", "on the remote"),
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
     "unpushed": ("stays", "1 commit is"), "dev-foo": ("stays", "1 commit is"), "detached-lonely": ("stays", "1 commit is"),
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
-    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
-    "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
-    "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
-    "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: 1; 2 commits it left behind are"),
+    "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"), "cloned": ("stays", "submodules"), "cloned-4": ("stays", "submodules"), "new-in-build": ("stays", "1 file has"),
+    "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"), "pipe": ("look", "ignores private/.env"), "outer": ("stays", "worktree is inside it: " + W + "outer/node_modules/inner"), "outer/node_modules/inner": ("stays", "locked"), "mounted": ("stays", "disk is mounted inside it: " + W + "mounted/node_modules/disk"),
+    "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"), "private-tag": ("goes", "but 1 commit it left behind is"), "private-blob": ("stays", "left commits behind"),
+    "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: pubspec.lock; 2 commits it left behind are"),
     "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),
@@ -301,25 +339,30 @@ for name, (verdict, why) in trees.items(): expect(f, "worktree:" + W + name, ver
 for path, verdict, why in [
     ("solo-trees/in-main", "goes", "in main"), ("solo-trees/only-here", "stays", "1 commit is"), ("super-trees/with-sub", "stays", "submodules"),
     ("bare/main", "stays", "main branch"), ("bare/feature", "goes", "on the remote"),
+    ("bare/subs", "stays", "file"), ("bare/subs/worktrees/lib", None, ""), ("apart/worktrees/lib", None, ""), ("apart", None, ""),
     ("tables-trees/on-main", "stays", "main branch"), ("tables-trees/in-main", "goes", "in main"), ("tables-trees/moved-on", "stays", "1 commit is"),
     ("tables-trees/picking", "stays", "A cherry-pick"), ("tables-trees/left", "goes", "but 1 commit it left behind is"),
+    ("tables-trees/before", "goes", "but 1 commit it left behind is"), ("tables-trees/tagged", "goes", "but 1 commit it left behind is"), ("tables-trees/logged", "stays", "left commits behind"),
+    ("app-outer/build/wt", "stays", ""), ("disk/in-main", "goes", "in main"),
     ("api", None, ""), ("super", None, ""), ("super/libs/sub", None, ""), ("super-trees/with-sub/libs/sub", None, ""), ("bare", None, ""), ("modules/solo", None, ""),
 ]: expect(f, "worktree:" + D + path, verdict, why)
 expect(f, "worktree:" + T + "/side", "stays", "Touched")
-check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 11, "whole: no other worktree")
+check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 17, "whole: no other worktree")
 check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "whole: the name says repository and branch")
 check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main", "whole: the branch is in the tables")
 
 for id, verdict, why in [
     ("npm", "goes", ""), ("gradle", "goes", ""), ("derived-data", "goes", ""),
     ("homebrew", "stays", "link"), ("pnpm", "look", ""), ("huggingface", "look", ""), ("cocoapods", "stays", "configuration"), ("playwright", "stays", "program"),
-    ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""),
+    ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10-beta.1", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
+    ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2 (24B100)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2.1 (24B156)", None, ""),
+    ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A5279h)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A331)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
     ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),
     ("project-builds:" + D + "app-unplugged/build", None, ""), ("swiftpm", "stays", "isn't there"),
-    ("project-builds:" + D + "app-busy/build", "stays", "program"), ("project-builds:" + D + "app-routine-1/build", "stays", "configuration"),
+    ("project-builds:" + D + "app-busy/build", "stays", "program"), ("project-builds:" + D + "app-outer/build", "stays", "worktree is inside it: " + D + "app-outer/build/wt"), ("project-builds:" + D + "app-mounted/build", "stays", "disk is mounted inside it: " + D + "app-mounted/build/disk"), ("project-builds:" + D + "app-routine-1/build", "stays", "configuration"),
 ]: 
     # A build of somebody else's on this Mac makes them stay, and it would be right.
     if verdict == "goes" and f.get("cache:" + id, {}).get("why") == "A build is running": print("skip", id.replace(T, "")); continue
@@ -339,7 +382,7 @@ pid = lambda n: open(f"{T}/pid-{n}").read().strip()
 def program(n): return next((l for i, l in f.items() if i.startswith(f"running:{pid(n)}:")), None)
 for n, verdict, why in [("mcp", "goes", "started it is gone"), ("leaving", "goes", "folder it works in is gone"), ("young", "stays", "less than 6 hours"), ("kept", "stays", "configuration"), ("talker", "look", "talking"), ("server", "look", "page")]:
     l = program(n); check(l and l["verdict"] == verdict and why in l["why"] and l["bytes"] > 0, f"program {n}: wanted {verdict}, got {l and (l['verdict'], l['why'], l['bytes'])}")
-check(program("busy") is None, "a program of no known kind isn't a find")
+check(all(program(n) is None for n in ["busy", "sync", "crawl"]), "a program of no known kind isn't a find")
 check(program("mcp")["id"].endswith(":1767225605"), "the start is in seconds since 1970, in UTC")
 sim = f.get("running:sim:AAAA-1"); check(sim and sim["verdict"] in ("look", "stays") and sim["name"] == "A phone", "a booted simulator")
 told = [i for i, l in enumerate(lines) if l["t"] == "found"]; measuring = next(i for i, l in enumerate(lines) if l["why"] == "Measuring")

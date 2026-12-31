@@ -113,7 +113,7 @@ pub fn find_git(env: Vec<str>, far: Vec<str>) -> str needs { std.sys.Process, st
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, Disk.far_folders(), path) ?? path.clone() }
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, far_folders(), path) ?? path.clone() }
 
 /// The same for who already knows the disks that aren't of this Mac; `.None` when nothing is there,
 /// or the disk it leads to doesn't say.

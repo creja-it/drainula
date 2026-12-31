@@ -3,7 +3,7 @@ namespace drainula
 
 /// A folder by its number, which is enough to open it: however deep it is, there's no path to keep.
 @derive(Copy, Eq, Show)
-pub struct Place { pub inode: u64, pub entries: u64 }
+pub struct Place { pub inode: u64 }
 
 /// A file with more than one name. It takes its space once, whatever its names in a find.
 @derive(Copy, Eq, Show)
@@ -14,7 +14,6 @@ pub struct Linked { pub inode: u64, pub bytes: u64 }
 pub struct Folder {
     /// Space taken on disk by its files, but for those in `linked`.
     pub bytes: u64 = 0
-    pub entries: u64 = 0
     pub folders: Vec<Place> = []
     pub linked: Vec<Linked> = []
     /// Something in it couldn't be read.
@@ -35,22 +34,20 @@ priv const ALWAYS: u32 = 0x8200000B
 priv const IS_FOLDER: u32 = 2
 
 /// Adds to `f` the `count` entries in `data`, of a folder on the disk `dev`. Other disks mounted
-/// inside don't count, and aren't entered. How many bytes of `data` were used is what it returns.
-pub fn read_entries(data: [u8], count: u64, dev: u32, mut f: Folder) -> u64 {
+/// inside don't count, and aren't entered.
+pub fn read_entries(data: [u8], count: u64, dev: u32, mut f: Folder) {
     let start: u64 = 0
     for _ in 0..count {
         // Each entry says how long it is; one that makes no sense ends the reading.
-        if start + 24 > data.len() { f.partial = true; return start }
+        if start + 24 > data.len() { f.partial = true; return }
         let len = std.bytes.load_u32_le(data, start).to_u64()
-        if len < 24 || start + len > data.len() { f.partial = true; return start }
+        if len < 24 || start + len > data.len() { f.partial = true; return }
         read_entry(data[start..start + len], dev, mut f)
         start += len
     }
-    start
 }
 
 priv fn read_entry(e: [u8], dev: u32, mut f: Folder) {
-    f.entries += 1
     let common = std.bytes.load_u32_le(e, 4)
     // After the lengths come the answers, one after the other, in the order of their bits.
     if common & HAS_ERROR != 0 || common & ALWAYS != ALWAYS || e.len() < 56 { f.partial = true; return }
@@ -59,8 +56,8 @@ priv fn read_entry(e: [u8], dev: u32, mut f: Folder) {
     let inode = std.bytes.load_u64_le(e, 40)
     if kind == IS_FOLDER {
         if std.bytes.load_u32_le(e, 12) & ENTRY_FOLDER != ENTRY_FOLDER { f.partial = true; return }
-        let entries = std.bytes.load_u32_le(e, 48).to_u64()
-        if entries > 0 && std.bytes.load_u32_le(e, 52) == 0 { f.folders.push(Place { inode, entries }) }
+        // An empty one needn't be opened.
+        if std.bytes.load_u32_le(e, 48) > 0 && std.bytes.load_u32_le(e, 52) == 0 { f.folders.push(Place { inode }) }
         return
     }
     if std.bytes.load_u32_le(e, 16) & ENTRY_FILE != ENTRY_FILE || e.len() < 60 { f.partial = true; return }
@@ -71,9 +68,11 @@ priv fn read_entry(e: [u8], dev: u32, mut f: Folder) {
 /// What a walk for projects needs to know of an entry: its name and kind, and nothing that has to be
 /// looked for elsewhere on the disk.
 pub const NAME_COMMON: u32 = 0x80000009
+/// Of a folder, whether another disk is mounted on it, or would be as soon as somebody went in.
+pub const NAME_FOLDER: u32 = 4
 
 @derive(Eq, Show)
-pub struct Entry { pub name: str, pub is_folder: bool, pub is_file: bool }
+pub struct Entry { pub name: str, pub is_folder: bool, pub is_file: bool, pub is_mount: bool = false }
 
 /// Adds the entries in `data` to `all`, without the files a walk has no use for: they're most of
 /// them. `false` when they can't be read to the end.
@@ -89,7 +88,9 @@ pub fn read_names(data: [u8], count: u64, mut all: Vec<Entry>) -> bool {
         let kind = std.bytes.load_u32_le(data, start + 32)
         let name = data[from..to - 1]
         let is_file = kind == 1
-        if !is_file || is_sign(name) { all.push(Entry { name: std.text.from_utf8_lossy(name), is_folder: kind == IS_FOLDER, is_file }) }
+        // What isn't said counts as a disk: whoever walks looks twice before going in.
+        let is_mount = kind == IS_FOLDER && (std.bytes.load_u32_le(data, start + 12) & NAME_FOLDER == 0 || len < 40 || std.bytes.load_u32_le(data, start + 36) != 0)
+        if !is_file || is_sign(name) { all.push(Entry { name: std.text.from_utf8_lossy(name), is_folder: kind == IS_FOLDER, is_file, is_mount }) }
         start += len
     }
     true
@@ -103,19 +104,25 @@ priv fn is_sign(name: [u8]) -> bool {
     (first == '.' || first == 'p' || first == 'r' || first == 'w') && source_of(std.text.from_utf8_lossy(name)) is .Some(_)
 }
 
-/// The folders of `mounts` that aren't on a disk of this Mac, and may keep whoever asks waiting for
-/// ever. `mounts` is what `getfsstat` wrote, `count` disks in all.
-pub fn read_far_folders(mounts: [u8], count: u64) -> Vec<str> {
-    let all: Vec<str> = []
+/// A disk, and the folder it's seen in.
+@derive(Eq, Show)
+pub struct Mount {
+    pub path: str
+    /// It's of this Mac. Any other may keep whoever asks waiting for ever.
+    pub is_local: bool
+}
+
+/// Reads what `getfsstat` wrote, `count` disks in all. `.None` when they aren't all there: there's
+/// always one, and one that is missed may be emptied or waited for.
+pub fn read_mounts(data: [u8], count: u64) -> Option<Vec<Mount>> {
+    if count == 0 || count * MOUNT_SIZE > data.len() { return .None }
+    let all: Vec<Mount> = []
     for i in 0..count {
         let at = i * MOUNT_SIZE
-        if at + MOUNT_SIZE > mounts.len() { return all }
-        if std.bytes.load_u32_le(mounts, at + 64) & IS_LOCAL != 0 { continue }
-        let name = mounts[at + 88..at + 88 + 1024]
-        let end = name.find_byte(0, name.len(), 0)
-        all.push(std.text.from_utf8_lossy(name[0..end]))
+        let name = data[at + 88..at + 88 + 1024]
+        all.push(Mount { path: std.text.from_utf8_lossy(name[0..name.find_byte(0, name.len(), 0)]), is_local: std.bytes.load_u32_le(data, at + 64) & IS_LOCAL != 0 })
     }
-    all
+    .Some(all)
 }
 
 /// The bytes free for whoever asks and in all, in what `statfs` wrote of a disk.

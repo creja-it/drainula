@@ -14,6 +14,13 @@ priv fn Voice.say(mut v: Voice, l: Line) needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out("$text\n")? } catch { std.sys.IoError { .. } => v.heard = false }
 }
 
+/// Whether somebody still reads, found out without saying anything: not every line has words for a person.
+priv fn Voice.listen(mut v: Voice) needs { std.os.Libc } {
+    let one = std.os.poll_batch(1, std.os.POLLOUT)
+    let gone = try { std.os.Libc.poll(mut one, std.ffi.CNfds.from_u64(1), 0)? > 0 && one.items[0].revents & (std.os.POLLHUP | std.os.POLLERR) != 0 } catch { std.os.Errno { .. } => false }
+    if gone { v.heard = false }
+}
+
 priv fn words_for(l: Line) -> str {
     let name = printable(if l.name.is_empty() { l.id } else { l.name })
     let why = if l.why.is_empty() { "" } else { ": ${printable(l.why)}" }
@@ -72,6 +79,7 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
     let stop = false
     for w in order.chosen {
         if !stop && try { std.sys.Signals.try_recv(signals)? is .Some(_) } catch { std.sys.IoError { .. } => true } { stop = true }
+        v.listen()
         if stop || !v.heard {
             v.spotless = false
             v.say(id_line(NO_TURN, w.id, "You stopped before its turn"))
@@ -198,7 +206,7 @@ priv fn judge_tree(a: Around, path: str) -> Option<Line> needs { std.sys.Fs, std
 
 priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     if places.walked is .Some(w) { return w.clone() }
-    let w = walk(a.looks, a.agents)
+    let w = walk(a, a.looks, a.agents)
     places.walked = .Some(w.clone())
     w
 }
@@ -225,6 +233,17 @@ priv fn judge(home: str, w: Choice, it: About, last: bool, mut places: Places) -
     } catch { Unsure { msg } => .Err(id_line(NOT_TOUCHED, w.id, msg)) }
 }
 
+/// Why it can't go when a worktree of any repository is inside it, or "".
+priv fn guest_in(a: Around, l: Line, thing: Thing) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+    let folder = match thing {
+        .Worktree { .. } => l.place.clone()
+        .Cache { way } => way.real.clone()
+        .Program | .Simulator => return ""
+    }
+    let guest = worktree_within(a, folder)
+    if guest.is_empty() { "" } else { "A worktree of another repository is inside it: $guest" }
+}
+
 /// From the judgement to the end, for one thing. What comes back is its last line. A rehearsal goes
 /// through the same steps up to the first that would change something.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
@@ -237,6 +256,9 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         .Ok(thing) => thing
         .Err(why) => return ending_line(NOT_TOUCHED, l, why, 0, 0)
     }
+    let lock = if thing is .Worktree { tree } { lock_of(tree) } else { "" }
+    let held = why_locked(lock)
+    if !held.is_empty() { return ending_line(NOT_TOUCHED, l, held, 0, 0) }
     let size: u64 = if l.kind == RUNNING { l.bytes } else { 0 }
     if l.kind == WORKTREE || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && history is .None) {
         let m = measure(a.env, l.id, l.place)
@@ -244,16 +266,18 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         size = m.bytes
     }
     let .Some(fd) = history else {
+        let guest = guest_in(a, l, thing)
+        if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
         let spare: u64 = if thing is .Worktree { tree } { tree.spare.len() } else { 0 }
         return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
     }
 
     // From here on nobody can commit in it.
-    let lock = if thing is .Worktree { tree } {
-        let .Some(lock) = hold_still(tree) else { return ending_line(NOT_TOUCHED, l, "Git is at work in it, or was cut short there and left ${last_name(tree.dir)}/HEAD.lock behind", 0, size) }
-        lock
-    } else { "" }
-    defer let_go(lock)
+    let .Some(taken) = hold_still(lock) else {
+        let now = why_locked(lock)
+        return ending_line(NOT_TOUCHED, l, if now.is_empty() { "Git's folder for it can't be written in" } else { now }, 0, size)
+    }
+    defer let_go(taken)
     // It was read after the first judgement, and measuring may have taken minutes. Judged and read
     // again, what comes out must be the same: then the judgement was about what is there now.
     if l.kind != RUNNING {
@@ -266,11 +290,16 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         }
         let same = match read_thing(a, l) {
             .Ok(now) => thing == now
-            .Err(_) => false
+            .Err(why) => return ending_line(NOT_TOUCHED, l, why, 0, size)
         }
         if !same { return ending_line(NOT_TOUCHED, l, "Something changed in it while it was being checked", 0, size) }
     }
 
+    let guest = guest_in(a, l, thing)
+    if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
+    // Judging may have taken minutes, and who has closed the window in the meantime wants no more.
+    v.listen()
+    if !v.heard { return ending_line(NO_TURN, l, "Nobody was there to hear about it any more", 0, size) }
     // Nobody else writes in it while it's ours.
     let n = next ?? (try { records_in(fd)?.next } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, msg, 0, size) })
     // What a failed writing left in the file is read again.
@@ -283,6 +312,9 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         if tree.orphan { r.trash = trash_name(a.home, r) } else {
             r.kept_by = keeping_ref(r)
             r.aside = aside_refs(r, tree)
+            r.entry = tree.dir.clone()
+            r.listed = tree.listed.clone()
+            r.inode = tree.inode
         }
     }
     try { add_record(fd, r)? } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, "$msg, so it wasn't touched", 0, size) }
@@ -294,6 +326,10 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
         .Program => stop_program(a, l)
     }
     let after = Record { state: e.t.clone(), why: e.why.clone(), bytes: e.bytes, trash: e.trash.clone(), ..r.clone() }
+    if e.refs_dropped {
+        after.kept_by = ""
+        after.aside = []
+    }
     try {
         add_record(fd, after)?
         next = .Some(n + 1)

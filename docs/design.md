@@ -63,7 +63,7 @@ Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. So is the question of step 13, after reading in the files of git's folders which commits are named there. `git status` is asked for each, always.
 `lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
-A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`. One mounted inside a folder of the walk is never entered, and its `warning` names it; so is one that comes only when somebody goes in.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked. `why` then holds **every reason to look**, with `; ` between them: first what couldn't be had back (12, 11, 9), then what couldn't be asked (`lsof`, T3 Code). Who agrees to remove it has read them all. The first `stays` ends it:
 

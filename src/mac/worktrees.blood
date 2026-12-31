@@ -38,7 +38,7 @@ pub fn list_worktrees(a: Around, w: Walked) -> Listed needs { std.sys.Process, s
     for p in raw {
         let there = is_there_in_time(a.env, a.far, "$p/.git")
         if there is .Some(yes) && !yes { continue }
-        if there is .None && leads_far(p, a.far) { l.silent += 1; continue }
+        if (there is .None && leads_far(p, a.far)) || git_file_of(a.env, a.far, p) is .None { l.silent += 1; continue }
         let real = real_path_of(a, p)
         if told.lookup(p) is .Some(known) { l.known.insert(real.clone(), known.clone()) }
         if !l.paths.contains(real) { l.paths.push(real) }
@@ -204,9 +204,10 @@ pub fn look_with(a: Around, path: str, known: Option<Heard>) -> Option<Line> nee
 /// anyway, or its repository is gone.
 pub struct WorktreeFacts { pub name: str, pub outside: Outside, pub inside: Option<Inside> }
 
-/// The facts behind `look_with`, for who has to know which questions failed. `.None` when it isn't one.
+/// The facts behind `look_with`, for who has to know which questions failed. `.None` when it isn't one,
+/// or its repository is on a disk that doesn't answer.
 pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<WorktreeFacts> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let .Worktree(dir) = git_file_of(path) else { return .None }
+    let .Some(.Worktree(dir)) = git_file_of(a.env, a.far, path) else { return .None }
     let common = common_folder(dir)
     let gone = is_there(dir) is .Some(there) && !there
     let on: Option<str> = if gone { .Some("") } else { branch_of(a, path, dir) }

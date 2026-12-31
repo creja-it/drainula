@@ -96,7 +96,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         let threads = fork { t3_folders(base.env, base.home) }
         let phones = fork { ask_simulators(base) }
         let trees = fork {
-            let (walked, git) = all { walk(base.looks, agent_folders(base)), find_git(base.env, base.far) }
+            let (walked, git) = all { walk(base, base.looks, agent_folders(base)), find_git(base.env, base.far) }
             for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
             let b = base.clone()
             b.git = git.clone()
@@ -116,7 +116,9 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         say(told, step_line("Looking for worktrees"))
         let (walked, listed, git) = trees.join_ok()
         a.git = git.clone()
-        if walked.closed > 0 { say(told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
+        for m in walked.mounts { say(told, warning_line("Nobody looked in $m: the disk there isn't of this Mac")) }
+        let closed = walked.closed - walked.mounts.len()
+        if closed > 0 { say(told, warning_line("${count_text(closed, "folder", "folders")} couldn't be read")) }
         if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
         for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
         std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {

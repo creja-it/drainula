@@ -12,7 +12,7 @@ pub fn AgentKind.title(k: AgentKind) -> str { match k { .Claude => "Claude Code"
 pub fn AgentKind.program(k: AgentKind) -> str { match k { .Claude => "claude", .Codex => "codex" } }
 
 /// What went wrong with an answer. Each has its own words and its own way out.
-@derive(Copy, Eq, Show) pub enum Trouble { SignedOut, NoQuota, TooSlow, Unreadable, Stopped }
+@derive(Copy, Eq, Show) pub enum Trouble { SignedOut, NoQuota, NoNode, TooSlow, Unreadable, Stopped }
 
 @derive(Eq) pub enum AiStep {
     Tell
@@ -47,6 +47,8 @@ pub struct Ai {
     step: AiStep = .Tell
     /// What is to be sent, until it is.
     outgoing: Option<str> = .None
+    /// The same, still there to be told from what the program says of itself: Codex repeats it.
+    asked: str = ""
     /// In seconds since 1970, as `State.clock`.
     since: u64 = 0
     question: str = ""
@@ -162,7 +164,8 @@ priv fn State.ask(mut s: State) {
     let .Some(known) = s.settings else { return }
     if s.ai.agent() is .None || s.ai.words.trim().is_empty() { return }
     let finds = [drainula.AiFind { kind: kind_word(f.kind), name: f.name.clone(), bytes: f.bytes } for f in s.now.finds]
-    s.ai.outgoing = .Some(drainula.ai_request(drainula.AiRequest { words: s.ai.words.trim(), config: as_config(known), finds, question: s.ai.question.clone(), reply: s.ai.reply.clone() }, s.home))
+    s.ai.asked = drainula.ai_request(drainula.AiRequest { words: s.ai.words.trim(), config: as_config(known), finds, question: s.ai.question.clone(), reply: s.ai.reply.clone() }, s.home)
+    s.ai.outgoing = .Some(s.ai.asked.clone())
     s.ai.step = .Thinking
     s.ai.since = s.clock
 }
@@ -182,9 +185,16 @@ pub fn State.thought(s: State) -> u64 { if s.clock > s.ai.since { s.clock - s.ai
 
 pub fn State.ai_waited(mut s: State) { if s.ai.step is .Thinking && s.thought() >= PATIENCE { s.ai.step = .Failed { how: .TooSlow, said: "" } } }
 
-/// Its program is over: `text` is all it wrote, `said` the last thing it complained of.
+/// Its program is over: `text` is all it wrote, `said` all it complained of.
 pub fn State.ai_answered(mut s: State, code: i64, text: str, said: str) {
     if !(s.ai.step is .Thinking) { return }
+    // Whatever it wrote before it failed is no answer.
+    if code != 0 {
+        let claude = s.ai.agent() is .Some(.Claude)
+        let words = telling(if claude { "$said\n${drainula.ai_complaint(text)}" } else { said }, s.ai.asked, claude)
+        s.ai.step = .Failed { how: trouble_in(words), said: if words.is_empty() { "It ended with code $code." } else { words.clone() } }
+        return
+    }
     s.ai.step = match drainula.read_ai_answer(text) {
         // It was told not to: the owner would be asked for ever.
         .Question { text: question, options } => if s.ai.question.is_empty() { .Asked { text: question.clone(), options: options.clone() } } else { .Failed { how: .Unreadable, said: "It asked again: $question" } }
@@ -197,14 +207,33 @@ pub fn State.ai_answered(mut s: State, code: i64, text: str, said: str) {
             s.judge()
             .Review
         }
-        .Failed { said: words } => .Failed { how: trouble_in(words), said: words.clone() }
-        .Unreadable => if code == 0 { .Failed { how: .Unreadable, said: "" } } else { .Failed { how: trouble_in(said), said: if said.is_empty() { "It ended with code $code." } else { said.clone() } } }
+        .Unreadable => .Failed { how: .Unreadable, said: "" }
     }
+}
+
+/// The line of `said` that tells best why a program failed: the last one isn't always it. `asked` is what it had
+/// been sent, whose names could look like a reason. Codex also writes there what its AI thinks, so for it the
+/// word "error" weighs more than what the line is about.
+pub fn telling(said: str, asked: str, claude: bool) -> str {
+    let sent = [line.trim().clone() for line in asked.lines()]
+    let (best, most) = ("", 0u64)
+    for raw in said.lines() {
+        let line = drainula.printable(raw.trim())
+        let low = std.text.ascii_lower_str(line)
+        if line.is_empty() || sent.contains(raw.trim()) || low.starts_with("tokens used") || low.starts_with("for more information") || (std.num.parse_i64(line.replace(",", "")) ?? -1) >= 0 { continue }
+        let about = if trouble_in(line) is .Stopped { 0u64 } else if claude { 3 } else { 2 }
+        let marked = if low.contains("error") || low.contains("fatal") { if claude { 2u64 } else { 3 } } else { 0 }
+        let weight = 1 + about + marked
+        if weight >= most { best = line; most = weight }
+    }
+    best
 }
 
 /// Only for what a program said of itself, never for the words of an answer.
 pub fn trouble_in(said: str) -> Trouble {
     let low = std.text.ascii_lower_str(said)
+    // What `env` and the shells say when the program is a script for a Node that isn't there.
+    for sign in ["node: no such file", "node: command not found", "node: not found"] { if low.contains(sign) { return .NoNode } }
     for sign in ["not logged in", "log in", "login", "sign in", "unauthorized", "401", "authenticat", "api key", "token has expired"] { if low.contains(sign) { return .SignedOut } }
     for sign in ["limit", "quota", "429", "credit", "billing"] { if low.contains(sign) { return .NoQuota } }
     .Stopped
@@ -327,7 +356,7 @@ pub fn is_wait(key: str) -> bool { key.starts_with("wait.") }
 
 // In plain words
 
-/// What an edit would do. `was` is the number it changes.
+/// What an edit would do, with its value whole: who accepts it must see all of it. `was` is the number it changes.
 pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) -> str {
     let out = op is .Remove
     let v = at_home(value, home)

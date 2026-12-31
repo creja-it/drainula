@@ -12,7 +12,6 @@ priv fn told(a: AiAnswer) -> str {
     match a {
         .Question { text, options } => "? $text ${std.text.join(options, "/")}"
         .Edits { edits, left, why } => "${std.text.join([edit_text(p.edit) for p in edits], "; ")} | ${std.text.join([l.what.clone() for l in left], "; ")} | $why"
-        .Failed { said } => "failed: $said"
         .Unreadable => "unreadable"
     }
 }
@@ -59,7 +58,8 @@ test "answers are read however they arrive" {
     assert told(read_ai_answer("Sure!\n```json\n$bare\n```\nEnjoy")) == good
     assert told(read_ai_answer("warning: {odd}\nUpdated {keep.folders}, \"{\" too:\n```json\n$bare\n```\nSee {docs}.")) == good
     assert told(read_ai_answer("{\"level\":\"info\"}\n$bare\n")) == good
-    assert told(read_ai_answer("{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}")) == "failed: Not logged in"
+    let bad = "{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}"
+    assert read_ai_answer(bad) is .Unreadable && [ai_complaint(t) for t in [bad, "Not logged in\n", bare.clone()]] == ["Not logged in", "Not logged in\n", ""]
     assert told(read_ai_answer("{\"question\":\"Which?\",\"options\":[\"a\",\"a\",\"b\",\"c\",\"d\"],\"edits\":[],\"why\":\"\"}")) == "? Which? a/b/c"
     for text in ["", "no", "{", "} {", "{\"edits\":3}", "[]", "{\"type\":\"result\",\"result\":\"I'd rather not\"}", bare[0..40].clone()] { assert read_ai_answer(text) is .Unreadable }
 }

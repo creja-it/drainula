@@ -159,6 +159,7 @@ pub fn trouble_words(how: Trouble, kind: AgentKind) -> (str, str, str) {
     match how {
         .SignedOut => ("NOT SIGNED IN", "$name is here, but it isn't signed in to an account.", "Open a terminal, type ${kind.program()} and sign in, then try again. What you wrote is still here.")
         .NoQuota => ("OUT OF QUOTA", "Your $name plan has nothing left for now.", "Try again when it's back. Meanwhile everything below can be changed by hand.")
+        .NoNode => ("NO NODE", "$name needs Node to run, and Node isn't where an app can find it.", "Install Node with its own installer or with Homebrew, or install $name in the way that doesn't need it. What you wrote is still here.")
         .TooSlow => ("TOO SLOW", "There was no answer in ${PATIENCE / 60} minutes, so $name was stopped.", "Look at the connection and try again. What you wrote is still here.")
         .Unreadable => ("CAN'T BE READ", "$name answered, but not with changes to the settings.", "Try again, or say it in another way. Nothing was changed.")
         .Stopped => ("NO ANSWER", "$name stopped before it answered.", "Try again, and if it's the same type ${kind.program()} in a terminal to see if it works there.")
@@ -211,7 +212,6 @@ priv fn review(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// An edit with its switch: what it does, why, and what it stops protecting.
 /// Lines go to a new one at a space. What has a value too long for that is broken here, so that no end of it
 /// is out of sight.
 priv fn wrapped(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color) {
@@ -222,6 +222,7 @@ priv fn wrapped(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.C
 /// In characters: it fits in the narrowest window, also in capitals.
 priv const ROW_LETTERS: u64 = 64
 
+/// An edit with its switch: what it does, why, and what it stops protecting.
 priv fn offer_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let r = s.ai.rows[i]
     let e = r.offer.edit

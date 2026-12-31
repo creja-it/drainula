@@ -95,8 +95,6 @@ pub struct LeftOut { pub what: str, pub why: str, pub edit: Option<Edit> = .None
 pub enum AiAnswer {
     Question { text: str, options: Vec<str> }
     Edits { edits: Vec<Proposed>, left: Vec<LeftOut>, why: str }
-    /// It was given up on, in its program's own words.
-    Failed { said: str }
     /// Nothing in it can be understood.
     Unreadable
 }
@@ -107,12 +105,18 @@ priv const AI_EDITS: u64 = 24
 /// Reads what came back: Claude Code's envelope, or the bare answer, also with words and fences around it.
 pub fn read_ai_answer(text: str) -> AiAnswer {
     let .Some(doc) = object_in(text) else { return .Unreadable }
-    if doc.get_view("is_error") is .Some(bad) && bad is .Bool { value } && value { return .Failed { said: text_member(doc, "result") } }
     if doc.get_view("structured_output") is .Some(inner) && inner is .Object { .. } { return read_ai_object(inner) }
     if doc.get_view("type") is .Some(_) && doc.get_view("result") is .Some(said) {
         return if object_in(said.as_str() ?? "") is .Some(inner) { read_ai_object(inner) } else { .Unreadable }
     }
     read_ai_object(doc)
+}
+
+/// What Claude Code says of itself when it fails: in its envelope, or as it is when it hadn't come to one yet.
+/// "" when it's neither. Only for a program that did fail: in a good answer these are words of the AI.
+pub fn ai_complaint(text: str) -> str {
+    let .Some(doc) = object_in(text) else { return text.clone() }
+    if doc.get_view("is_error") is .Some(.Bool { value }) && value { text_member(doc, "result") } else { "" }
 }
 
 /// The answer in `text`, whatever is around it: the last object that looks like one, since what comes before may

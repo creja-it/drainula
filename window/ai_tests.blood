@@ -199,6 +199,12 @@ test "each way of failing is told from the others" {
         (1i64, "{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in · Please run /login\"}", "", Trouble.SignedOut)
         (1, "", "ERROR: unexpected status 401 Unauthorized", Trouble.SignedOut), (1, "", "ERROR: You've hit your usage limit.", Trouble.NoQuota)
         (1, "{\"is_error\":true,\"result\":\"You've hit your limit · resets 3pm\"}", "", Trouble.NoQuota), (0, "Buy a disk. Not logged in.", "", Trouble.Unreadable)
+        (1, "Not logged in · Please run /login\n", "", Trouble.SignedOut), (1, "", "ERROR: unexpected status 401 Unauthorized\nFor more information, try '--help'.\ntokens used\n0\n", Trouble.SignedOut)
+        (127, "", "env: node: No such file or directory", Trouble.NoNode)
+        // It failed, whatever it wrote before.
+        (1, "{\"question\":\"\",\"options\":[],\"edits\":[$ACME],\"why\":\"\"}", "", Trouble.Stopped)
+        // Said by the AI, in an answer that did come.
+        (0, "{\"is_error\":true,\"result\":\"Not logged in\"}", "", Trouble.Unreadable)
         (0, "", "", Trouble.Unreadable), (134, "", "dyld: Library not loaded", Trouble.Stopped), (127, "", "", Trouble.Stopped),
     ] {
         let s = ready_to_ask()
@@ -239,7 +245,7 @@ priv fn steps() -> Vec<State> {
         s.ai.moved = read_moved(CHANGED)
         all.push(s)
     }
-    for how in [Trouble.SignedOut, Trouble.NoQuota, Trouble.TooSlow, Trouble.Unreadable, Trouble.Stopped] {
+    for how in [Trouble.SignedOut, Trouble.NoQuota, Trouble.NoNode, Trouble.TooSlow, Trouble.Unreadable, Trouble.Stopped] {
         let s = ready_to_ask()
         s.ai.step = .Failed { how, said: "its own words" }
         all.push(s)

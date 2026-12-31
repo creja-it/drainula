@@ -265,15 +265,16 @@ pub fn State.start_scan(mut s: State) {
 /// A line of the scan's output: a find, or the reason it refuses.
 pub fn State.scan_says(mut s: State, text: str) {
     s.scan_quiet = 0
-    if drainula.read_line(text) is .Some(line) { s.take(line) }
-    else if !refusal(text).is_empty() { s.refused = refusal(text) }
-    else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
+    if drainula.read_line(text) is .Some(line) { s.take(line); return }
+    let no = said_in(text, "error")
+    if !no.is_empty() { s.refused = no } else if s.again { s.next.garbled += 1 } else { s.now.garbled += 1 }
 }
 
-/// Commands that refuse print `{"ok":false,"error":"why"}` and nothing on the other output.
-priv fn refusal(text: str) -> str {
-    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return "" }
-    text_of(v, "error")
+/// A word of an answer that is all in one line. A command that refuses prints `{"ok":false,"error":"why"}` and
+/// nothing on the other output; one that went well may have a `why` too.
+priv fn said_in(answer: str, name: str) -> str {
+    let v = try { std.json.Value.parse(answer.trim())? } catch { std.json.Bad { .. } => return "" }
+    text_of(v, name)
 }
 
 pub fn State.take(mut s: State, line: drainula.Line) {
@@ -680,7 +681,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
                 s.unread = ""
                 // A slider shows what was chosen until what was saved is known.
                 if s.slid == s.slide_turn { s.slides = [.None, .None] }
-            } else if !refusal(printed.trim()).is_empty() { s.broken = why }
+            } else if !said_in(printed, "error").is_empty() { s.broken = why }
             else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
             s.touched = []
             if !s.saving() { s.wished = [] }
@@ -689,7 +690,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
         .Clean { .. } => s.item_ended(code, why, printed)
         .Restore { n } => { if code == 0 { s.behind = true }; for p in mut s.past {
             if p.n != n { continue }
-            if code == 0 { p.note = said_why(printed) }
+            if code == 0 { p.note = said_in(printed, "why") }
             p.back = if code == 0 { .Done } else { .Refused { why: if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
         } }
         .Change { key, op, value } => {
@@ -734,8 +735,9 @@ pub fn State.reading_past(s: State) -> bool { s.busy is .Some(.History) || s.err
 priv fn reason(printed: str, said: str) -> str {
     let why = ""
     for text in printed.lines() {
-        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() } }
-        else if !refusal(text).is_empty() { why = refusal(text) }
+        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() }; continue }
+        let no = said_in(text, "error")
+        if !no.is_empty() { why = no }
     }
     if why.is_empty() { unsigned(said) } else { why }
 }
@@ -786,12 +788,6 @@ priv fn State.take_past(mut s: State, printed: str) -> bool {
     }
     s.past = past
     true
-}
-
-/// The `why` of an answer that went well.
-priv fn said_why(printed: str) -> str {
-    let answer: Option<std.json.Value> = try { .Some(std.json.Value.parse(printed.trim())?) } catch { std.json.Bad { .. } => .None }
-    if answer is .Some(v) { text_of(v, "why") } else { "" }
 }
 
 pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }

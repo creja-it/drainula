@@ -36,8 +36,8 @@ pub fn ask(env: Vec<str>, folder: str, program: str, args: [str], seconds: u64) 
     std.sys.timeout(mut c, seconds * SECOND)
     c.env = .Some(env.clone())
     try {
-        let o = std.sys.Process.run_status(c)?
-        Answer { ok: o.status is .Code { code } && code == 0, out: o.stdout.clone(), complaint: o.stderr.clone() }
+        let std.sys.Output { status, stdout, stderr, .. } = std.sys.Process.run_status(c)?
+        Answer { ok: status is .Code { code } && code == 0, out: move stdout, complaint: move stderr }
     } catch {
         std.sys.IoError { kind, .. } => {
             let trouble = match kind {
@@ -48,6 +48,34 @@ pub fn ask(env: Vec<str>, folder: str, program: str, args: [str], seconds: u64) 
             Answer { ok: false, trouble }
         }
     }
+}
+
+/// Asks `program` for more than should be kept: `heard` is called with each piece of the answer. Says
+/// whether it came to the end in time.
+pub fn ask_in_pieces(env: Vec<str>, program: str, args: [str], seconds: u64, heard: |[u8]| -> ()) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, "/")
+    std.sys.timeout(mut c, seconds * SECOND)
+    c.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(c, options)? } catch { std.sys.IoError { .. } => return false }
+    let whole = false
+    let piece = std.bytes.Bytes.new()
+    while true {
+        piece.clear()
+        let count = try { child.read_stdout_within(mut piece, seconds * SECOND)? } catch { std.sys.IoError { .. } => break }
+        if count == 0 {
+            whole = true
+            break
+        }
+        heard(piece.view_of())
+    }
+    if !whole {
+        std.sys.IoChild.abort(move child)
+        return false
+    }
+    try { std.sys.IoChild.close_exit(move child)? is .Code { .. } } catch { std.sys.IoError { .. } => false }
 }
 
 /// Settings that keep git from running somebody's programs, or writing, while it only has to look:

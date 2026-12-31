@@ -112,3 +112,12 @@ pub fn drain_label(s: State, only: Option<Kind>) -> str {
     let all = s.ticked(only)
     if only is .Some(.Running) && all.bytes > 0 { "Drain about ${drainula.size_text(all.bytes)}…" } else { "Drain…" }
 }
+
+/// How long ago, as roughly as people say it.
+pub fn ago_text(then: u64, now: u64) -> str {
+    let minutes = (if now > then { now - then } else { 0 }) / 60
+    if minutes < 1 { "just now" }
+    else if minutes < 60 { "${many(minutes, "minute", "minutes")} ago" }
+    else if minutes < 1440 { "${many(minutes / 60, "hour", "hours")} ago" }
+    else { "${many(minutes / 1440, "day", "days")} ago" }
+}

@@ -42,7 +42,7 @@ test "draining asks once, says how it went, and brings a worktree back" {
     assert s.drain.running() && s.errands.len() == 1
     for _ in 0..4 { let _ = answer(mut s, 0, "", "") }
     assert s.drain.over
-    let _ = answer(mut s, 0, "{\"n\":7,\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\"}", "")
+    let _ = answer(mut s, 0, "{\"ok\":true,\"items\":[{\"n\":7,\"state\":\"gone\",\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\",\"commit\":\"c1\"}]}", "")
     press(mut w, mut s, paper().child("list").child("rows").child("back7").child("back").child("press").child("press"))
     assert s.past[0].back == Back.Asked
 }

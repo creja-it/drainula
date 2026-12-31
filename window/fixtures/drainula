@@ -7,7 +7,7 @@
 #   how a scan goes  cut (stops with a reason) nodone (stops saying nothing) error (refuses at once)
 #                    silent (never goes on) garbled (lines nobody can read) warnings slow
 #   settings         broken nosettings (no answer that makes sense) slowconfig deafconfig (never answers)
-#   removals         cleanfail (each refused) cleanhang (never ends) slowclean
+#   removals         cleanfail (each refused) cleanpartly (caches go only in part) cleanhang (never ends) slowclean
 #   coming back      nohistory restorefail restorehang slowrestore
 set -u
 FAKE=${FAKE:-normal}
@@ -113,24 +113,40 @@ clean() {
   looked=no; id=
   for a; do case $a in --looked) looked=yes;; --json) ;; *) id=$a;; esac; done
   row=$(list | awk -F'|' -v id="$id" '$2 == id')
-  [ -n "$row" ] || { say kept "$id" "" stays "" "" "It isn't there any more" 0 0; exit 1; }
+  say disk "" "" "" "" "" "" "$(free)" $((460 * GB))
+  say started "$id" "" "" "" "" "" 0 0
+  [ -n "$row" ] || ended 1 refused "$id" "" "" "" "" "The scan doesn't find it now" 0 0
   IFS='|' read -r v _ k n p w b <<ROW
 $row
 ROW
-  step "Checking $n again"; sleep "$PACE"
+  sleep "$PACE"
   plays slowclean && sleep 2
   plays cleanhang && forever
-  plays cleanfail && { say kept "$id" "$k" stays "$n" "$p" "A program is using it now" 0 0; exit 1; }
+  plays cleanfail && ended 1 refused "$id" "$k" stays "$n" "$p" "A program is using it now" 0 0
   case $id in
-    */dark-mode) say kept "$id" "$k" stays "$n" "$p" "2 files changed since you looked" 0 0; exit 1;;
-    running:513:*) say kept "$id" "$k" look "$n" "$p" "It's still there after 10 seconds" 0 0; exit 1;;
+    */dark-mode) ended 1 refused "$id" "$k" stays "$n" "$p" "2 files changed" 0 0;;
+    running:513:*) ended 1 failed "$id" "$k" goes "$n" "$p" "It's still there after 10 seconds" 0 0;;
   esac
-  [ "$v" = look ] && [ $looked = no ] && { say kept "$id" "$k" look "$n" "$p" "$w" 0 0; exit 1; }
-  step "Removing $n"; sleep "$PACE"
+  [ "$v" = look ] && [ $looked = no ] && ended 1 refused "$id" "$k" look "$n" "$p" "Look first: $w" 0 0
+  plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they're somebody else's" $((b / 2)) "$b"
+  sleep "$PACE"
   echo "$id" >>"$gone"
-  lines=$(wc -l <"$past"); printf '{"n":%s,"id":"%s","kind":"%s","name":"%s","place":"%s","when":"31 Dec, 02:10","branch":"%s"}\n' $((lines + 1)) "$id" "$k" "$n" "$p" "${p##*/}" >>"$past"
-  say gone "$id" "$k" goes "$n" "$p" "" 0 0
+  [ "$b" = '?' ] && b=0
+  lines=$(wc -l <"$past"); c=; why=
+  case $id in *tmp-main-check) why="It's in the Trash";; worktree:*) c=4f1c2d;; esac
+  printf '{"n":%s,"state":"gone","at":%s,"id":"%s","kind":"%s","name":"%s","place":"%s","why":"%s","bytes":%s,"branch":"%s","commit":"%s"}\n' $((lines + 1)) "$(($(date +%s) - 7200))" "$id" "$k" "$n" "$p" "$why" "$b" "${p##*/}" "$c" >>"$past"
+  ended 0 gone "$id" "$k" goes "$n" "$p" "$why" "$b" "$b"
 }
+
+ended() { # exit code, then a line
+  code=$1; shift
+  say "$@"
+  say disk "" "" "" "" "" "" "$(free)" $((460 * GB))
+  say 'done' "" "" "" "" "" "" 0 0
+  exit "$code"
+}
+
+history() { printf '{"ok":true,"file":"%s","broken":0,"items":[%s]}\n' "$past" "$(paste -sd, "$past")"; }
 
 restore() {
   row=$(sed -n "${1}p" "$past")
@@ -144,6 +160,9 @@ restore() {
   esac
   id=$(echo "$row" | sed 's/.*"id":"\([^"]*\)".*/\1/')
   grep -vxF -- "$id" "$gone" >"$gone.new"; mv "$gone.new" "$gone"
+  sed -i '' "${1}s/\"state\":\"gone\"/\"state\":\"restored\"/" "$past"
+  why=; case $id in */search-v2) why="Its branch moved, so it's at its own commit";; esac
+  printf '{"ok":true,"n":%s,"why":"%s"}\n' "$1" "$why"
 }
 
 listed() { # a list of the configuration, as JSON
@@ -172,7 +191,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
   scan) scan;;
   clean) clean "$@";;
-  history) plays nohistory && exit 1; cat "$past";;
+  history) plays nohistory && exit 1; history;;
   restore) restore "$@";;
   config) config "$@";;
   *) echo "usage: drainula scan" >&2; exit 2;;

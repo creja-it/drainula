@@ -47,8 +47,9 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn update(mut s: State, mut w: Work, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn update(mut s: State, mut w: Work, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let draining = s.drain.running()
+    s.clock = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
     match msg {
         .Beat => listen(mut s, mut w)
         .Look => if !s.drain.running() { s.sheet = .None; s.halfway = .None; look(mut s, mut w) }

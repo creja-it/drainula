@@ -61,7 +61,12 @@ pub enum Errand {
 
 pub enum End { Waiting, Gone, Kept { why: str }, Skipped }
 
-pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, looked: bool, end: End = .Waiting }
+pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, looked: bool, end: End = .Waiting
+    /// What came free of one that went only in part.
+    came: u64 = 0
+    /// Something to know about one that went.
+    note: str = ""
+}
 
 pub struct Drain {
     items: Vec<Item> = []
@@ -70,7 +75,7 @@ pub struct Drain {
     step: str = ""
     stopping: bool = false
     over: bool = false
-    /// Free space when it began, and when the look after it measured it again; 0 is not known.
+    /// Free space when it began, and the last time it was measured since; 0 is not known.
     before: u64 = 0
     after: u64 = 0
 }
@@ -81,7 +86,16 @@ pub struct Drain {
 @derive(Eq) pub enum Back { Can, Asked, Done, Refused { why: str } }
 
 /// A worktree that was removed and can be made again.
-pub struct Past { n: u64, name: str, place: str, when: str, back: Back = .Can }
+pub struct Past {
+    n: u64
+    name: str
+    place: str
+    /// In seconds since 1970; 0 is not known.
+    at: u64
+    back: Back = .Can
+    /// What there is to know about how it went, or came back.
+    note: str = ""
+}
 
 pub struct State {
     page: Page = .Tonight
@@ -137,6 +151,8 @@ pub struct State {
     slide_turn: u64 = 0
     /// The last one that was sent off to be saved.
     slid: u64 = 0
+    /// Now, in seconds since 1970.
+    clock: u64 = 0
     /// Pages to turn, down or up, as soon as the window can.
     turned: i64 = 0
     errands: Vec<Errand> = []
@@ -219,7 +235,7 @@ pub fn State.take(mut s: State, line: drainula.Line) {
             s.whole = true
         }
         _ => {
-            if line.t == "disk" && s.drain.over && s.drain.after == 0 { s.drain.after = line.bytes }
+            if line.t == "disk" && s.sheet is .Drain && s.drain.over { s.drain.after = line.bytes }
             // Free space isn't a find: the old number is wrong as soon as something went.
             if line.t == "disk" { s.now.free = line.bytes; s.now.total = line.total }
             if s.again { s.next.take(line, s.spared) } else { s.now.take(line, s.spared) }
@@ -388,16 +404,38 @@ priv fn State.next_item(mut s: State) {
     }
     for i in at..s.drain.items.len() { s.drain.items[i].end = .Skipped }
     s.drain.over = true
-    if s.drain.gone(true).count > 0 { s.now.free = 0 }
+    if s.drain.after > 0 { s.now.free = s.drain.after } else if s.drain.gone(true).count > 0 { s.now.free = 0 }
     s.errands.push(.History)
 }
 
-priv fn State.item_ended(mut s: State, code: i64, why: str) {
+priv fn State.item_ended(mut s: State, code: i64, why: str, printed: str) {
     let at = s.drain.at
     if at >= s.drain.items.len() { return }
-    if code == 0 {
+    let gone = code == 0
+    let measured = false
+    let notes: Vec<str> = []
+    for text in printed.lines() {
+        let .Some(line) = drainula.read_line(text) else { continue }
+        match line.t {
+            // The first is the space before it, the last the space after.
+            "disk" => {
+                if measured { s.drain.after = line.bytes } else if at == 0 && line.bytes > 0 { s.drain.before = line.bytes }
+                measured = true
+            }
+            "gone" => {
+                gone = true
+                if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true }
+                if !line.why.is_empty() { notes.push(line.why.clone()) }
+            }
+            "partly" => s.drain.items[at].came = line.bytes
+            "warning" => notes.push(line.why.clone())
+            _ => {}
+        }
+    }
+    if gone {
         let id = s.drain.items[at].id.clone()
         s.drain.items[at].end = .Gone
+        s.drain.items[at].note = std.text.join(notes, ". ")
         s.now.finds.retain { f => f.id != id }
     } else {
         s.drain.items[at].end = .Kept { why: if !why.is_empty() { why.clone() } else { "Drainula refused, without saying why." } }
@@ -409,7 +447,9 @@ priv fn State.item_ended(mut s: State, code: i64, why: str) {
 pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
     let all = Sum {}
     for i in d.items {
-        if !(i.end is .Gone) || (i.kind is .Running) == disk { continue }
+        if (i.kind is .Running) == disk { continue }
+        all.bytes += i.came
+        if !(i.end is .Gone) { continue }
         all.count += 1
         all.bytes += i.bytes
         if !i.known { all.unknown += 1 }
@@ -481,10 +521,11 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
             else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
             s.touched = []
         }
-        .History => { s.books = if code == 0 { .Read } else { .Failed }; if code == 0 { s.take_past(printed) } }
-        .Clean { .. } => s.item_ended(code, why)
+        .History => s.books = if code == 0 && s.take_past(printed) { .Read } else { .Failed }
+        .Clean { .. } => s.item_ended(code, why, printed)
         .Restore { n } => { if code == 0 { s.behind = true }; for p in mut s.past {
             if p.n != n { continue }
+            if code == 0 { p.note = said_why(printed) }
             p.back = if code == 0 { .Done } else { .Refused { why: if why.is_empty() { "It couldn't be made again." } else { why.clone() } } }
         } }
         .Change { key, op, value } => {
@@ -517,7 +558,7 @@ pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. }) || s.err
 priv fn reason(printed: str, said: str) -> str {
     let why = ""
     for text in printed.lines() {
-        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() { why = line.why.clone() } }
+        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() } }
         else if !refusal(text).is_empty() { why = refusal(text) }
     }
     if why.is_empty() { unsigned(said) } else { why }
@@ -545,21 +586,36 @@ pub fn State.drained(s: State) -> Vec<u64> {
 /// How many removed worktrees are offered back: older ones are still in `drainula history`.
 priv const PAST_MOST: u64 = 30
 
-/// One line for each thing removed. Only worktrees can come back, and only by their number.
-priv fn State.take_past(mut s: State, printed: str) {
+/// Everything that was removed, oldest first. A worktree can come back if its commit was written down, and
+/// if it isn't back already, or never left.
+priv fn State.take_past(mut s: State, printed: str) -> bool {
+    let all = try { std.json.Value.parse(printed.trim())? } catch { std.json.Bad { .. } => return false }
+    let .Some(items) = all.get_view("items") else { return false }
     let past: Vec<Past> = []
-    for text in printed.lines() {
-        let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => continue }
-        let n = number_of(v, "n")
+    let seen: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(v) = items.at_view(items.len() - 1 - i) else { continue }
+        let (n, place, state) = (number_of(v, "n"), text_of(v, "place"), text_of(v, "state"))
         if n == 0 || text_of(v, "kind") != "worktree" { continue }
+        // The same place may have been removed more than once: the last time is the one to undo.
+        if seen.contains(place) { continue }
+        seen.push(place.clone())
+        let old: Option<Past> = .None
+        for p in s.past { if p.n == n { old = .Some(p.clone()) } }
         let back: Back = .Can
-        for old in s.past { if old.n == n { back = old.back.clone() } }
-        past.push(Past { n, name: text_of(v, "name"), place: text_of(v, "place"), when: text_of(v, "when"), back })
+        let note = if state == "gone" { "" } else { text_of(v, "why") }
+        if old is .Some(p) { back = p.back.clone(); if back is .Done { note = p.note.clone() } }
+        if text_of(v, "commit").is_empty() || state == "failed" || state == "restored" && !(back is .Done) { continue }
+        if past.len() < PAST_MOST { past.push(Past { n, name: text_of(v, "name"), place, at: number_of(v, "at"), back, note }) }
     }
-    past.sort_by { (a: Past, b: Past) -> std.Ordering => b.n.cmp(a.n) }
-    // The same place may have been removed more than once: the last time is the one to undo.
-    s.past = []
-    for p in past { if s.past.len() < PAST_MOST && s.past_at(p.place) is .None { s.past.push(p.clone()) } }
+    s.past = past
+    true
+}
+
+/// The `why` of an answer that went well.
+priv fn said_why(printed: str) -> str {
+    let answer: Option<std.json.Value> = try { .Some(std.json.Value.parse(printed.trim())?) } catch { std.json.Bad { .. } => .None }
+    if answer is .Some(v) { text_of(v, "why") } else { "" }
 }
 
 pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
@@ -579,7 +635,8 @@ pub fn State.change(mut s: State, msg: Msg) {
         }
         .Turn(pages) => s.turned = pages
         .Front(on) => if on && s.page is .Setup { s.read_again() }
-        .Settings => { s.unread = ""; s.sheet = .None; s.read_again() }
+        // Also asked for by the look that follows a drain, whose sheet says how it went.
+        .Settings => { s.unread = ""; if s.sheet is .Details { s.sheet = .None }; s.read_again() }
         .Folders => s.change(.Go(.Setup))
         .Books => { s.books = .Reading; s.errands.push(.History) }
         .StopLook => s.stop_look()

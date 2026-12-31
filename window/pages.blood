@@ -307,13 +307,22 @@ priv fn drained(s: State, past: Vec<u64>, room: u64, mut v: ui.View<Msg>) {
                 let why = match p.back {
                     .Refused { why } => why.clone()
                     .Asked if s.errand_silent() => "This is taking long. It goes on also if you stop waiting."
-                    _ => "${if p.when.is_empty() { "" } else { "${p.when} · " }}${at_home(p.place, s.home)}"
+                    _ => about_past(s, p)
                 }
                 words(mut v, "why", short(why, room), 12.0, if p.back is .Refused { .. } { EMBER } else { DIM })
             }
             bring_back(s, p, mut v)
         }
     }
+}
+
+/// When it went, what there is to know, and where it was.
+priv fn about_past(s: State, p: Past) -> str {
+    let all: Vec<str> = []
+    if p.at > 0 && s.clock > 0 { all.push(ago_text(p.at, s.clock)) }
+    if !p.note.is_empty() { all.push(p.note.clone()) }
+    all.push(at_home(p.place, s.home))
+    std.text.join(all, " · ")
 }
 
 pub fn bring_back(s: State, p: Past, mut v: ui.View<Msg>) {

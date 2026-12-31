@@ -96,6 +96,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     for i in d.items { if i.end is .Skipped { skipped += 1 } }
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
+    else if disk.bytes > 0 { said.push("Nothing went whole. Each one says why.") }
     else if kept_all(d) { said.push("Nothing was removed. Each one says why: once that's put right, drain again.") }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
@@ -109,9 +110,10 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let kept = d.kept()
     let back: Vec<u64> = []
     for item in d.items { if item.end is .Gone && item.kind is .Worktree && s.past_at(item.place) is .Some(i) { back.push(i) } }
-    if !kept.is_empty() || !back.is_empty() {
-        let rows = kept.len() + back.len()
-        let all = rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 })
+    let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
+    if !kept.is_empty() || !back.is_empty() || !noted.is_empty() {
+        let rows = kept.len() + back.len() + noted.len()
+        let all = rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 })
         let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
         let mist = if tall < all { MIST } else { 0.0 }
@@ -125,6 +127,14 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                     words(mut v, "why", short(why, 82), 12.0, DIM)
                 }
             }
+            if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
+            for i in noted {
+                let item = d.items[i]
+                v.col("noted$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 2.0, justify: .Center }) { mut v =>
+                    words(mut v, "name", short(item.name, 68), 13.5, BONE)
+                    words(mut v, "why", short(item.note, 82), 12.0, DIM)
+                }
+            }
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
             for i in back {
                 let p = s.past[i]
@@ -132,6 +142,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
                     v.col("what", ui.Box { gap: 2.0 }) { mut v =>
                         words(mut v, "name", short(p.name, 48), 13.5, BONE)
                         if p.back is .Refused { why } { words(mut v, "why", short(why, 58), 12.0, EMBER) }
+                        else if p.back is .Done && !p.note.is_empty() { words(mut v, "why", short(p.note, 58), 12.0, DIM) }
                     }
                     bring_back(s, p, mut v)
                 }

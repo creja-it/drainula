@@ -59,7 +59,7 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     let _ = all {
         std.tasks.for_n_unordered(workers, workers) { i => {
             if i > 0 { all_told.acquire(1) }
-            work(q, ready, workers, base.env) { size => heard(told, built, size) }
+            work(q, ready, workers, base.env, base.far) { size => heard(told, built, size) }
         } }
         {
             find_all(base, told, q, ready, built)
@@ -95,11 +95,11 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         let threads = fork { t3_folders(base.env, base.home) }
         let phones = fork { ask_simulators(base) }
         let trees = fork {
-            let (walked, env) = all { walk(base.looks, agent_folders(base)), with_git_at_hand(base.env) }
+            let (walked, git) = all { walk(base.looks, agent_folders(base)), find_git(base.env, base.far) }
             for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
             let b = base.clone()
-            b.env = env.clone()
-            (walked, list_worktrees(b, walked), env)
+            b.git = git.clone()
+            (walked, list_worktrees(b, walked), git)
         }
 
         let a = base.clone()
@@ -113,8 +113,8 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         for l in find_caches(a) { found(told, q, ready, l) }
 
         say(told, step_line("Looking for worktrees"))
-        let (walked, listed, env) = trees.join_ok()
-        a.env = env.clone()
+        let (walked, listed, git) = trees.join_ok()
+        a.git = git.clone()
         if walked.closed > 0 { say(told, warning_line("${count_text(walked.closed, "folder", "folders")} couldn't be read")) }
         if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
         for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }

@@ -165,13 +165,34 @@ pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgemen
     }
 }
 
+/// The files that say what a project is built with, and a folder the build fills next to each. A name
+/// that ends in `*` may go on in any way.
+priv const MARKERS: [(str, str); 9] = [
+    ("pubspec.yaml", "build"), ("pubspec.yaml", ".dart_tool"), ("next.config.*", ".next"), ("Cargo.toml", "target"), ("pom.xml", "target"),
+    ("build.gradle", "build"), ("build.gradle.kts", "build"), ("settings.gradle", "build"), ("settings.gradle.kts", "build"),
+]
+
+priv fn is_called(name: [u8], marker: str) -> bool {
+    let open = marker.ends_with("*")
+    let len = if open { marker.len() - 1 } else { marker.len() }
+    if name.len() < len || (!open && name.len() > len) { return false }
+    for i in 0..len { if name[i] != marker.byte(i) { return false } }
+    true
+}
+
+/// Whether a file with this name says what a project is built with. Asked about every file of a walk,
+/// so it makes no text of the name.
+pub fn is_marker(name: [u8]) -> bool {
+    for (marker, _) in MARKERS { if is_called(name, marker) { return true } }
+    false
+}
+
 /// The folders a build fills in a project with this file in it.
-pub fn build_folders(marker: str) -> Vec<str> {
-    if marker == "pubspec.yaml" { return ["build", ".dart_tool"] }
-    if marker.starts_with("next.config.") { return [".next"] }
-    if marker == "Cargo.toml" || marker == "pom.xml" { return ["target"] }
-    if is_one_of(marker, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) { return ["build"] }
-    []
+pub fn build_folders(name: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let bytes = std.bytes.of_str(name)
+    for (marker, folder) in MARKERS { if is_called(bytes.view_of(), marker) { all.push(folder.clone()) } }
+    all
 }
 
 /// How to ask git about the file or folder at `path`, counted from the top of its repository, and all

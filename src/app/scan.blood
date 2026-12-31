@@ -1,0 +1,148 @@
+/// `drainula scan`: says what could go and why, and touches nothing.
+namespace drainula
+
+/// What has been said so far. Several tasks speak at once, and a line must come out whole.
+priv struct Told {
+    json: bool
+    steps: bool
+    /// Everything said, for the summary; empty when it's told in JSON.
+    lines: Vec<Line> = []
+    /// The finds that can't go by themselves: they're measured after all are told.
+    later: Vec<Wish> = []
+    /// Sizes of build folders, which aren't finds until it's known that they're big.
+    builds: Map<str, Line>
+}
+
+priv fn Told.say(mut told: Told, l: Line) needs { std.sys.Stdio } {
+    if told.json {
+        out(write_line(l))
+        return
+    }
+    if told.steps && l.t == "step" { std.sys.Stdio.eprintln("${l.why}...") }
+    told.lines.push(l.clone())
+}
+
+priv fn say(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } { told.with { mut all => all.say(l) } }
+
+/// How build folders are called while they're measured.
+priv const BUILD: str = "build:"
+/// They're measured first: whether they're finds depends on it.
+priv const BUILD_RANK: u64 = 0
+priv const GOES_RANK: u64 = 1
+
+/// Those that can go are measured before the others.
+priv fn rank_of(verdict: str) -> u64 { if verdict == Verdict.Goes.word() { GOES_RANK } else if verdict == Verdict.Look.word() { 2 } else { 3 } }
+
+/// Tells a find, and then has it measured: its size never comes before it.
+priv fn found(told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, l: Line) needs { std.sys.Stdio } {
+    let w = Wish { id: l.id.clone(), path: l.place.clone(), rank: rank_of(l.verdict) }
+    say(told, l)
+    if w.rank > GOES_RANK { told.with { mut all => all.later.push(w.clone()) } } else { add_wish(q, ready, w) }
+}
+
+pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
+    if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
+    let path = config_path(home)
+    // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
+    let config = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, "$path: $msg") }
+    let told = std.sync.Mutex.new(Told { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2), builds: Map.new<str, Line>() })
+    say(told, step_line("Looking at what is running"))
+    let base = settle(home, config)
+    if disk_of(base.env, base.home) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
+
+    let workers = worker_count()
+    let q = std.sync.Mutex.new(Queue.new())
+    let ready = std.sync.Semaphore.new(0)
+    // One permit for each build folder measured.
+    let built = std.sync.Semaphore.new(0)
+    // One worker measures what can go while the rest is looked for; more would only slow that down.
+    let all_told = std.sync.Semaphore.new(0)
+    let _ = all {
+        std.tasks.for_n_unordered(workers, workers) { i => {
+            if i > 0 { all_told.acquire(1) }
+            work(q, ready, workers, base.env, base.far) { size => heard(told, built, size) }
+        } }
+        {
+            // The others begin as soon as there's nothing left to find but the big build folders: these
+            // are waited for, and one worker would take long.
+            find_all(base, told, q, ready, built, all_told, workers)
+            say(told, step_line("Measuring"))
+            let later = told.with { mut all => std.mem.take(mut all.later) }
+            for w in later { add_wish(q, ready, w) }
+            close_queue(q, ready, workers)
+        }
+    }
+    let _ = std.sync.Mutex.into_inner(move q)
+    let told = std.sync.Mutex.into_inner(move told)
+    if r.json { out(write_line(done_line())) } else { out(summary(told.lines).trim_end()) }
+    DONE
+}
+
+/// What to do with a size: a find's is told, a build folder's is kept until it's known to be a find.
+priv fn heard(told: std.sync.Mutex<Told>, built: std.sync.Semaphore, size: Line) needs { std.sys.Stdio } {
+    if size.id.starts_with(BUILD) {
+        told.with { mut all => all.builds.insert(size.id[BUILD.len()..].clone(), size.clone()) }
+        built.release(1)
+        return
+    }
+    say(told, size)
+}
+
+/// Finds everything. Questions that don't depend on each other are asked
+/// together, and a find is told as soon as what it depends on is known. The other `workers` may begin when
+/// only the build folders of projects are left.
+priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, built: std.sync.Semaphore, all_told: std.sync.Semaphore, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Disk } {
+    scope {
+        let running = fork { ask_running(base) }
+        let open = fork { ask_open(base) }
+        let threads = fork { t3_folders(base.env, base.home) }
+        let phones = fork { ask_simulators(base) }
+        let trees = fork {
+            let (walked, git) = all { walk(base, base.looks, agent_folders(base)), find_git(base.env, base.far) }
+            for b in walked.builds { add_wish(q, ready, Wish { id: "$BUILD$b", path: b.clone(), rank: BUILD_RANK }) }
+            let b = base.clone()
+            b.git = git.clone()
+            (walked, list_worktrees(b, walked), git)
+        }
+
+        let a = base.clone()
+        know_running(mut a, running.join_ok())
+        for l in find_programs(a) { say(told, l) }
+        know_threads(mut a, threads.join_ok())
+        know_open(mut a, open.join_ok())
+        for w in a.warnings { say(told, warning_line(w)) }
+
+        say(told, step_line("Looking at caches"))
+        for l in find_caches(a) { found(told, q, ready, l) }
+
+        say(told, step_line("Looking for worktrees"))
+        let (walked, listed, git) = trees.join_ok()
+        a.git = git.clone()
+        for m in walked.mounts { say(told, warning_line("Nobody looked in $m: the disk there isn't of this Mac")) }
+        let closed = walked.closed - walked.mounts.len()
+        if closed > 0 { say(told, warning_line("${count_text(closed, "folder", "folders")} couldn't be read")) }
+        if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
+        for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
+        std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {
+            if look_with(a, listed.paths[i], listed.known.lookup(listed.paths[i])) is .Some(l) { found(told, q, ready, l) }
+        } }
+
+        let (simulators, trouble) = judge_simulators(a, phones.join_ok())
+        for l in simulators { say(told, l) }
+        if !trouble.is_empty() { say(told, warning_line(trouble)) }
+
+        // Only the big ones are finds, so these are measured before they're told.
+        say(told, step_line("Looking at the build folders of projects"))
+        all_told.release(workers)
+        built.acquire(walked.builds.len())
+        std.tasks.for_n_unordered(walked.builds.len(), WIDTH) { i => {
+            let .Some(size) = told.with { mut all => all.builds.lookup(walked.builds[i]) } else { return }
+            if size.why.is_empty() && size.bytes < PROJECT_FLOOR { return }
+            let .Some(l) = look_at_build(a, walked.builds[i]) else { return }
+            told.with { mut all => {
+                all.say(Line { bytes: size.bytes, ..l.clone() })
+                all.say(Line { id: l.id.clone(), ..size.clone() })
+            } }
+        } }
+    }
+}

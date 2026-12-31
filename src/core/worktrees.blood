@@ -1,0 +1,344 @@
+/// Git worktrees whose work is already somewhere else.
+namespace drainula
+
+/// What a `.git` file says about the folder it's in.
+@derive(Eq, Show)
+pub enum GitFile {
+    /// A worktree, and git's own folder for it inside the repository.
+    Worktree(str)
+    /// The main checkout of a repository kept in another folder.
+    Main(str)
+    Submodule
+    Unreadable
+}
+
+/// Reads the `.git` file of `folder`.
+pub fn read_git_file(text: str, folder: str) -> GitFile {
+    // Only what ends the line, as git does: the name of a folder may well end with a space.
+    let line = text.clone()
+    while line.ends_with("\n") || line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+    if !line.starts_with("gitdir: ") { return .Unreadable }
+    let dir = std.path.normalize(std.path.join(folder, line[8..].clone()))
+    let slashed = "$dir/"
+    // Looked for after `.git`, because a repository may well live in a folder called `modules`.
+    let inner = if first_at(slashed, "/.git/") is .Some(at) { slashed[at + 5..].clone() } else { "" }
+    if inner.contains("/modules/") || is_module_of_worktree(slashed) { return .Submodule }
+    if last_name(folder_of(dir)) == "worktrees" { return .Worktree(dir) }
+    .Main(dir)
+}
+
+/// Whether git's folder is in the `modules` of a worktree's own: `/api.git/worktrees/x/modules/lib/`.
+/// A bare repository has no `.git` on the way to tell where git's part begins.
+priv fn is_module_of_worktree(slashed: str) -> bool {
+    let parts = slashed.split("/")
+    for i in 0..parts.len() { if parts[i] == "worktrees" && i + 2 < parts.len() && parts[i + 2] == "modules" && !slashed.contains("/.git/") { return true } }
+    false
+}
+
+/// The repository's name, from the folder git keeps it in: `api` for `/a/api/.git`.
+pub fn repository_name(git_folder: str) -> str {
+    let name = last_name(git_folder)
+    if name == ".git" || name == ".bare" { return last_name(folder_of(git_folder)) }
+    if name.ends_with(".git") { name[0..name.len() - 4].clone() } else { name }
+}
+
+/// The paths in what `git worktree list --porcelain -z` printed. The first is the main checkout.
+pub fn read_worktree_list(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for field in text.split("\0") { if field.starts_with("worktree ") { all.push(field[9..].clone()) } }
+    all
+}
+
+/// Path and commit of each worktree but the main checkout, in the same text. One without a commit yet,
+/// or whose folder is gone, is left out.
+pub fn read_heads(text: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let first = true
+    for part in text.split("\0\0") {
+        let path = ""
+        let head = ""
+        let gone = false
+        for field in part.split("\0") {
+            if field.starts_with("worktree ") { path = field[9..].clone() }
+            if field.starts_with("HEAD ") { head = field[5..].clone() }
+            if field.starts_with("prunable") { gone = true }
+        }
+        if !first && !gone && !path.is_empty() && !head.replace("0", "").is_empty() { all.push((path, head)) }
+        first = false
+    }
+    all
+}
+
+/// The branch in a `HEAD` file, or "" when it's detached or kept somewhere else: only `branch_of` can
+/// tell these two apart.
+pub fn read_branch(head: str) -> str {
+    let h = head.trim()
+    if h.starts_with("ref: refs/heads/") && !is_reftable(head) { h[16..].clone() } else { "" }
+}
+
+/// Whether the repository keeps its refs in tables, going by a `HEAD` file: then it only holds the
+/// name of a branch there can't be.
+pub fn is_reftable(head: str) -> bool { head.trim() == "ref: refs/heads/.invalid" }
+
+/// The main branches work may have been merged into.
+pub const MAIN_BRANCHES: [str; 8] = [
+    "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/development", "refs/remotes/origin/dev",
+    "refs/heads/main", "refs/heads/master", "refs/heads/development", "refs/heads/dev",
+]
+
+/// The main branch among the names git printed. Asked for `refs/heads/dev`, git also answers with
+/// `refs/heads/dev/somebody`, which is nobody's main branch.
+pub fn main_among(text: str) -> str {
+    for line in text.lines() {
+        if is_one_of(line, MAIN_BRANCHES) { return line.replace("refs/heads/", "").replace("refs/remotes/", "") }
+    }
+    ""
+}
+
+/// The branches a repository keeps its finished work on. In a bare repository a worktree on one of
+/// them is the main checkout.
+pub fn is_main_branch(branch: str) -> bool { is_one_of("refs/heads/$branch", MAIN_BRANCHES) }
+
+@derive(Eq, Show)
+pub struct Changes {
+    /// Changed or new files that are somebody's work.
+    pub theirs: u64 = 0
+    /// Changed or new lockfiles: usually an install did it, sometimes somebody.
+    pub locks: Vec<str> = []
+    /// Files and folders git ignores.
+    pub ignored: Vec<str> = []
+}
+
+/// Reads what `git status --porcelain -z --no-renames -uall --ignored=matching` printed.
+pub fn read_status(text: str) -> Changes {
+    let c = Changes {}
+    for entry in text.split("\0") {
+        if entry.len() < 4 { continue }
+        let path = entry[3..].clone()
+        let is_new = entry.starts_with("??")
+        if entry.starts_with("!!") { c.ignored.push(path) }
+        // Every new file is listed by itself, so a new folder here is a repository of its own.
+        else if is_new && path.ends_with("/") { c.theirs += 1 }
+        else if is_generated(path) { continue }
+        else if is_one_of(fold(last_name(path)), LOCKFILES) { c.locks.push(path) }
+        else { c.theirs += 1 }
+    }
+    c
+}
+
+/// A file git was told to take as unchanged, and what it holds as far as git knows.
+@derive(Eq, Show)
+pub struct Hidden { pub path: str, pub mode: str, pub hash: str }
+
+/// What git's list of files says that `git status` doesn't.
+@derive(Eq, Show)
+pub struct Unseen {
+    pub hidden: Vec<Hidden> = []
+    /// Where submodules are.
+    pub inner: Vec<str> = []
+}
+
+/// The files with `assume-unchanged` or `skip-worktree`, and the submodules, in what `git ls-files -v -s -z` printed:
+/// `h 100644 HASH 0<tab>PATH`, where a small letter is the first and an `S` the second. `.None` when a
+/// line can't be read: it might have been one of them.
+pub fn read_unseen(text: str) -> Option<Unseen> {
+    let all = Unseen {}
+    for entry in text.split("\0") {
+        if entry.is_empty() { continue }
+        let .Some(tab) = first_at(entry, "\t") else { return .None }
+        let words = entry[0..tab].clone().split(" ")
+        if words.len() != 4 || words[0].len() != 1 { return .None }
+        let tag = words[0].byte(0)
+        if tag == 'S' || (tag >= 'a' && tag <= 'z') { all.hidden.push(Hidden { path: entry[tab + 1..].clone(), mode: words[1].clone(), hash: words[2].clone() }) }
+        if words[1] == "160000" { all.inner.push(entry[tab + 1..].clone()) }
+    }
+    .Some(all)
+}
+
+priv const LOCKFILES: [str; 21] = [
+    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock",
+    "pubspec.lock", "podfile.lock", "package.resolved", "cargo.lock", "uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock",
+    "gemfile.lock", "composer.lock", "go.sum", "gradle.lockfile", "flake.lock", "package.lock",
+]
+priv const GENERATED_DART: [str; 9] = [".g.dart", ".freezed.dart", ".mocks.dart", ".gr.dart", ".gen.dart", ".pb.dart", ".pbenum.dart", ".pbjson.dart", ".pbserver.dart"]
+
+/// Whether a build or an install writes this file by itself. A folder called `build` isn't enough: git
+/// was asked, and what it doesn't ignore there is somebody's.
+pub fn is_generated(path: str) -> bool {
+    let p = fold(path)
+    for end in GENERATED_DART { if p.ends_with(end) { return true } }
+    let slashed = "/$p"
+    for dir in ["/node_modules/", "/.dart_tool/", "/.next/"] { if slashed.contains(dir) { return true } }
+    false
+}
+
+/// Folders that are installed or built, and full of certificates and databases that belong to packages.
+pub fn is_rebuilt_folder(name: str) -> bool { is_one_of(fold(name), ["node_modules", "build", "target", "pods", ".dart_tool", ".next", ".venv"]) }
+
+/// Whether an ignored file looks like somebody's: secrets and databases nobody else has.
+pub fn is_private_file(path: str) -> bool {
+    let name = fold(last_name(path))
+    for pattern in [".env*", "*.p8", "*.p12", "*.jks", "*.keystore", "*.key", "*.pem", "*.sqlite*", "*.db"] { if matches(pattern, name) { return true } }
+    false
+}
+
+/// What git leaves in its folder for a worktree while something is halfway, and what to call it.
+pub const HALFWAY: [(str, str); 6] = [
+    ("rebase-merge", "A rebase"), ("rebase-apply", "A rebase"), ("MERGE_HEAD", "A merge"),
+    ("CHERRY_PICK_HEAD", "A cherry-pick"), ("REVERT_HEAD", "A revert"), ("BISECT_LOG", "A bisect"),
+]
+
+@derive(Copy, Eq, Show)
+pub enum ThreadUse { No, Yes, Unknown }
+
+/// What can be known about a worktree without asking git.
+pub struct Outside {
+    pub kept: bool = false
+    /// Whether a program works in it; `.None` when `lsof` couldn't say.
+    pub busy: Option<bool>
+    pub thread: ThreadUse = .No
+    pub locked: bool = false
+    /// Nobody could say which branch it's on: it may be a main one.
+    pub branch_unknown: bool = false
+    /// The main branch it's on, or "".
+    pub main_branch: str = ""
+    /// Minutes since something moved in it; `.None` when the disk couldn't say.
+    pub idle_minutes: Option<u64>
+    pub wait_minutes: u64
+    pub repository_gone: bool = false
+    /// `A rebase`, or "".
+    pub halfway: str = ""
+    /// Git couldn't say.
+    pub halfway_unknown: bool = false
+    pub holds: Holds = Holds {}
+}
+
+/// What is in a folder and isn't of it, but would go with it. "" is nothing, `.None` is that nobody
+/// could say.
+@derive(Eq, Show)
+pub struct Holds {
+    /// Another worktree of the same repository, or its main checkout.
+    pub worktree: Option<str> = .Some("")
+    /// Where another disk is mounted.
+    pub disk: Option<str> = .Some("")
+}
+
+/// Git, and whoever empties a folder, would go into them without asking.
+pub fn stays_for(h: Holds) -> Option<Judgement> {
+    let .Some(worktree) = h.worktree else { return .Some(stays("Nobody could say whether another worktree is inside it")) }
+    if !worktree.is_empty() { return .Some(stays("Another worktree is inside it: $worktree")) }
+    let .Some(disk) = h.disk else { return .Some(stays("The Mac couldn't say whether another disk is mounted inside it")) }
+    if disk.is_empty() { .None } else { .Some(stays("Another disk is mounted inside it: $disk")) }
+}
+
+/// What git said. `.None` is a question it couldn't answer.
+pub struct Inside {
+    /// Commits no remote has.
+    pub unpushed: Option<u64>
+    /// The main branch that contains them all, or "".
+    pub merged: str = ""
+    pub changes: Option<Changes>
+    /// Something else git couldn't be trusted about, in plain words, or "".
+    pub doubt: str = ""
+    /// Ignored files that are somebody's and that the main checkout doesn't have the same; `.None`
+    /// when they couldn't all be read.
+    pub only_here: Option<Vec<str>>
+    /// Changed files git was told not to look at, which `git status` leaves out.
+    pub hidden: Option<Vec<str>>
+    /// Commits that would go with it, though its own work is safe.
+    pub behind: Option<Behind>
+}
+
+/// The steps that need no git and end in `stays`. When one holds, git needn't be asked at all.
+pub fn stays_outside(o: Outside) -> Option<Judgement> {
+    if o.kept { return .Some(stays("Your configuration keeps it")) }
+    if o.busy is .Some(b) && b { return .Some(stays("A program is working in it")) }
+    if o.thread is .Yes { return .Some(stays("A T3 Code thread is using it")) }
+    if o.locked { return .Some(stays("It's locked with git worktree lock")) }
+    if o.branch_unknown { return .Some(stays("Git couldn't say which branch it's on")) }
+    if !o.main_branch.is_empty() { return .Some(stays("It's on ${o.main_branch}, a main branch")) }
+    let .Some(m) = o.idle_minutes else { return .Some(stays("The disk couldn't say when it was last touched")) }
+    if m < o.wait_minutes { return .Some(stays("Touched less than ${wait_text(o.wait_minutes)} ago")) }
+    if !o.halfway.is_empty() { return .Some(stays("${o.halfway} is halfway")) }
+    if o.halfway_unknown { return .Some(stays("Git couldn't say whether something is halfway")) }
+    stays_for(o.holds)
+}
+
+/// All the steps, in the order of docs/design.md. `stays` wins wherever it comes. Every reason to look
+/// is told, those about what couldn't be had back before the others: who agrees must know to what.
+/// `git` is `.None` when it wasn't asked.
+pub fn judge_worktree(o: Outside, git: Option<Inside>) -> Judgement {
+    if stays_outside(o) is .Some(j) { return j.clone() }
+    let lost: Vec<str> = []
+    let doubts: Vec<str> = []
+    if o.busy is .None { doubts.push("lsof couldn't say whether a program is working in it") }
+    if o.thread is .Unknown { doubts.push("T3 Code couldn't say whether a thread is using it") }
+    if o.repository_gone { return look_at_all(["Its repository is gone, so git can't say what's inside"], doubts) }
+    let .Some(g) = git else { return stays("Git wasn't asked about it") }
+    if g.unpushed is .Some(n) && n > 0 && g.merged.is_empty() { return stays("${count_text(n, "commit is", "commits are")} on no remote and in no main branch") }
+    if g.changes is .Some(c) {
+        if c.theirs > 0 { return stays("${count_text(c.theirs, "file has", "files have")} changes that aren't committed") }
+    }
+    if g.unpushed is .None { return stays("Git couldn't say whether its commits are somewhere else") }
+    if g.changes is .None || g.hidden is .None { return stays("Git couldn't say whether files have changed") }
+    let .Some(behind) = g.behind else { return stays("Git couldn't say whether it left commits behind that are nowhere else") }
+    if !g.doubt.is_empty() { return stays(g.doubt) }
+    if g.only_here is .Some(files) {
+        if !files.is_empty() { lost.push("Git ignores ${names_text(files)}, and the main checkout doesn't have the same") }
+    } else { lost.push("The files git ignores couldn't all be checked") }
+    if g.hidden is .Some(files) && !files.is_empty() { lost.push("Git was told not to look at ${names_text(files)}, and there are changes there") }
+    if g.changes is .Some(c) && !c.locks.is_empty() { lost.push("Only lockfiles changed: ${names_text(c.locks)}") }
+    // Mended and rebased commits leave these everywhere, so they're counted but aren't a reason to look.
+    let left = if behind.count == 0 { "" } else { "${count_text(behind.count, "commit it left behind is", "commits it left behind are")} nowhere else" }
+    if !lost.is_empty() || !doubts.is_empty() {
+        if !left.is_empty() { lost.push(left) }
+        return look_at_all(lost, doubts)
+    }
+    let safe = if g.unpushed is .Some(n) && n > 0 { "Its work is in ${g.merged}" } else { "Every commit is on the remote" }
+    if left.is_empty() { return goes(safe) }
+    goes("${if safe.starts_with("Its") { safe } else { "Its work is on the remote" }}, but $left")
+}
+
+/// Every name, in an order that doesn't change: who agrees to lose these files has to read them all,
+/// and another file must give another reason.
+priv fn names_text(names: Vec<str>) -> str {
+    let all = names.clone()
+    all.sort()
+    std.text.join(all, ", ")
+}
+
+priv fn wait_text(minutes: u64) -> str {
+    if minutes % 1440 == 0 { return count_text(minutes / 1440, "day", "days") }
+    if minutes % 60 == 0 { count_text(minutes / 60, "hour", "hours") } else { count_text(minutes, "minute", "minutes") }
+}
+
+/// Asks T3 Code which folders its threads are using. One question, so that it's answered whole or not
+/// at all: a column that changed name must not read as "nobody". A status we've never heard of
+/// counts as working.
+pub const T3_QUERY: str = """
+    SELECT t.worktree_path AS path FROM projection_threads t JOIN orchestration_v2_projection_runs r ON r.thread_id = t.thread_id
+    WHERE t.worktree_path IS NOT NULL AND r.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')
+    UNION SELECT t.worktree_path FROM projection_threads t JOIN orchestration_v2_projection_provider_threads p ON p.thread_id = t.thread_id
+    WHERE t.worktree_path IS NOT NULL AND p.status = 'active'
+    UNION SELECT t.worktree_path FROM projection_threads t
+    WHERE t.worktree_path IS NOT NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL AND (t.pending_approval_count > 0 OR t.pending_user_input_count > 0)
+    UNION SELECT t.worktree_path FROM projection_threads t JOIN orchestration_v2_projection_runtime_requests q ON q.thread_id = t.thread_id
+    WHERE t.worktree_path IS NOT NULL AND q.status NOT IN ('resolved', 'cancelled')
+    """
+
+/// Reads the answer, in the JSON of `sqlite3 -json`, which prints nothing for no rows.
+pub fn read_t3_paths(text: str) -> Option<Vec<str>> {
+    if text.trim().is_empty() { return .Some([]) }
+    let doc = try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => return .None }
+    let .List { items } = doc else { return .None }
+    let all: Vec<str> = []
+    for i in 0..items.len() {
+        let path = text_member(items[i], "path")
+        if path.is_empty() { return .None }
+        all.push(path)
+    }
+    .Some(all)
+}
+
+/// A path inside a `file:` address, where three characters mean something else.
+pub fn uri_path(path: str) -> str { path.replace("%", "%25").replace("?", "%3f").replace("#", "%23") }

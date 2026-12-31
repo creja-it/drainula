@@ -1,0 +1,189 @@
+/// Which commits are nowhere else, for all the worktrees of a repository with one question.
+namespace drainula
+
+/// Where the commits of a worktree are.
+@derive(Eq, Show)
+pub struct Past {
+    /// Commits no remote has. When they aren't in a main branch either, those in none of the two.
+    /// `.None` when git couldn't say.
+    pub unpushed: Option<u64>
+    /// The main branch that contains them all, or "".
+    pub merged: str = ""
+}
+
+/// `git log` with this, the commits, and `ALL_BUT_REMOTES` prints a line for each commit no remote
+/// has: its name and its parents', then the main branches that end there.
+pub const LOG: [str; 8] = [
+    "-c", "log.showSignature=false", "log", "--format=%H %P%x00%D", "--decorate=full",
+    "--decorate-refs=refs/heads/main", "--decorate-refs=refs/heads/master", "--decorate-refs=refs/heads/dev*",
+]
+/// The brackets make each a whole name: a plain one would mean everything under it.
+pub const ALL_BUT_REMOTES: [str; 6] = ["--branches=mai[n]", "--branches=maste[r]", "--branches=developmen[t]", "--branches=de[v]", "--not", "--remotes"]
+
+/// The local main branches, in the order git names them.
+priv const LOCAL: [str; 4] = ["dev", "development", "main", "master"]
+
+priv struct Graph { parents: Vec<Vec<u64>> = [], at: Map<str, u64>, ends: Vec<(u64, u64)> = [] }
+
+/// Reads what `git log` printed. `.None` if a line isn't one of those asked for.
+priv fn read_graph(text: str) -> Option<Graph> {
+    let g = Graph { at: Map.new<str, u64>() }
+    let named: Vec<str> = []
+    for line in text.lines() {
+        let .Some(end) = first_at(line, "\0") else { return .None }
+        let names = line[0..end].clone().trim().split(" ")
+        if names[0].len() < 40 { return .None }
+        // Asked in more than one go, some come again.
+        if g.at.contains(names[0]) { continue }
+        let here = g.at.len()
+        g.at.insert(names[0].clone(), here)
+        named.push(line[0..end].clone())
+        for label in line[end + 1..].clone().split(", ") {
+            let whole = label.replace("HEAD -> ", "")
+            for i in 0..LOCAL.len() { if whole == "refs/heads/${LOCAL[i]}" { g.ends.push((i, here)) } }
+        }
+    }
+    // A parent that isn't in the list is on a remote.
+    for line in named {
+        let own: Vec<u64> = []
+        let names = line.trim().split(" ")
+        for i in 1..names.len() { if g.at.lookup(names[i]) is .Some(p) { own.push(p) } }
+        g.parents.push(own)
+    }
+    .Some(g)
+}
+
+/// Marks everything that comes before `from`, itself included, and says how many weren't marked yet.
+priv fn mark(g: Graph, from: u64, mut seen: Vec<bool>) -> u64 {
+    if seen[from] { return 0 }
+    seen[from] = true
+    let count: u64 = 1
+    let left: Vec<u64> = [from]
+    while !left.is_empty() {
+        let at = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        for p in g.parents[at] {
+            if seen[p] { continue }
+            seen[p] = true
+            count += 1
+            left.push(p)
+        }
+    }
+    count
+}
+
+/// The past of each of `heads`, from what `git log` printed about all of them. `.None` if it can't be read.
+pub fn read_pasts(text: str, heads: Vec<str>) -> Option<Vec<Past>> {
+    let .Some(g) = read_graph(text) else { return .None }
+    let size = g.parents.len()
+    // What each main branch holds, and what all of them hold together.
+    let any = Vec.filled(size, false)
+    let mains: Vec<(u64, Vec<bool>)> = []
+    for i in 0..LOCAL.len() {
+        for (branch, end) in g.ends {
+            if branch != i { continue }
+            let own = Vec.filled(size, false)
+            let _ = mark(g, end, mut own)
+            let _ = mark(g, end, mut any)
+            mains.push((i, own))
+        }
+    }
+    let all: Vec<Past> = []
+    for head in heads {
+        // Not in the list: a remote has it.
+        let .Some(at) = g.at.lookup(head) else { all.push(Past { unpushed: .Some(0) }); continue }
+        let past = Past { unpushed: .None }
+        for (i, own) in mains { if past.merged.is_empty() && own[at] { past.merged = LOCAL[i].clone() } }
+        let seen = if past.merged.is_empty() { any.clone() } else { Vec.filled(size, false) }
+        past.unpushed = .Some(mark(g, at, mut seen))
+        all.push(past)
+    }
+    .Some(all)
+}
+
+/// Commits only git's own folder for a worktree still names: they go with it.
+@derive(Eq, Show)
+pub struct Behind {
+    /// Those that no other of them comes after. Whoever keeps these keeps them all.
+    pub tips: Vec<str> = []
+    /// How many there are, with those before the tips.
+    pub count: u64 = 0
+}
+
+/// Everything known about a worktree from the questions asked about its whole repository.
+pub struct Heard {
+    pub past: Option<Past> = .None
+    pub behind: Option<Behind> = .None
+}
+
+/// `git log` with this, some commits, and `ALL_SHARED`, in the main repository, prints those that no
+/// branch, tag, remote or stash holds, now or in its log. The worktrees' own `HEAD`, refs and logs
+/// don't count: each of them may go. A commit that isn't there any more is passed over.
+pub const LEFT: [str; 6] = ["-c", "log.showSignature=false", "log", "--ignore-missing", "--single-worktree", "--format=%H %P%x00"]
+pub const ALL_SHARED: [str; 3] = ["--not", "--all", "--reflog"]
+
+/// The commits named in one of git's logs of where a ref has been: `OLD NEW who, when<tab>why`.
+pub fn read_logged(text: str) -> Vec<str> {
+    let all: Set<str> = Set.new<str>()
+    for line in text.lines() {
+        let names = line.split(" ")
+        if names.len() < 3 { continue }
+        for i in 0..2u64 { if is_commit_name(names[i]) { all.insert(names[i].clone()) } }
+    }
+    let sorted: Vec<str> = []
+    for name in all.items_view() { sorted.push(name.clone()) }
+    sorted.sort()
+    sorted
+}
+
+/// Whether it's the whole name of a commit, and not the zeros that stand for none.
+pub fn is_commit_name(word: str) -> bool {
+    if word.len() != 40 && word.len() != 64 { return false }
+    let some = false
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+        if c != '0' { some = true }
+    }
+    some
+}
+
+/// Reads what git said of `names`, two lines for each: whether it's there, and the commit it leads to
+/// when it's a tag. "" stands for one that isn't there any more, so nobody can lose it. One that leads
+/// to no commit is left out. `.None` if it can't be read.
+pub fn read_leads(text: str, names: Vec<str>) -> Option<Map<str, str>> {
+    let lines = text.lines()
+    if lines.len() != names.len() * 2 { return .None }
+    let all = Map.new<str, str>()
+    for i in 0..names.len() {
+        let (itself, commit) = (lines[i * 2].clone(), lines[i * 2 + 1].clone())
+        if itself == "${names[i]} missing" { all.insert(names[i].clone(), "") }
+        else if itself != names[i] { return .None }
+        else if is_commit_name(commit) { all.insert(names[i].clone(), commit) }
+    }
+    .Some(all)
+}
+
+/// What each worktree would take with it, from the commits its folder names and what git printed
+/// about all of them. `.None` if it can't be read.
+pub fn read_behind(text: str, named: Vec<Vec<str>>) -> Option<Vec<Behind>> {
+    let .Some(g) = read_graph(text) else { return .None }
+    let size = g.parents.len()
+    let all: Vec<Behind> = []
+    for names in named {
+        let b = Behind {}
+        let own: Vec<u64> = []
+        // Not in the list: something else holds it.
+        for name in names { if g.at.lookup(name) is .Some(at) { own.push(at) } }
+        if own.is_empty() { all.push(b); continue }
+        let before = Vec.filled(size, false)
+        let seen = Vec.filled(size, false)
+        for at in own {
+            for p in g.parents[at] { let _ = mark(g, p, mut before) }
+            b.count += mark(g, at, mut seen)
+        }
+        for name in names { if g.at.lookup(name) is .Some(at) && !before[at] { b.tips.push(name.clone()) } }
+        all.push(b)
+    }
+    .Some(all)
+}

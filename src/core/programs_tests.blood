@@ -1,0 +1,190 @@
+namespace drainula
+
+priv fn kind(command: str) -> Option<ProgramKind> { if known_program(command) is .Some(k) { .Some(k.kind) } else { .None } }
+
+test "ps" {
+    let all = read_programs("    1     0     1     0  13952 Mon Dec 28 16:05:37 2026     /sbin/launchd\n  703     1   703   501   1040 Thu Jan  1 00:00:05 1970     /a b/node  x --y\nnonsense\n")
+    assert all.len() == 2
+    assert all[0].start == 1798473937 && all[0].bytes == 13952 * 1024 && all[0].command == "/sbin/launchd"
+    assert all[1] == Program { pid: 703, parent: 1, group: 703, user: 501, bytes: 1040 * 1024, start: 5, command: "/a b/node  x --y" }
+}
+
+test "lsof, with names it couldn't print" {
+    let cwd = read_folders("p7\nfcwd\nn/a/caff\\xc3\\xa8 x\np8\nfcwd\nn/b\\\\c\np9\nfcwd\nnsomething else\n")
+    assert cwd.lookup(7) == .Some("/a/caffè x") && cwd.lookup(8) == .Some("/b\\c") && cwd.lookup(9) is .None
+}
+
+test "what is open, but for what we opened ourselves" {
+    let text = "p7\nR1\nfcwd\nn/W/Caff\\xc3\\xa8 x\nftxt\nn/bin/x\np8\nR7\nfcwd\nn/bin/x\np5\nR1\nfcwd\nn/mine\np6\nR5\nfcwd\nn/mine/too\np10\nR1\nfcwd\nn/w-other\nftxt\nnpipe\n"
+    let all = Opens.new(5)
+    all.hear(text)
+    let open = all.paths()
+    assert open == ["/bin/x", "/w-other", "/w/caffè x"]
+    // Wherever the pieces are cut, it's the same.
+    let bytes: [u8] = text
+    for size in 1..12u64 {
+        let cut = Opens.new(5)
+        for i in 0..(bytes.len() + size - 1) / size { cut.hear(bytes[i * size..std.num.min((i + 1) * size, bytes.len())]) }
+        assert cut.paths() == open
+    }
+    assert is_open_inside(open, "/w") && is_open_inside(open, "/W/caffè x") && is_open_inside(open, "/w-other") && is_open_inside(open, "/")
+    assert !is_open_inside(open, "/w-o") && !is_open_inside(open, "/mine") && !is_open_inside(open, "/x") && !is_open_inside(open, "") && !is_open_inside([], "/")
+}
+
+test "who talks to whom" {
+    let all = read_connections("p7\nf3\nn127.0.0.1:80->127.0.0.1:5123\np8\nf4\nn127.0.0.1:5123->127.0.0.1:80\np9\nf1\nn[::1]:9->[::1]:10\nn*:80\n")
+    assert all.len() == 3 && all[0] == Connection { pid: 7, here: "127.0.0.1:80", there: "127.0.0.1:5123" }
+    let family: Set<u64> = Set.new<u64>()
+    family.insert(7)
+    assert talks_outside(all, family)
+    family.insert(8)
+    assert !talks_outside(all, family)
+    family.insert(9)
+    assert talks_outside(all, family) && !talks_outside([], family)
+}
+
+test "launchctl" { assert read_jobs("PID\tStatus\tLabel\n-\t0\tcom.a\n73\t-9\tcom.b\n") == [73u64] }
+
+test "known kinds" {
+    assert kind("/sdk/bin/cache/dart-sdk/bin/dart --packages=/p /sdk/bin/cache/flutter_tools.snapshot run -d 3") == .Some(.FlutterRun)
+    assert kind("/sdk/bin/dart /sdk/bin/cache/flutter_tools.snapshot daemon") is .None
+    assert kind("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --port=1") == .Some(.Browser)
+    assert kind("/c/ms-playwright/chromium-1/chrome-mac/headless_shell --no-sandbox") == .Some(.Browser)
+    assert kind("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") is .None
+    assert kind("npm exec @playwright/mcp@latest") == .Some(.Mcp)
+    assert kind("node /h/.npm/_npx/1/node_modules/@modelcontextprotocol/server-git/dist/index.js") == .Some(.Mcp)
+    assert kind("uv run mcp-server-git") == .Some(.Mcp) && kind("/opt/bin/github-mcp-server stdio") == .Some(.Mcp)
+    assert kind("claude mcp serve") == .Some(.Mcp) && kind("codex mcp-server") == .Some(.Mcp)
+    assert kind("node /p/node_modules/typescript/lib/tsserver.js --x") == .Some(.Helper)
+    assert kind("/p/node_modules/@esbuild/darwin-arm64/bin/esbuild --service=0.2 --ping") == .Some(.Helper)
+    assert kind("/sdk/bin/dart language-server --protocol=lsp") == .Some(.Helper)
+    assert kind("/usr/bin/log stream --predicate x") == .Some(.LogStream)
+    assert kind("next-server (v16.1.0)") == .Some(.DevServer) && kind("node /p/node_modules/.bin/next dev -p 1") == .Some(.DevServer)
+    assert kind("node /p/node_modules/.bin/vite") == .Some(.DevServer) && kind("node /p/node_modules/.bin/vite build") is .None
+    assert kind("/o/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python -m http.server 80") == .Some(.DevServer)
+    assert kind("/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python3.app/Contents/MacOS/Python3 /a/files-mcp.py") == .Some(.Mcp)
+    assert kind("claude --mcp-config /a/mcp.json") == .Some(.Agent) && kind("node /o/bin/gemini") == .Some(.Agent)
+    assert kind("claude -p mcp serve") == .Some(.Agent) && kind("codex exec look at codex mcp-server") == .Some(.Agent)
+    assert kind("/h/.local/share/claude/versions/2.1.0 --resume") == .Some(.Agent)
+}
+
+test "Android Studio's Java runs daemons that aren't the app's" {
+    assert kind("/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java -Xmx1g -cp /g.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.9") == .Some(.Daemon)
+    assert kind("/Applications/Cursor.app/Contents/MacOS/Cursor /Applications/Cursor.app/x/tsserver.js") is .None
+}
+
+test "what only looks like one is left alone" {
+    for c in ["", "vim /a/mcp.md", "tail -f /l/claude.log", "node /p/mcp-site/server.js", "node /p/mcp/node_modules/.bin/eslint", "/bin/zsh -l", "git clone x/mcp", "log show", "rg mcp", "/usr/bin/ssh-agent -l"] { assert kind(c) is .None }
+}
+
+test "a server is what runs, not what it's told" {
+    for c in [
+        "python3 sync.py --config mcp.yaml", "python3 /a/sync.py /a/mcp.yaml", "node worker.js /tmp/mcp-cache.db", "node /p/node_modules/foo/dist/server.js mcp", "npm run mcp-docs",
+        "python3 -c import mcp", "node -e require('mcp')", "node --what mcp server.js", "bash deploy.sh foo-mcp", "node /a/mcpherson.js", "node /p/node_modules/@mcp-corp/site/server.js", "docker run mcp/git", "/opt/mcp tools/run", "node /a/mcp tools/server.js",
+    ] { assert kind(c) is .None }
+    for c in [
+        "node --no-warnings /o/bin/mcp-searxng", "npm exec mcp-remote@0.16.6 https://a/mcp --header A:b", "npx -y @upstash/context7-mcp", "uv --directory /p run mcp-server-git", "uvx --from git+https://a/b mcp-git",
+        "python3 -m mcp_server_git", "/usr/bin/env FOO=1 node /a/files-mcp.js", "/bin/sh -c npx -y foo-mcp", "bun run /a/mcp.ts", "deno run -A npm:@a/mcp", "java -Xmx1g -jar /a/github-mcp.jar", "node /p/node_modules/.bin/mcp-remote https://a",
+    ] { assert kind(c) == .Some(.Mcp) }
+}
+
+test "a script isn't a runner, and each runner has its options" {
+    for c in [
+        "python3 /app/env.py /app/mcp.yaml", "node /a/npx.js foo-mcp", "python3 python_tool.py /a/mcp.py", "/a/node.py mcp.js", "ruby -I /a/mcp /a/server.rb", "ruby -E /a/mcp x.rb", "ruby -x /a/mcp a.rb", "sh -s /a/mcp", "bash -o /a/mcp x.sh",
+        "node --allow-fs-read /a/mcp /a/server.js", "node --disable-warning /a/mcp x.js", "uv run --no-group mcp server.py", "python3 -y /a/mcp.py", "npx --watch /a/mcp",
+    ] { assert kind(c) is .None }
+    for c in ["ruby -I /a /a/mcp.rb", "python3.13 -s /a/mcp.py", "bash -e /a/mcp", "node --inspect /a/mcp.js", "pnpm -w exec foo-mcp"] { assert kind(c) == .Some(.Mcp) }
+}
+
+test "a headless browser is a browser" {
+    for c in [
+        "python3 /p/headless/crawl.py --headless", "node /p/chromatic/server.js --headless", "/usr/bin/python3 /c/chromium/run.py --headless=new", "node /p/node_modules/.bin/next dev --headless", "claude /p/webkit --headless",
+        "/opt/bin/firefox-sync --headless", "/usr/bin/tail -f /l/headless_shell --headless", "vim a/Chromium.app/Contents/MacOS/Chromium --headless", "/Applications/Chromatic.app/Contents/MacOS/Chromatic --headless",
+    ] { assert !(kind(c) == .Some(.Browser)) }
+    for c in [
+        "/c/ms-playwright/chromium-1/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --headless --x=1", "/c/ms-playwright/webkit-2/Playwright.app/Contents/MacOS/Playwright --inspector-pipe --headless",
+        "/c/ms-playwright/firefox-1/firefox/Nightly.app/Contents/MacOS/firefox -no-remote -headless", "/c/chrome-headless-shell --no-sandbox", "/usr/local/bin/chromium --headless=new",
+    ] { assert kind(c) == .Some(.Browser) }
+}
+
+test "what may go is known by the program itself" {
+    for c in [
+        "vim org.gradle.launcher.daemon.bootstrap.GradleDaemon", "java -cp /a.jar com.example.Watch org.gradle.launcher.daemon.bootstrap.GradleDaemon", "grep -r org.jetbrains.kotlin.daemon.KotlinCompileDaemon /p",
+        "node /a/log.js stream", "python3 /a/log.py stream", "node /a/flutter.js run", "python3 flutter.py attach", "python3 tsserver.py", "node esbuild.js --service=1", "node a.js esbuild --service", "node a.js tsserver.js", "python3 a.py log stream", "dart /a/server.dart language-server", "node --odd x.js tsserver.js",
+    ] { assert kind(c) is .None }
+    assert kind("python3 claude.py mcp serve") != .Some(.Mcp) && kind("vim claude mcp serve") is .None
+    assert kind("/h/jdk/bin/java --add-opens java.base/java.util=ALL-UNNAMED -Xmx2g -cp /g.jar:/h.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon --daemon-x") == .Some(.Daemon)
+    assert kind("/bin/sh /sdk/bin/flutter run") == .Some(.FlutterRun) && kind("log stream --style compact") == .Some(.LogStream)
+}
+
+test "an app is open in any of its editions" {
+    for (path, app) in [("/Applications/Xcode.app", "Xcode"), ("/Applications/Xcode-beta.app", "Xcode"), ("/a b/Xcode-16.2.app", "Xcode"), ("/Applications/xcode.app", "Xcode"), ("/Applications/Android Studio Preview.app", "Android Studio")] {
+        assert is_app_open([Program { command: "$path/Contents/MacOS/x -y", ..program(1, 1, 1) }], app)
+    }
+    for c in ["/Applications/Xcodes.app/Contents/MacOS/Xcodes", "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator", "/Applications/Xcode.app/Contents/Developer/usr/bin/git", "vim Xcode.app"] {
+        assert !is_app_open([Program { command: c.clone(), ..program(1, 1, 1) }], "Xcode")
+    }
+}
+
+test "builds" {
+    for c in ["/usr/bin/xcodebuild -scheme A", "dart /f/flutter_tools.snapshot build ios", "java -cp x org.gradle.wrapper.GradleWrapperMain assembleDebug", "node /p/node_modules/.bin/next build", "npm install", "node /o/bin/pnpm install --frozen-lockfile", "cargo build"] { assert is_build(c) }
+    for c in ["dart /f/flutter_tools.snapshot daemon", "npm run dev", "npm exec foo-mcp", "node /p/node_modules/.bin/next dev", "java org.gradle.launcher.daemon.bootstrap.GradleDaemon", "vim cargo.md"] { assert !is_build(c) }
+}
+
+priv fn program(pid: u64, parent: u64, bytes: u64) -> Program { Program { pid, parent, group: pid, user: 501, bytes, start: 0, command: "x" } }
+
+test "memory counts the whole family, whatever the order" {
+    let all: Vec<Program> = [program(30, 20, 4), program(20, 10, 2), program(10, 1, 1), program(11, 1, 100)]
+    assert memory_of(all, family_of(all, 10)) == 7
+}
+
+test "somebody's programs aren't left behind" {
+    let p = program(10, 1, 1)
+    assert is_left_behind(p, 501, [])
+    assert !is_left_behind(p, 501, [10]) && !is_left_behind(p, 502, []) && !is_left_behind(program(10, 5, 1), 501, [])
+    assert !is_left_behind(Program { group: 9, ..program(10, 1, 1) }, 501, [9])
+}
+
+test "verdicts on programs" {
+    let old = ProgramFacts { hours: 6, wait_hours: 6 }
+    for k in [ProgramKind.FlutterRun, ProgramKind.Browser, ProgramKind.Mcp, ProgramKind.Helper, ProgramKind.LogStream, ProgramKind.Daemon] {
+        assert judge_program(k, old).verdict == .Goes
+        assert judge_program(k, ProgramFacts { folder_gone: true, ..old }).verdict == .Goes
+        assert judge_program(k, ProgramFacts { hours: 5, folder_gone: true, ..old }).verdict == .Stays
+        assert judge_program(k, ProgramFacts { kept: true, ..old }).verdict == .Stays
+        assert judge_program(k, ProgramFacts { jobs_known: false, ..old }).verdict == .Look
+        assert judge_program(k, ProgramFacts { talking: .Some(true), ..old }).verdict == .Look
+        assert judge_program(k, ProgramFacts { talking: .None, ..old }).verdict == .Look
+    }
+    for k in [ProgramKind.DevServer, ProgramKind.Agent] {
+        assert judge_program(k, old).verdict == .Look && judge_program(k, ProgramFacts { folder_gone: true, ..old }).verdict == .Look
+    }
+    assert judge_program(.Daemon, ProgramFacts { building: true, ..old }).verdict == .Stays
+    assert judge_program(.Daemon, ProgramFacts { studio_open: true, ..old }).verdict == .Stays
+    assert judge_program(.Mcp, ProgramFacts { building: true, studio_open: true, ..old }).verdict == .Goes
+}
+
+test "a complaint isn't an answer about connections" {
+    assert is_all_fields("") && is_all_fields("p7\nf3\nn127.0.0.1:80->127.0.0.1:5123\n")
+    assert !is_all_fields("broken\n") && !is_all_fields("p7\nlsof: can't read\n")
+}
+
+test "a kept word is looked for in any case" { assert keeps_program(["Playwright"], "node x/playwright") && !keeps_program([], "x") }
+
+test "simulators" {
+    let some = read_simulators("{\"devices\":{\"iOS-27-0\":[{\"udid\":\"AB-1\",\"state\":\"Booted\",\"name\":\"iPhone\"},{\"udid\":\"C\",\"state\":\"Shutdown\",\"name\":\"X\"}],\"empty\":[]}}")
+    assert some == .Some([Simulator { udid: "AB-1", name: "iPhone" }])
+    assert read_simulators("") is .None && read_simulators("{}") is .None
+    let root = Program { command: "launchd_sim /d/AB-1/data/x.plist", ..program(1, 1, 1) }
+    assert runs_simulator(root, "AB-1") && !runs_simulator(root, "C") && !runs_simulator(root, "")
+    assert judge_simulator(false).verdict == .Look && judge_simulator(true).verdict == .Stays
+}
+
+test "every reason to look at a program is told" {
+    let f = ProgramFacts { hours: 9, wait_hours: 6, jobs_known: false, talking: .None }
+    assert judge_program(.Mcp, f).why == "launchd couldn't say whether it's one of its own; lsof couldn't say whether another program is talking to it"
+    f.talking = .Some(true)
+    assert judge_program(.DevServer, f).why == "What started it is gone, but it may still serve a page and another program is talking to it; launchd couldn't say whether it's one of its own"
+    f.jobs_known = true
+    assert judge_program(.Mcp, f).why == "What started it is gone, but another program is talking to it"
+}

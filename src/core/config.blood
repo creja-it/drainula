@@ -1,0 +1,109 @@
+/// The owner's configuration, validated whole: an unknown key or a bad value is an error, never ignored.
+namespace drainula
+
+@derive(Eq, Show)
+pub struct ConfigError { pub msg: str }
+
+@derive(Eq, Show)
+pub struct Config {
+    /// `.None` means the usual folders, those that exist.
+    pub look_folders: Option<Vec<str>> = .None
+    pub keep_folders: Vec<str> = []
+    pub keep_programs: Vec<str> = []
+    pub keep_caches: Vec<str> = []
+    pub worktree_minutes: u64 = 120
+    pub program_hours: u64 = 6
+}
+
+pub const USUAL_FOLDERS: [str; 6] = ["~/Developer", "~/Projects", "~/Code", "~/code", "~/src", "~/dev"]
+
+/// A key of the file. `hi` is 0 for a list.
+pub struct Key { pub name: str, pub lo: u64 = 0, pub hi: u64 = 0, pub about: str }
+
+pub fn all_keys() -> Vec<Key> {
+    [
+        Key { name: "look.folders", about: "where your projects are" },
+        Key { name: "keep.folders", about: "names or paths of folders that always stay; * stands for anything" },
+        Key { name: "keep.programs", about: "words in the command line of programs that always stay" },
+        Key { name: "keep.caches", about: "caches that always stay" },
+        Key { name: "wait.worktree_minutes", lo: 30, hi: 10080, about: "how long a worktree must have been left alone, in minutes" },
+        Key { name: "wait.program_hours", lo: 1, hi: 168, about: "how long a program must have been running, in hours" },
+    ]
+}
+
+pub fn find_key(name: str) -> Key fails { ConfigError } {
+    for k in all_keys() { if k.name == name { return k.clone() } }
+    fail ConfigError { msg: "$name: unknown key" }
+}
+
+/// `home` is where `~` is, and can't be looked through whole.
+pub fn parse_config(text: str, home: str) -> Config fails { ConfigError } {
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, col, msg, .. } => fail ConfigError { msg: "line $line, column $col: $msg" } }
+    let c = Config {}
+    for section in entries(doc, "the file")? {
+        if !is_one_of(section.key, ["look", "keep", "wait"]) { fail ConfigError { msg: "${section.key}: unknown key" } }
+        for e in entries(section.value, section.key)? {
+            let key = "${section.key}.${e.key}"
+            match key {
+                "look.folders" => c.look_folders = .Some(list(e.value, key, home)?)
+                "keep.folders" => c.keep_folders = list(e.value, key, home)?
+                "keep.programs" => c.keep_programs = list(e.value, key, home)?
+                "keep.caches" => c.keep_caches = list(e.value, key, home)?
+                "wait.worktree_minutes" => c.worktree_minutes = whole(e.value, key)?
+                "wait.program_hours" => c.program_hours = whole(e.value, key)?
+                _ => fail ConfigError { msg: "$key: unknown key" }
+            }
+        }
+    }
+    c
+}
+
+priv fn entries(v: toml.Value, path: str) -> [toml.Entry] from { v } fails { ConfigError } {
+    match v {
+        .Table(all) => all.view_of()
+        _ => fail ConfigError { msg: "$path: expected a table" }
+    }
+}
+
+priv fn whole(v: toml.Value, name: str) -> u64 fails { ConfigError } {
+    let k = find_key(name)?
+    if v is .Int(n) && n >= k.lo.to_i64() && n <= k.hi.to_i64() { return n.to_u64() }
+    fail ConfigError { msg: "$name: expected a whole number from ${k.lo} to ${k.hi}" }
+}
+
+priv fn list(v: toml.Value, key: str, home: str) -> Vec<str> fails { ConfigError } {
+    let .Array(items) = v else { fail ConfigError { msg: "$key: expected a list, like [\"a\", \"b\"]" } }
+    let all: Vec<str> = []
+    for item in items {
+        let .Str(s) = item else { fail ConfigError { msg: "$key: expected text in quotes" } }
+        check_item(key, s, home)?
+        all.push(s.clone())
+    }
+    all
+}
+
+/// Whether `value` may be in the list called `key`.
+priv fn check_item(key: str, value: str, home: str) fails { ConfigError } {
+    if value.trim().is_empty() || value.trim() != value { fail ConfigError { msg: "$key: \"$value\" is empty or has spaces around it" } }
+    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { fail ConfigError { msg: "$key: a value has a character that can't be typed" } } }
+    if key == "keep.caches" && !cache_names().contains(value) { fail ConfigError { msg: "$key: no cache is called \"$value\"; there are ${std.text.join(cache_names(), ", ")}" } }
+    if key != "look.folders" { return }
+    let path = std.path.normalize(expand_home(value, home))
+    if !path.starts_with("/") { fail ConfigError { msg: "$key: \"$value\" must start with / or ~/" } }
+    if fold(path) == fold(home) { fail ConfigError { msg: "$key: \"$value\" is your whole home; pick the folders with your projects" } }
+    for whole_disk in ["/", "/system", "/library", "/users", "/volumes"] {
+        if fold(path) == whole_disk { fail ConfigError { msg: "$key: \"$value\" is too much; pick the folders with your projects" } }
+    }
+}
+
+/// The value in force, as TOML and JSON both write it.
+pub fn shown_value(c: Config, key: str, usual: Vec<str>) -> str {
+    match key {
+        "look.folders" => std.json.encode(if c.look_folders is .Some(f) { f.clone() } else { usual.clone() })
+        "keep.folders" => std.json.encode(c.keep_folders)
+        "keep.programs" => std.json.encode(c.keep_programs)
+        "keep.caches" => std.json.encode(c.keep_caches)
+        "wait.worktree_minutes" => "${c.worktree_minutes}"
+        _ => "${c.program_hours}"
+    }
+}

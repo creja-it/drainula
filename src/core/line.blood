@@ -1,0 +1,71 @@
+/// The lines of `drainula scan --json`. Whoever writes them and whoever reads them share this file,
+/// so the two can't drift apart.
+namespace drainula
+
+@derive(Copy, Eq, Show)
+pub enum Verdict { Goes, Look, Stays }
+
+pub fn Verdict.word(v: Verdict) -> str {
+    match v { .Goes => "goes", .Look => "look", .Stays => "stays" }
+}
+
+/// A verdict and its reason, in plain words.
+@derive(Eq, Show)
+pub struct Judgement { pub verdict: Verdict, pub why: str }
+
+pub fn goes(why: str) -> Judgement { Judgement { verdict: .Goes, why: why.clone() } }
+pub fn look(why: str) -> Judgement { Judgement { verdict: .Look, why: why.clone() } }
+/// All the reasons to look, `first` before `then`. The same reasons always give the same words: what
+/// somebody agreed to is compared with what is true when it's about to go.
+pub fn look_at_all(first: Vec<str>, then: Vec<str>) -> Judgement {
+    let all = first.clone()
+    for why in then { all.push(why.clone()) }
+    look(std.text.join(all, "; "))
+}
+pub fn stays(why: str) -> Judgement { Judgement { verdict: .Stays, why: why.clone() } }
+
+pub const RUNNING: str = "running"
+pub const WORKTREE: str = "worktree"
+pub const CACHE: str = "cache"
+
+/// One line. Every field is always written, so that a reader never has to ask whether it's there.
+@derive(std.Json, Eq, Show)
+pub struct Line {
+    pub t: str
+    pub id: str
+    pub kind: str
+    pub verdict: str
+    pub name: str
+    pub place: str
+    pub why: str
+    pub bytes: u64
+    pub total: u64
+}
+
+priv fn blank(t: str) -> Line {
+    Line { t: t.clone(), id: "", kind: "", verdict: "", name: "", place: "", why: "", bytes: 0, total: 0 }
+}
+
+pub fn step_line(why: str) -> Line { Line { why: why.clone(), ..blank("step") } }
+pub fn warning_line(why: str) -> Line { Line { why: why.clone(), ..blank("warning") } }
+pub fn done_line() -> Line { blank("done") }
+pub fn disk_line(free: u64, total: u64) -> Line { Line { bytes: free, total, ..blank("disk") } }
+
+/// `why` says why it couldn't be measured, and is empty when it could.
+pub fn size_line(id: str, bytes: u64, why: str) -> Line {
+    Line { id: id.clone(), bytes, why: why.clone(), ..blank("size") }
+}
+
+pub fn found_line(kind: str, id: str, name: str, place: str, j: Judgement) -> Line {
+    Line {
+        id: id.clone(), kind: kind.clone(), verdict: j.verdict.word(), name: name.clone(),
+        place: place.clone(), why: j.why.clone(), ..blank("found")
+    }
+}
+
+pub fn write_line(l: Line) -> str { std.json.encode(l) }
+
+/// `.None` for anything that isn't one of our lines.
+pub fn read_line(text: str) -> Option<Line> {
+    try { .Some(std.json.decode<Line>(text)?) } catch { std.json.Bad { .. } => .None }
+}

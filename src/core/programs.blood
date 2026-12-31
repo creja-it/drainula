@@ -1,0 +1,608 @@
+/// What is running and nobody is using any more. A command line may hold secrets: it's read here to
+/// tell the kind of a program, and goes no further.
+namespace drainula
+
+@derive(Eq)
+pub struct Program {
+    pub pid: u64
+    pub parent: u64
+    pub group: u64
+    pub user: u64
+    /// Resident memory.
+    pub bytes: u64
+    /// Seconds since 1970.
+    pub start: u64
+    pub command: str
+}
+
+/// Asked with the clock set to UTC, so that a start time is the same number in summer and in winter.
+pub const PS: [str; 3] = ["-axo", "pid=,ppid=,pgid=,uid=,rss=,lstart=,command=", "-ww"]
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+pub fn number(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// `Dec 30 23:11:25 2026`, in UTC.
+priv fn moment(month: str, day: str, clock: str, year: str) -> Option<u64> {
+    let m: u64 = 0
+    for i in 0..12u64 { if MONTHS[i] == month { m = i + 1 } }
+    let hms = clock.split(":")
+    if m == 0 || hms.len() != 3 { return .None }
+    match (number(day), number(year), number(hms[0]), number(hms[1]), number(hms[2])) {
+        (.Some(d), .Some(y), .Some(h), .Some(min), .Some(s)) => {
+            if y < 1970 || y > 9999 || d < 1 || d > 31 { return .None }
+            // Years that start in March have their odd day at the end.
+            let yy = if m > 2 { y } else { y - 1 }
+            let mm = if m > 2 { m - 3 } else { m + 9 }
+            let days = yy * 365 + yy / 4 - yy / 100 + yy / 400 + (153 * mm + 2) / 5 + d - 1
+            if days < 719468 { return .None }
+            .Some((days - 719468) * 86400 + h * 3600 + min * 60 + s)
+        }
+        _ => .None
+    }
+}
+
+/// The next word of `line` from `at`, and where it ends.
+priv fn word_at(line: str, at: u64) -> (str, u64) {
+    let a = std.text.skip_bytes(line, at) { b => b == ' ' }
+    let b = a
+    while b < line.len() && line.byte(b) != ' ' { b += 1 }
+    (line[a..b].clone(), b)
+}
+
+/// Reads what `ps` printed with `PS`. A line that can't be read is left out.
+pub fn read_programs(text: str) -> Vec<Program> {
+    let all: Vec<Program> = []
+    for line in text.lines() {
+        let at: u64 = 0
+        let f: Vec<str> = []
+        for _ in 0..10u64 {
+            let (word, end) = word_at(line, at)
+            f.push(word.clone())
+            at = end
+        }
+        let start = moment(f[6], f[7], f[8], f[9])
+        if first_five(f) is .Some(n) && start is .Some(s) {
+            all.push(Program { pid: n[0], parent: n[1], group: n[2], user: n[3], bytes: n[4] * 1024, start: s, command: line[at..].trim() })
+        }
+    }
+    all
+}
+
+priv fn first_five(f: Vec<str>) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for i in 0..5u64 { if number(f[i]) is .Some(n) { out.push(n) } else { return .None } }
+    .Some(out)
+}
+
+/// Asked for everything programs have open. `R` tells the parent of each, to leave our own children out.
+pub const LSOF: [str; 5] = ["-w", "-nP", "-d", "cwd,txt", "-FpRfn"]
+
+/// The folder each program works in, from what `lsof -d cwd -Fpfn` printed.
+pub fn read_folders(text: str) -> Map<u64, str> {
+    let all: Map<u64, str> = Map.new<u64, str>()
+    let pid: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("p") { pid = number(line[1..]) ?? 0 }
+        else if line.starts_with("n/") && pid != 0 { all.insert(pid, unescape(line[1..].clone())) }
+    }
+    all
+}
+
+/// The folders programs work in and the files they run from, taken from what `lsof` prints with `LSOF`
+/// while it prints it: it's megabytes, most of them the same libraries again and again.
+pub struct Opens {
+    /// It and what it started don't count: we work there because we're looking.
+    me: u64
+    ours: bool = true
+    /// The beginning of a line whose end hasn't come yet.
+    rest: std.bytes.Bytes
+    seen: Set<str>
+}
+
+pub fn Opens.new(me: u64) -> Opens { Opens { me, rest: std.bytes.Bytes.new(), seen: Set.new<str>() } }
+
+/// The next piece, wherever it was cut.
+pub fn Opens.hear(mut o: Opens, piece: [u8]) {
+    let at: u64 = 0
+    while at < piece.len() {
+        let end = piece.find_byte(at, piece.len(), '\n')
+        if end == piece.len() {
+            o.rest.push_bytes(piece[at..end])
+            return
+        }
+        if o.rest.len() > 0 {
+            o.rest.push_bytes(piece[at..end])
+            let line = std.mem.replace(mut o.rest, std.bytes.Bytes.new())
+            o.hear_line(line.view_of())
+        } else { o.hear_line(piece[at..end]) }
+        at = end + 1
+    }
+}
+
+priv fn Opens.hear_line(mut o: Opens, line: [u8]) {
+    if line.len() < 2 { return }
+    let kind = line[0]
+    if kind == 'n' {
+        if o.ours || line[1] != '/' { return }
+        let path = std.text.from_utf8_lossy(line[1..])
+        if !o.seen.contains(path) { o.seen.insert(path) }
+        return
+    }
+    if kind != 'p' && kind != 'R' { return }
+    let mine = (number(std.text.from_utf8_lossy(line[1..])) ?? o.me) == o.me
+    // A program comes with its pid first, and then its parent's.
+    o.ours = if kind == 'p' { mine } else { o.ours || mine }
+}
+
+/// Each once and in order.
+pub fn Opens.paths(o: Opens) -> Vec<str> {
+    let all: Vec<str> = []
+    for path in o.seen.items_view() { all.push(fold(unescape(path))) }
+    all.sort()
+    all
+}
+
+/// Whether one of `paths`, from `Opens.paths`, is `folder` or something under it.
+pub fn is_open_inside(paths: Vec<str>, folder: str) -> bool {
+    let f = fold(folder)
+    if f.is_empty() { return false }
+    let inside = if f.ends_with("/") { f.clone() } else { "$f/" }
+    let i = first_from(paths, f)
+    if i < paths.len() && paths[i] == f { return true }
+    let k = first_from(paths, inside)
+    k < paths.len() && paths[k].starts_with(inside)
+}
+
+/// Where the first of `sorted` that doesn't come before `s` is.
+priv fn first_from(sorted: Vec<str>, s: str) -> u64 {
+    let from: u64 = 0
+    let to = sorted.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if sorted[middle] < s { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
+/// One end of an open TCP connection.
+@derive(Eq, Show)
+pub struct Connection { pub pid: u64, pub here: str, pub there: str }
+
+/// Reads what `lsof -iTCP -sTCP:ESTABLISHED -Fpn` printed: names like `127.0.0.1:80->127.0.0.1:5123`.
+pub fn read_connections(text: str) -> Vec<Connection> {
+    let all: Vec<Connection> = []
+    let pid: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("p") { pid = number(line[1..]) ?? 0 }
+        else if line.starts_with("n") && pid != 0 && first_at(line, "->") is .Some(at) {
+            all.push(Connection { pid, here: line[1..at].clone(), there: line[at + 2..].clone() })
+        }
+    }
+    all
+}
+
+/// Whether every line is one of the fields that were asked, `p`, `f` and `n`. Anything else is somebody
+/// complaining, `lsof` or whoever couldn't start it.
+pub fn is_all_fields(text: str) -> bool {
+    for line in text.lines() { if !line.is_empty() && !(line.starts_with("p") || line.starts_with("f") || line.starts_with("n")) { return false } }
+    true
+}
+
+/// Whether one of `family` talks with a program that isn't in it, on this Mac or elsewhere.
+pub fn talks_outside(all: Vec<Connection>, family: Set<u64>) -> bool {
+    for c in all {
+        if !family.contains(c.pid) { continue }
+        let inside = false
+        for o in all { if o.here == c.there && o.there == c.here && family.contains(o.pid) { inside = true } }
+        if !inside { return true }
+    }
+    false
+}
+
+/// `lsof` writes what it can't print as `\xc3`.
+priv fn unescape(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i + 3 < s.len() && s.byte(i + 1) == 'x' && hex(s.byte(i + 2)) is .Some(a) && hex(s.byte(i + 3)) is .Some(b) {
+            out.push_byte(a * 16 + b)
+            i += 4
+        } else if s.byte(i) == '\\' && i + 1 < s.len() && s.byte(i + 1) == '\\' {
+            out.push_byte('\\')
+            i += 2
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else { .None }
+}
+
+/// The pids in what `launchctl list` printed.
+pub fn read_jobs(text: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for line in text.lines() { if number(line.split("\t")[0]) is .Some(pid) { all.push(pid) } }
+    all
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProgramKind { FlutterRun, Browser, Mcp, Helper, LogStream, Daemon, DevServer, Agent }
+
+@derive(Eq, Show)
+pub struct Known { pub kind: ProgramKind, pub name: str }
+
+priv const RUNNERS: [str; 19] = ["node", "bun", "deno", "dart", "dartvm", "ruby", "java", "sh", "bash", "zsh", "env", "npx", "npm", "pnpm", "yarn", "bunx", "uv", "uvx", "tsx"]
+priv const AGENTS: [str; 5] = ["claude", "codex", "gemini", "opencode", "cursor-agent"]
+
+priv fn is_runner(name: str) -> bool { is_one_of(name, RUNNERS) || name.starts_with("python") }
+
+/// `next` for `/a/node_modules/.bin/next`, `next.js` and `next`.
+priv fn tool_name(word: str) -> str {
+    let name = last_name(word)
+    for end in [".js", ".mjs", ".cjs", ".py"] { if name.ends_with(end) && name.len() > end.len() { return fold(name[0..name.len() - end.len()].clone()) } }
+    fold(name)
+}
+
+/// The words of a command that aren't options, from the program on.
+priv fn plain_words(command: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for w in command.split(" ") { if !w.is_empty() && !w.starts_with("-") { all.push(w.clone()) } }
+    all
+}
+
+/// The tool that is really running, and the words after it: `next`, `["dev"]` for `node .bin/next dev`.
+priv fn tool_of(command: str) -> (str, Vec<str>) {
+    let words = plain_words(command)
+    let at: u64 = 0
+    while at + 1 < words.len() && is_runner(tool_name(words[at])) { at += 1 }
+    if at >= words.len() { return ("", []) }
+    (tool_name(words[at]), words.slice(at + 1, words.len()))
+}
+
+/// The runner `word` is, or "". A script is never one, whatever it's called: `env.py` runs what is in it.
+priv fn runner_of(word: str) -> str {
+    let name = fold(last_name(word))
+    if is_one_of(name, RUNNERS) { return name }
+    if !name.starts_with("python") { return "" }
+    for i in 6..name.len() { if !is_digit(name.byte(i)) && name.byte(i) != '.' { return "" } }
+    "python"
+}
+
+/// The options of each runner that take the word after them.
+priv fn takes_a_word(runner: str, option: str) -> bool {
+    match runner {
+        "python" => is_one_of(option, ["-W", "-X"])
+        "ruby" => is_one_of(option, ["-I", "-r", "-E", "-C"])
+        "node" | "tsx" => is_one_of(option, ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"])
+        "npx" | "npm" => is_one_of(option, ["--package", "-w", "--workspace", "-C", "--prefix"]) || (option == "-p" && runner == "npx")
+        "pnpm" => is_one_of(option, ["--package", "-C", "--dir", "--prefix", "--filter", "-F"])
+        "yarn" => is_one_of(option, ["-p", "--package", "--cwd"])
+        "bunx" => is_one_of(option, ["-p", "--package"])
+        "bun" => is_one_of(option, ["--cwd", "-r", "--preload"])
+        "uv" | "uvx" => is_one_of(option, ["--from", "--with", "--with-editable", "--with-requirements", "--directory", "--project", "-p", "--python", "--env-file", "--extra", "--group"])
+        "env" => is_one_of(option, ["-u", "-C", "-P"])
+        "java" => is_one_of(option, ["-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-opens", "--add-exports", "--add-modules", "--add-reads"])
+        _ => false
+    }
+}
+
+/// The options that stand alone, for each runner: the same letter means something else to another. One
+/// that isn't here may take the next word, and then nobody knows what runs.
+priv fn stands_alone(runner: str, option: str) -> bool {
+    if option.contains("=") { return true }
+    match runner {
+        "python" => is_one_of(option, ["-u", "-B", "-E", "-I", "-s", "-S", "-O", "-OO", "-P", "-b", "-d", "-i", "-q", "-v"])
+        "ruby" => is_one_of(option, ["-w", "-S", "-U"])
+        "sh" | "bash" | "zsh" => is_one_of(option, ["-l", "-i", "-e", "-u", "-x", "-v", "--login", "--norc", "--noprofile"])
+        "env" => is_one_of(option, ["-i", "-v"])
+        "node" | "tsx" => option.starts_with("--no-") || is_one_of(option, [
+            "--inspect", "--inspect-brk", "--watch", "--enable-source-maps", "--expose-gc", "--preserve-symlinks", "--preserve-symlinks-main", "--permission", "--throw-deprecation",
+            "--trace-warnings", "--trace-deprecation", "--trace-uncaught", "--experimental-strip-types", "--experimental-transform-types", "--experimental-vm-modules", "--experimental-sqlite",
+        ])
+        "npx" | "npm" | "pnpm" | "yarn" => is_one_of(option, ["-y", "--yes", "-q", "--quiet", "-s", "--silent", "--offline", "--prefer-offline", "--no-install"]) || (option == "-w" && runner == "pnpm")
+        "bun" | "bunx" => is_one_of(option, ["-b", "--bun", "--silent", "--verbose", "--watch", "--hot", "--smol", "--no-install"])
+        "uv" | "uvx" => is_one_of(option, ["-q", "--quiet", "-v", "--verbose", "--offline", "--isolated", "-n", "--no-cache", "--no-project", "--no-sync", "--no-config", "--no-progress", "--no-dev", "--no-env-file", "--frozen", "--locked", "--refresh", "--all-extras"])
+        "deno" => option.starts_with("--allow-") || is_one_of(option, ["-A", "-q", "--quiet", "--no-prompt", "--no-check", "--no-lock", "--no-remote", "--no-npm", "--watch", "--cached-only", "--unstable"])
+        "dart" | "dartvm" => is_one_of(option, ["--enable-asserts", "--disable-dart-dev", "--suppress-analytics", "--observe"])
+        "java" => {
+            for b in ["-D", "-X", "-ea", "-da", "-javaagent:", "-agentlib:"] { if option.starts_with(b) { return true } }
+            is_one_of(option, ["-server", "-client", "--enable-preview"])
+        }
+        _ => false
+    }
+}
+
+/// The words that only say to run what comes next, and whether one of them has to be there: without it
+/// the next word is a command of the runner's, or a script with any name in somebody's package.
+priv fn verbs_of(runner: str) -> (Vec<str>, bool) {
+    match runner {
+        "npm" | "pnpm" | "yarn" => (["exec", "x", "dlx"], true)
+        "bun" => (["x", "run"], false)
+        "uv" => (["tool", "run"], true)
+        "deno" | "dart" => (["run"], false)
+        "tsx" => (["watch"], false)
+        _ => ([], false)
+    }
+}
+
+/// Which of `words` is the program that really runs: `/a/x.py` in `env A=1 python3 -u /a/x.py --y z`.
+/// `.None` when it can't be told: code given on the spot, or an option that may take the next word.
+/// Never one of its arguments: what they name isn't running.
+priv fn what_runs(words: Vec<str>) -> Option<u64> {
+    let at: u64 = 0
+    while at < words.len() {
+        let runner = runner_of(words[at])
+        if runner.is_empty() { break }
+        let (verbs, needed) = verbs_of(runner)
+        let is_shell = is_one_of(runner, ["sh", "bash", "zsh"])
+        at += 1
+        while at < words.len() {
+            let w = words[at].clone()
+            if (w == "-m" && runner == "python") || (w == "-jar" && runner == "java") { return if at + 1 < words.len() { .Some(at + 1) } else { .None } }
+            if w == "--" || (is_shell && w.starts_with("-") && !w.starts_with("--") && w.ends_with("c")) {
+                at += 1
+                break
+            }
+            if takes_a_word(runner, w) { at += 2 }
+            else if w.starts_with("-") { if stands_alone(runner, w) { at += 1 } else { return .None } }
+            else if runner == "env" && w.contains("=") { at += 1 }
+            else if verbs.contains(w) {
+                needed = false
+                at += 1
+            } else { break }
+        }
+        if needed { return .None }
+        // With `bun` a plain word may be a script of the package, as with `npm run`.
+        if runner == "bun" && at < words.len() && words[at - 1] != "x" && !words[at].contains(".") && !words[at].contains("/") { return .None }
+        if runner == "java" { break }
+    }
+    if at < words.len() { .Some(at) } else { .None }
+}
+
+/// Whether the program `word` is an MCP server, going by the name of its package or its own. The
+/// folders on the way don't count: a site may live in a folder called `mcp`.
+priv fn names_mcp(word: str) -> bool {
+    let w = fold(word)
+    let name = last_name(w)
+    let package = if w.starts_with("@") || w.starts_with("npm:") { w.replace("npm:", "") } else { "" }
+    if last_at(w, "/node_modules/") is .Some(at) {
+        let parts = w[at + 14..].clone().split("/")
+        package = if parts[0].starts_with("@") && parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() }
+    }
+    if package.contains("modelcontextprotocol") || name.contains("modelcontextprotocol") { return true }
+    // Whose package it is says nothing about it.
+    for text in [name, last_name(package)] {
+        let run = ""
+        for i in 0..text.len() + 1 {
+            let c: u8 = if i < text.len() { text.byte(i) } else { ' ' }
+            if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { run.push_byte(c) }
+            else {
+                if run == "mcp" { return true }
+                run = ""
+            }
+        }
+    }
+    false
+}
+
+/// Whether the word at `i` may be only the beginning of a path with a space in it: `ps` puts nothing
+/// around them.
+priv fn may_go_on(words: Vec<str>, i: u64) -> bool {
+    if i + 1 >= words.len() || !words[i].contains("/") { return false }
+    let next = words[i + 1].clone()
+    if next.contains("://") { return false }
+    for c in ["/", "-", ".", "@", "~"] { if next.starts_with(c) { return false } }
+    next.contains("/")
+}
+
+/// A command without its first option and what follows.
+priv fn before_options(command: str) -> str {
+    if first_at(command, " -") is .Some(at) { command[0..at].clone() } else { command.clone() }
+}
+
+/// Python lives in an app bundle, Xcode's own even in two, but isn't an app that looks after anything.
+priv fn without_python_bundle(command: str) -> str {
+    for bundle in ["/Python.app/Contents/MacOS/Python", "/Python3.app/Contents/MacOS/Python3"] {
+        if first_at(before_options(command), bundle) is .Some(at) { return "python3${command[at + bundle.len()..]}" }
+    }
+    command.clone()
+}
+
+/// The same for Java, that lives in a folder with a space in its name when it's Android Studio's.
+priv fn without_java_folder(command: str) -> str {
+    let head = before_options(command)
+    if head.starts_with("/") && !head.contains(" /") && last_name(head) == "java" { "java${command[head.len()..]}" } else { command.clone() }
+}
+
+priv const BROWSERS: [str; 7] = ["chrome", "google-chrome", "chromium", "chromium-browser", "firefox", "firefox-bin", "nightly"]
+/// WebKit's is called Playwright, after who builds it.
+priv const BROWSER_APPS: [str; 9] = ["google chrome", "google chrome for testing", "google chrome beta", "google chrome dev", "google chrome canary", "chromium", "firefox", "nightly", "playwright"]
+/// Those that are never seen.
+priv const SHELLS: [str; 3] = ["headless_shell", "headless-shell", "chrome-headless-shell"]
+
+/// Whether the program is a browser nobody sees: by its own name or its app's, never by the folders on
+/// the way or by what it was given.
+priv fn is_headless_browser(command: str, words: Vec<str>) -> bool {
+    let own = fold(last_name(words[0]))
+    if is_one_of(own, SHELLS) { return true }
+    let is_browser = is_one_of(own, BROWSERS)
+    let head = before_options(command)
+    if first_at(head, ".app/Contents/MacOS/") is .Some(at) {
+        let app = head[0..at].clone()
+        // With a space before the app's own name it may be the argument of another program.
+        is_browser = !folder_of(app).contains(" ") && is_one_of(fold(last_name(app)), BROWSER_APPS)
+    }
+    if !is_browser { return false }
+    for w in words { if w == "--headless" || w == "-headless" || w.starts_with("--headless=") { return true } }
+    false
+}
+
+/// All the words of a command, options too.
+priv fn all_words(command: str) -> Vec<str> { command.split(" ").filter { w => !w.is_empty() } }
+
+/// What a program is, if it's a kind that gets left behind. Only what runs says so, never what it was
+/// given: most of these go by themselves. When it can't be told, it's no kind at all.
+pub fn known_program(full: str) -> Option<Known> {
+    let command = without_python_bundle(full)
+    let words = all_words(command)
+    if words.is_empty() { return .None }
+    if is_headless_browser(command, words) { return known(.Browser, "Headless browser") }
+    // Android Studio lends its Java to daemons that then outlive it, so these two come before the rule about apps.
+    let java = all_words(without_java_folder(command))
+    if what_runs(java) is .Some(i) {
+        if java[i] == "org.gradle.launcher.daemon.bootstrap.GradleDaemon" { return known(.Daemon, "Gradle daemon") }
+        if java[i] == "org.jetbrains.kotlin.daemon.KotlinCompileDaemon" { return known(.Daemon, "Kotlin daemon") }
+    }
+    // Apps look after their own helpers.
+    if command.contains(".app/Contents/") { return .None }
+    let .Some(at) = what_runs(words) else { return .None }
+    let word = words[at].clone()
+    // `tool` leaves out how a script ends. Where somebody's script could be taken for the real thing,
+    // and go, `name` is asked for.
+    let name = fold(last_name(word))
+    let tool = tool_name(word)
+    let before = if at == 0 { "" } else { words[at - 1].clone() }
+    let first = ""
+    for i in at + 1..words.len() { if first.is_empty() && !words[i].starts_with("-") { first = words[i].clone() } }
+    if (name == "flutter_tools.snapshot" || name == "flutter") && (first == "run" || first == "attach") { return known(.FlutterRun, "flutter $first") }
+    if (word == "/usr/bin/log" || (word == "log" && (at == 0 || before == "-c"))) && first == "stream" { return known(.LogStream, "log stream") }
+    if name == "tsserver" || name == "tsserver.js" { return known(.Helper, "TypeScript server") }
+    if name == "esbuild" { for i in at + 1..words.len() { if words[i].starts_with("--service") { return known(.Helper, "esbuild service") } } }
+    if name.starts_with("analysis_server") && name.ends_with(".snapshot") { return known(.Helper, "Dart analysis server") }
+    if word == "language-server" && tool_name(before).starts_with("dart") { return known(.Helper, "Dart analysis server") }
+    if tool == "next-server" || (tool == "next" && (first == "dev" || first == "start" || first.is_empty())) { return known(.DevServer, "Next server") }
+    if tool == "vite" && first != "build" && first != "optimize" { return known(.DevServer, "Vite server") }
+    if tool == "astro" && (first == "dev" || first == "preview") { return known(.DevServer, "Astro server") }
+    if tool == "expo" && first == "start" { return known(.DevServer, "Expo server") }
+    if tool == "http.server" { return known(.DevServer, "Python web server") }
+    if is_one_of(tool, AGENTS) {
+        // `claude mcp serve`, `codex mcp-server`. Only the words right after its name say so; further on
+        // there are prompts and file names.
+        let next = if at + 1 < words.len() { words[at + 1].clone() } else { "" }
+        let serves = next == "mcp-server" || (next == "mcp" && at + 2 < words.len() && words[at + 2] == "serve")
+        return if serves && name == tool { known(.Mcp, "MCP server") } else { known(.Agent, "$tool agent") }
+    }
+    if word.contains("/claude/versions/") { return known(.Agent, "claude agent") }
+    if word.contains("/cursor-agent/versions/") { return known(.Agent, "cursor-agent agent") }
+    if names_mcp(word) && !may_go_on(words, at) { return known(.Mcp, "MCP server") }
+    .None
+}
+
+priv fn known(kind: ProgramKind, name: str) -> Option<Known> { .Some(Known { kind, name: name.clone() }) }
+
+/// Whether this program is a build, or something that builds as it goes.
+pub fn is_build(command: str) -> bool {
+    if command.contains("org.gradle.wrapper.GradleWrapperMain") || command.contains("org.gradle.launcher.GradleMain") { return true }
+    let (tool, rest) = tool_of(command)
+    let first = if rest.is_empty() { "" } else { rest[0].clone() }
+    if is_one_of(tool, ["xcodebuild", "swift-build", "swift-frontend", "swiftc", "clang", "gradle", "gradlew", "cargo", "rustc", "ninja"]) { return true }
+    if tool == "flutter_tools.snapshot" || tool == "flutter" { return is_one_of(first, ["run", "attach", "build", "test", "drive", "assemble"]) }
+    if tool == "next" || tool == "vite" || tool == "astro" { return first == "build" }
+    if tool == "swift" { return is_one_of(first, ["build", "test", "run"]) }
+    if tool == "pod" { return first == "install" || first == "update" }
+    // These run other tools as well, and `tool_of` looks past them.
+    let words = plain_words(command)
+    if words.is_empty() { return false }
+    for i in 0..std.num.min(words.len(), 3) {
+        if is_one_of(tool_name(words[i]), ["npm", "npm-cli", "pnpm", "yarn", "bun"]) && i + 1 < words.len() && is_one_of(words[i + 1], ["install", "i", "ci", "add", "update"]) { return true }
+    }
+    false
+}
+
+/// Whether an app is open, or another edition of it: `Xcode-beta.app` and `Android Studio Preview.app`
+/// use the same folders.
+pub fn is_app_open(programs: Vec<Program>, app: str) -> bool {
+    let wanted = fold(app)
+    for p in programs {
+        let parts = fold(p.command).split(".app/contents/macos/")
+        for i in 0..parts.len() - 1 {
+            let name = last_name(parts[i])
+            if name == wanted || name.starts_with("$wanted ") || name.starts_with("$wanted-") { return true }
+        }
+    }
+    false
+}
+
+pub fn is_building(programs: Vec<Program>) -> bool {
+    for p in programs { if is_build(p.command) { return true } }
+    false
+}
+
+/// A program and everything it started.
+pub fn family_of(programs: Vec<Program>, pid: u64) -> Set<u64> {
+    let family: Set<u64> = Set.new<u64>()
+    family.insert(pid)
+    let grew = true
+    while grew {
+        grew = false
+        for p in programs { if p.pid != p.parent && family.contains(p.parent) && family.insert(p.pid) { grew = true } }
+    }
+    family
+}
+
+pub fn memory_of(programs: Vec<Program>, family: Set<u64>) -> u64 {
+    let sum: u64 = 0
+    for p in programs { if family.contains(p.pid) { sum += p.bytes } }
+    sum
+}
+
+/// Everything about the Mac that a program's verdict depends on.
+@derive(Copy)
+pub struct ProgramFacts {
+    /// The word of `keep.programs` in its command line.
+    pub kept: bool = false
+    pub hours: u64
+    pub wait_hours: u64
+    /// Whether `launchctl` said which programs are its own.
+    pub jobs_known: bool = true
+    pub building: bool = false
+    pub studio_open: bool = false
+    pub folder_gone: bool = false
+    /// Whether it talks with a program outside its family; `.None` when `lsof` couldn't say.
+    pub talking: Option<bool> = .Some(false)
+}
+
+pub fn judge_program(kind: ProgramKind, f: ProgramFacts) -> Judgement {
+    if f.kept { return stays("Your configuration keeps it") }
+    if f.hours < f.wait_hours { return stays("Started less than ${count_text(f.wait_hours, "hour", "hours")} ago") }
+    if kind is .Daemon && f.building { return stays("A build is running") }
+    if kind is .Daemon && f.studio_open { return stays("Android Studio is open") }
+    let gone = if f.folder_gone { ", and the folder it works in is gone" } else { "" }
+    let may: Vec<str> = []
+    if kind is .DevServer { may.push("it may still serve a page") }
+    if kind is .Agent { may.push("it may be working on its own") }
+    if f.talking is .Some(talking) && talking { may.push("another program is talking to it") }
+    let first: Vec<str> = if may.is_empty() { [] } else { ["What started it is gone$gone, but ${std.text.join(may, " and ")}"] }
+    let doubts: Vec<str> = []
+    if !f.jobs_known { doubts.push("launchd couldn't say whether it's one of its own") }
+    if f.talking is .None { doubts.push("lsof couldn't say whether another program is talking to it") }
+    if !first.is_empty() || !doubts.is_empty() { return look_at_all(first, doubts) }
+    goes("What started it is gone$gone")
+}
+
+/// The programs that may be finds, as far as `ps` and `launchctl` can say.
+pub fn candidates(programs: Vec<Program>, user: u64, jobs: Vec<u64>) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for p in programs { if is_left_behind(p, user, jobs) && known_program(p.command) is .Some(_) { all.push(p.pid) } }
+    all
+}
+
+/// The programs of `user` that nothing is left to look after.
+pub fn is_left_behind(p: Program, user: u64, jobs: Vec<u64>) -> bool {
+    p.parent == 1 && p.user == user && !jobs.contains(p.pid) && !jobs.contains(p.group)
+}
+
+/// Whether one of the words the owner keeps is in the command line.
+pub fn keeps_program(words: Vec<str>, command: str) -> bool {
+    let c = fold(command)
+    for w in words { if c.contains(fold(w)) { return true } }
+    false
+}

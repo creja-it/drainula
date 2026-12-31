@@ -1,0 +1,53 @@
+namespace drainula
+
+/// A made-up name as long as a real one.
+priv fn name(c: str) -> str { std.text.repeat(c, 40) }
+priv fn row(c: str, parents: Vec<str>, ends: str) -> str {
+    let line = name(c)
+    line.push(" ")
+    for i in 0..parents.len() { line.push(if i > 0 { " ${name(parents[i])}" } else { name(parents[i]) }) }
+    "$line\0$ends\n"
+}
+priv fn past(n: u64, merged: str) -> Past { Past { unpushed: .Some(n), merged: merged.clone() } }
+
+test "one question about all the worktrees of a repository" {
+    // 9 is on a remote. a and b are in dev, main went further with c; d and e are only in worktrees,
+    // and f joins two lines.
+    let text = "${row("f", ["e", "c"], "")}${row("e", ["d"], "")}${row("d", ["a"], "")}${row("c", ["b"], "HEAD -> refs/heads/main")}${row("b", ["a"], "refs/heads/dev, refs/heads/dev/x")}${row("a", ["9"], "")}"
+    let .Some(all) = read_pasts(text, [name("9"), name("a"), name("b"), name("c"), name("e"), name("f")]) else { assert false; return }
+    assert all[0] == past(0, "")
+    assert all[1] == past(1, "dev") && all[2] == past(2, "dev") && all[3] == past(3, "main")
+    assert all[4] == past(2, "") && all[5] == past(3, "")
+}
+
+test "no answer is no answer, nothing to tell is an answer" {
+    assert read_pasts("", [name("a")]) == .Some([past(0, "")])
+    assert read_pasts("fatal: bad object\n", [name("a")]) is .None
+    assert read_pasts(row("a", [], ""), [name("a")]) == .Some([past(1, "")])
+}
+
+test "what a worktree would take with it" {
+    // c and e come after b, which comes after a; d is by itself. Nothing else holds them.
+    let text = "${row("c", ["b"], "")}${row("e", ["b"], "")}${row("b", ["a"], "")}${row("a", ["9"], "")}${row("d", ["9"], "")}"
+    let .Some(all) = read_behind(text, [[name("9")], [name("a"), name("b"), name("c")], [name("c"), name("d"), name("e")], []]) else { assert false; return }
+    assert all[0] == Behind {} && all[3] == Behind {}
+    assert all[1] == Behind { tips: [name("c")], count: 3 }
+    assert all[2] == Behind { tips: [name("c"), name("d"), name("e")], count: 5 }
+    // The same commits told twice are still the same.
+    assert read_behind("$text$text", [[name("c")]]) == .Some([Behind { tips: [name("c")], count: 3 }])
+    assert read_behind("fatal: no\n", [[]]) is .None && read_behind("", [[name("a")]]) == .Some([Behind {}])
+}
+
+test "a tag leads to its commit, and what leads to none is told" {
+    let text = "${name("a")}\n${name("a")}\n${name("b")}\n${name("c")}\n${name("d")} missing\n${name("d")}^{commit} missing\n${name("e")}\n${name("e")}^{commit} missing\n"
+    let .Some(all) = read_leads(text, [name("a"), name("b"), name("d"), name("e")]) else { assert false; return }
+    assert all.lookup(name("a")) == .Some(name("a")) && all.lookup(name("b")) == .Some(name("c")) && all.lookup(name("d")) == .Some("") && all.lookup(name("e")) is .None
+    assert read_leads(text, [name("a")]) is .None && read_leads("", []) is .Some(_) && read_leads("no\nno\n", [name("a")]) is .None
+}
+
+test "git's log of where HEAD has been" {
+    let zeros = std.text.repeat("0", 40)
+    let text = "$zeros ${name("b")} a <a@example.com> 1 +0000\tcheckout\n${name("b")} ${name("a")} a <a@example.com> 2 +0000\tcommit: x y\nnonsense\n${name("z")} ${name("a")} x\n"
+    assert read_logged(text) == [name("a"), name("b")] && read_logged("").is_empty()
+    assert !is_commit_name(zeros) && !is_commit_name("abc") && is_commit_name(std.text.repeat("a", 64))
+}

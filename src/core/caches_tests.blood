@@ -1,0 +1,73 @@
+namespace drainula
+
+test "every cache has its name once" {
+    let names = cache_names()
+    assert names.len() == 17
+    for a in names { assert names.filter { b => b == a }.len() == 1 }
+}
+
+priv fn older(a: str, b: str) -> bool { is_older(read_version(a), read_version(b)) }
+
+test "versions are numbers, not letters" {
+    assert older("2.9.0", "2.10.0") && !older("2.10.0", "2.9.0") && !older("1.0", "1.0") && older("1.0", "1.0.1")
+    assert superseded(["2.1.9", "2.1.10", ".DS_Store", "tmp", "2.1.8"], false) == [Old { name: "2.1.9", sure: true }, Old { name: "2.1.8", sure: true }]
+    assert superseded(["2.1.9"], false).is_empty()
+    // One that isn't finished can't be told apart from the others, so it stays, and nothing goes for it.
+    assert superseded(["1.0.0", "1.0.0-beta.1"], false).is_empty() && superseded(["1.0.0-beta.1", "1.0.0-rc.1"], false).is_empty() && superseded(["1.0.0", "1.1.0-beta.1"], false).is_empty()
+    assert superseded(["1.0", "1.0.0", "1.0.0+mine"], false).is_empty()
+    assert superseded(["0.179.0-aarch64-apple-darwin", "0.180.0-aarch64-apple-darwin", "0.181.0-x86_64-apple-darwin"], false) == [Old { name: "0.179.0-aarch64-apple-darwin", sure: true }]
+}
+
+test "device support keeps the newest of each model" {
+    assert superseded(["iPhone16,1 27.2 (24B1)", "iPhone16,1 27.10 (24C1)", "iPad8,1 17.0 (21A1)", "17.0 (21A329)", "18.0 (22A1)"], true) == [Old { name: "iPhone16,1 27.2 (24B1)", sure: true }, Old { name: "17.0 (21A329)", sure: false }, Old { name: "18.0 (22A1)", sure: false }]
+    assert superseded(["iPhone16,1 27.0 (24A5123a)", "iPhone16,1 27.0 (24A300)", "iPhone16,1 27.0 beta (24A5200a)"], true).is_empty()
+}
+
+test "verdicts on caches" {
+    let f = CacheFacts {}
+    assert judge_cache(.Goes, true, f).verdict == .Goes && judge_cache(.Look, false, f).verdict == .Look
+    assert judge_cache(.Goes, true, CacheFacts { kept: true }).verdict == .Stays
+    assert judge_cache(.Goes, false, CacheFacts { open_app: "Xcode" }) == stays("Xcode is open")
+    assert judge_cache(.Goes, false, CacheFacts { in_use: true }).verdict == .Stays
+    assert judge_cache(.Goes, true, CacheFacts { building: true }).verdict == .Stays && judge_cache(.Goes, false, CacheFacts { building: true }).verdict == .Goes
+    assert judge_cache(.Goes, false, CacheFacts { known: false }) == look("The Mac couldn't say whether it's in use")
+    assert judge_cache(.Look, false, CacheFacts { known: false }) == look("It comes back, but it may take long, or not be needed at all; The Mac couldn't say whether it's in use")
+}
+
+test "symbols of the same device" {
+    // The system first, with a zero for a part that isn't written; the build only when it's the same.
+    for (a, b) in [("27.2 (24B100)", "27.2.1 (24B156)"), ("27.2 (24C1)", "27.10 (24B1)"), ("27.2 (24B100)", "27.2 (24B156)"), ("27.2 (24B100)", "27.2.0 (24B156)"), ("27.2 (24B9)", "27.2 (24B10)")] {
+        assert superseded(["iPhone16,1 $a", "iPhone16,1 $b"], true) == [Old { name: "iPhone16,1 $a", sure: true }]
+    }
+    // One of them isn't finished, or doesn't say: neither goes.
+    for (a, b) in [("27.0 (24A5279h)", "27.0 (24A331)"), ("27.0 (24A5279)", "27.0 (24A331)"), ("27.2 (24B1)", "27.2 (24C1)"), ("27.2", "27.2 (24B1)"), ("27.2 (24B1)", "27.2.0 (24B1)"), ("27.2 (24B1) arm64e", "27.3 (24C1)"), ("27.2 (24C100)", "27.3 (24D5034f)"), ("27.0 (24A5279h)", "27.2 (24C100)"), ("27.2 (24C100)", "28.0 (25A5279)")] {
+        assert superseded(["iPhone16,1 $a", "iPhone16,1 $b"], true).is_empty()
+    }
+}
+
+test "a link may lead too far" {
+    let home = "/Users/x"
+    for wide in ["/", "/Users/x", "/Users", "/Volumes/ext", "/Users/x/dev", "/Volumes/ext/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
+    for ok in ["/Volumes/ext/caches", "/Users/x/Library/Caches/a", "/Users/x/dev/mine/cache"] { assert !is_too_wide(ok, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
+    assert judge_cache(.Goes, false, CacheFacts { too_wide: true }).verdict == .Stays
+    assert judge_cache(.Goes, false, CacheFacts { lost: true }).verdict == .Stays && judge_cache(.Look, false, CacheFacts { lost: true, known: false }).verdict == .Stays
+}
+
+test "projects" {
+    assert build_folders("pubspec.yaml") == ["build", ".dart_tool"] && build_folders("next.config.mjs") == [".next"]
+    assert build_folders("Cargo.toml") == ["target"] && build_folders("README.md").is_empty()
+    assert is_marker(b"next.config.ts") && is_marker(b"settings.gradle.kts") && is_marker(b"pom.xml")
+    assert !is_marker(b"next.config") && !is_marker(b"build.gradle.old") && !is_marker(b"") && !is_marker(b"cargo.toml")
+}
+
+test "du and df" {
+    assert read_du("12\t/a b\n") == .Some(12288) && read_du("") is .None && read_du("du: no\n") is .None
+    let head = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+    assert read_df("${head}/dev/disk3s5   482746452 409999380  38281748    92%    /System/Volumes/Data\n") == .Some((38281748 * 1024, 482746452 * 1024))
+    assert read_df("${head}map auto home 10 5 5 50% /My Disk 100%\n") == .Some((5120, 10240)) && read_df("") is .None
+}
+
+test "a path as git is asked about it" {
+    assert pathspecs("app/build") == [":(top,icase)app/build", ":(top,icase)app/build/*"]
+    assert pathspecs("a[1]*?\\/caffè x")[0] == ":(top,icase)a\\[1]\\*\\?\\\\/caff* x"
+}

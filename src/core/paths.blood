@@ -1,0 +1,96 @@
+/// Paths, patterns and sizes as text.
+namespace drainula
+
+/// Two spellings of a path that a Mac's disk takes for the same one, as far as ASCII goes.
+pub fn fold(s: str) -> str { std.text.ascii_lower_str(s) }
+
+/// Whether `path` is `folder` or something under it.
+pub fn is_inside(path: str, folder: str) -> bool {
+    if folder.is_empty() { return false }
+    let p = fold(path)
+    let f = fold(folder)
+    p == f || p.starts_with(if f.ends_with("/") { f } else { "$f/" })
+}
+
+pub fn last_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+pub fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// `~` and `~/x` with the home written out.
+pub fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { std.path.join(home, path[2..].clone()) } else { path.clone() }
+}
+
+/// Whether `text` matches `pattern`, where `*` stands for anything, `/` too: keeping too much is
+/// the safe mistake.
+pub fn matches(pattern: str, text: str) -> bool {
+    let p = fold(pattern)
+    let t = fold(text)
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<u64> = .None
+    let retry: u64 = 0
+    while j < t.len() {
+        if i < p.len() && p.byte(i) == '*' {
+            star = .Some(i)
+            retry = j
+            i += 1
+        } else if i < p.len() && p.byte(i) == t.byte(j) {
+            i += 1
+            j += 1
+        } else if star is .Some(s) {
+            retry += 1
+            j = retry
+            i = s + 1
+        } else { return false }
+    }
+    while i < p.len() && p.byte(i) == '*' { i += 1 }
+    i == p.len()
+}
+
+/// The first of `patterns` that keeps `path`. A bare name matches any folder on the way to it;
+/// one with a `/` matches the path itself or a folder above it.
+pub fn kept_by(patterns: Vec<str>, path: str, home: str) -> Option<str> {
+    for pattern in patterns {
+        let p = expand_home(pattern, home)
+        while p.len() > 1 && p.ends_with("/") { p = p[0..p.len() - 1].clone() }
+        if !p.contains("/") {
+            for part in path.split("/") { if !part.is_empty() && matches(p, part) { return .Some(pattern.clone()) } }
+            continue
+        }
+        if !p.starts_with("/") { p = "*/$p" }
+        let at = path.clone()
+        while at.len() > 1 {
+            if matches(p, at) { return .Some(pattern.clone()) }
+            at = folder_of(at)
+        }
+    }
+    .None
+}
+
+/// `1.4 GB`, in the units the Finder uses.
+pub fn size_text(bytes: u64) -> str {
+    if bytes <= 999000 { return "${(bytes + 999) / 1000} KB" }
+    if bytes < 1000000 { return "1 MB" }
+    if bytes < 1000000000 { return "${bytes / 1000000} MB" }
+    let tenths = bytes / 100000000
+    if tenths >= 1000 { "${tenths / 10} GB" } else { "${tenths / 10}.${tenths % 10} GB" }
+}
+
+/// Text from the disk made safe for a terminal: a file name may hold escape sequences.
+pub fn printable(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c < 32 || (c >= 127 && c < 160) { out.push("?") } else { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+pub fn count_text(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// Where `needle` starts in `s`.
+pub fn first_at(s: str, needle: str) -> Option<u64> { try { .Some(std.text.find(s, needle)?) } catch { std.NotFound { .. } => .None } }
+pub fn last_at(s: str, needle: str) -> Option<u64> { try { .Some(std.text.rfind(s, needle)?) } catch { std.NotFound { .. } => .None } }
+
+pub fn is_one_of(s: str, all: [str]) -> bool {
+    for a in all { if a == s { return true } }
+    false
+}

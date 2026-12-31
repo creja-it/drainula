@@ -156,7 +156,7 @@ dd if=/dev/zero of="$G/a/one" bs=1m count=5 2>/dev/null; ln "$G/a/one" "$G/a/b/t
 dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $(seq 900); do echo "$i" > "$G/a/b/c/a file with a rather long name, so that they do not fit in one answer $i"; done
 echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
-V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
+V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8 2.1.10-beta.1; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
 D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
 
 # ---- programs -----------------------------------------------------------------------------------
@@ -316,7 +316,7 @@ check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main",
 for id, verdict, why in [
     ("npm", "goes", ""), ("gradle:" + H + "/.gradle/caches", "goes", ""), ("gradle:" + H + "/.gradle/wrapper/dists", "goes", ""), ("derived-data", "goes", ""),
     ("homebrew", "stays", "link"), ("pnpm", "look", ""), ("huggingface", "look", ""), ("cocoapods", "stays", "configuration"), ("playwright", "stays", "program"),
-    ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""),
+    ("claude-versions:" + H + "/.local/share/claude/versions/2.1.9", "goes", ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.8", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10", None, ""), ("claude-versions:" + H + "/.local/share/claude/versions/2.1.10-beta.1", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),

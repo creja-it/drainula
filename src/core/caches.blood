@@ -69,32 +69,90 @@ pub fn cache_names() -> Vec<str> {
     all
 }
 
-priv fn numbers(s: str) -> Vec<u64> {
+/// What the name of a version's folder says: a maker, numbers, a machine.
+@derive(Eq, Show)
+pub struct Version {
+    /// Which Python, for instance; "" for the usual one.
+    pub maker: str = ""
+    pub numbers: Vec<u64> = []
+    /// `-aarch64-apple-darwin`
+    pub host: str = ""
+    /// It's finished and nobody's own: there's nothing else in the name. Only two of these can be told
+    /// apart by age.
+    pub plain: bool = false
+    /// For people, and for the files that leave the rest out.
+    pub short: str
+}
+
+priv const HOSTS: [str; 6] = ["-aarch64-", "-x86_64-", "-arm64e-", "-macos-", "-darwin-", "-linux-"]
+
+pub fn read_version(folder: str) -> Version {
+    let end = folder.len()
+    for h in HOSTS { if first_at(folder, h) is .Some(at) { end = std.num.min(end, at) } }
+    let text = folder[0..end].clone()
+    let (maker, rest) = split_maker(text)
+    let version = rest.strip_suffix("-bin") ?? rest.strip_suffix("-all") ?? rest.clone()
+    let (numbers, used) = leading_numbers(version)
+    // A commit may start with a digit too.
+    if numbers.len() < 2 { return Version { maker, host: folder[end..].clone(), short: text } }
+    Version { maker, numbers, host: folder[end..].clone(), plain: used == version.len(), short: if maker.is_empty() { rest } else { text } }
+}
+
+/// `pypy` and `3.10` in `pypy3.10`, `pypy-3.10` and `pypy@3.10`. The usual maker of each tool is "".
+priv fn split_maker(text: str) -> (str, str) {
+    let at: u64 = 0
+    while at < text.len() && is_letter(text.byte(at)) { at += 1 }
+    let maker = fold(text[0..at].clone())
+    let rest = text[at..].clone()
+    if at > 0 && (rest.starts_with("-") || rest.starts_with("@")) { rest = rest[1..].clone() }
+    (if is_one_of(maker, ["v", "gradle", "cpython", "python"]) { "" } else { maker }, rest)
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Numbers with dots between them, and where they end.
+priv fn leading_numbers(text: str) -> (Vec<u64>, u64) {
     let all: Vec<u64> = []
-    let run = ""
-    for i in 0..s.len() + 1 {
-        let c: u8 = if i < s.len() { s.byte(i) } else { ' ' }
-        if c >= '0' && c <= '9' { run.push_byte(c) }
-        else if !run.is_empty() {
-            all.push(number(run) ?? std.u64.MAX)
-            run = ""
-        }
+    let at: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) {
+        let end = at
+        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+        all.push(number(text[at..end]) ?? std.u64.MAX)
+        at = end
+        if at + 1 < text.len() && text.byte(at) == '.' && is_digit(text.byte(at + 1)) { at += 1 } else { break }
     }
-    all
+    (all, at)
 }
 
-/// Whether version `a` is older than `b`, number by number: 2.9 is older than 2.10.
-pub fn is_older(a: str, b: str) -> bool {
-    let x = numbers(a)
-    let y = numbers(b)
-    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return x[i] < y[i] } }
-    x.len() < y.len()
+/// The number at `i`, where one that isn't written is a zero.
+priv fn at_or_zero(all: Vec<u64>, i: u64) -> u64 { if i < all.len() { all[i] } else { 0 } }
+
+/// -1, 0 or 1.
+priv fn compare(a: Vec<u64>, b: Vec<u64>) -> i64 {
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x = at_or_zero(a, i)
+        let y = at_or_zero(b, i)
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    0
 }
 
-/// `iPhone16,1` in `iPhone16,1 27.2.1 (24B156)`, and the rest. Xcode used to leave the model out.
+/// Whether `a` is older than `b` for certain. Two can be told apart only when both are finished, of the
+/// same maker and for the same machine: `1.0.0-beta.1` stays next to `1.0.0`, and neither goes for it.
+pub fn is_older(a: Version, b: Version) -> bool {
+    a.plain && b.plain && a.maker == b.maker && a.host == b.host && compare(a.numbers, b.numbers) < 0
+}
+
+/// `iPhone16,1` and `27.2.1` in `iPhone16,1 27.2.1 (24B156)`. Xcode used to leave the model out. Two
+/// builds of the same version can't be told apart.
 priv fn model_and_version(name: str) -> (str, str) {
     let first = name.split(" ")[0].clone()
-    if first.contains(",") && first.len() < name.len() { (first.clone(), name[first.len() + 1..].clone()) } else { ("", name.clone()) }
+    let has_model = first.contains(",") && first.len() < name.len()
+    let rest = if has_model { name[first.len() + 1..].clone() } else { name.clone() }
+    if first_at(rest, " (") is .Some(at) && rest.ends_with(")") { rest = rest[0..at].clone() }
+    (if has_model { first } else { "" }, rest)
 }
 
 /// An old version, and whether it's one that surely has a newer one.
@@ -115,7 +173,7 @@ pub fn superseded(names: Vec<str>, by_model: bool) -> Vec<Old> {
         let replaced = false
         for b in names {
             let (other, newer) = if by_model { model_and_version(b) } else { ("", b.clone()) }
-            if other == model && is_version(newer) && is_older(version, newer) { replaced = true }
+            if other == model && is_version(newer) && is_older(read_version(version), read_version(newer)) { replaced = true }
         }
         if replaced { old.push(Old { name: a.clone(), sure: true }) }
     }

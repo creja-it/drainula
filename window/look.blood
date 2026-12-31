@@ -3,6 +3,8 @@ namespace drainula.window
 
 pub const PAPER: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
 pub const INK: ui.Color = ui.Color.srgb(220, 31, 58, 1.0)
+/// The ink of a button under the pointer.
+pub const HOT: ui.Color = ui.Color.srgb(196, 24, 50, 1.0)
 /// Text and symbols.
 pub const BONE: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
 pub const DIM: ui.Color = ui.Color.srgb(163, 163, 163, 1.0)
@@ -13,3 +15,5 @@ pub const LIT: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
 pub const PANEL: ui.Color = ui.Color.srgb(22, 22, 22, 1.0)
 pub const RAISED: ui.Color = ui.Color.srgb(35, 35, 35, 1.0)
 pub const LINE: ui.Color = ui.Color.srgb(52, 52, 52, 1.0)
+/// A button that can't be pressed now.
+pub const FAINT: ui.Color = ui.Color.srgb(29, 29, 29, 1.0)

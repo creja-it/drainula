@@ -108,8 +108,6 @@ priv fn side(mut v: ui.View<Msg>, key: str, style: ui.StyleId, w: f32, edge: ui.
 }
 priv const BUTTON_H: f32 = 32.0
 priv const BUTTON_TEXT: f32 = 12.5
-priv const FAINT: ui.Color = ui.Color.srgb(29, 29, 29, 1.0)
-priv const HOT: ui.Color = ui.Color.srgb(196, 24, 50, 1.0)
 
 /// A patch of ink with an uneven edge, in the container being declared.
 pub fn patch(mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, seed: u64, ink: ui.Color) {

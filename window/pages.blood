@@ -57,17 +57,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 /// The kind of finds a page is about.
 pub fn kind_of(page: Page) -> Option<Kind> { match page { .Running => .Some(.Running), .Worktrees => .Some(.Worktree), .Caches => .Some(.Cache), _ => .None } }
 
-/// An outline in ink around what the keyboard is on, from the container's corner. There's only one, and it
-/// goes from a control to the next; when it's the control that moves, it's never left behind.
-pub fn reached(s: State, at: ui.Rect, mut v: ui.View<Msg>) {
-    let left = std.num.clamp(s.ring_moves.to_f32() - v.spring("ring", s.ring_moves.to_f32(), ANSWER), 0.0, 1.0)
-    let was = s.ring_was
-    let x = (at.x + (was.x - at.x) * left - 2.0).to_f64()
-    let y = (at.y + (was.y - at.y) * left - 2.0).to_f64()
-    let shape = box_shape(x, y, (at.w + (was.w - at.w) * left + 4.0).to_f64(), (at.h + (was.h - at.h) * left + 4.0).to_f64())
-    ring(mut v, inked(shape, 1.2, 0.0, 5), inked(shape, 1.2, -1.8, 5), EMBER)
-}
-
 priv const SAID: f32 = 12.0
 
 /// What there is to say about a control, under it, or above it where there's no room.

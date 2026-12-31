@@ -140,6 +140,17 @@ pub fn State.ring_goes(mut s: State, on: ui.Id, to: Option<ui.Rect>) -> bool {
     was != to
 }
 
+/// An outline in ink around what the keyboard is on, from the container's corner. There's only one, and it
+/// goes from a control to the next; when it's the control that moves, it's never left behind.
+pub fn reached(s: State, at: ui.Rect, mut v: ui.View<Msg>) {
+    let left = std.num.clamp(s.ring_moves.to_f32() - v.spring("ring", s.ring_moves.to_f32(), ANSWER), 0.0, 1.0)
+    let was = s.ring_was
+    let x = (at.x + (was.x - at.x) * left - 2.0).to_f64()
+    let y = (at.y + (was.y - at.y) * left - 2.0).to_f64()
+    let shape = box_shape(x, y, (at.w + (was.w - at.w) * left + 4.0).to_f64(), (at.h + (was.h - at.h) * left + 4.0).to_f64())
+    ring(mut v, inked(shape, 1.2, 0.0, 5), inked(shape, 1.2, -1.8, 5), EMBER)
+}
+
 pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due }
 
 /// Where a control is, unless most of it is under the edge of the list it's in.

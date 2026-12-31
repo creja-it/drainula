@@ -132,7 +132,7 @@ test "a question git couldn't answer never lets it go" {
 
 test "main branches" { assert is_main_branch("main") && is_main_branch("dev") && !is_main_branch("dev/me") && !is_main_branch("") }
 
-test "a few names are enough" { assert names_text(["a", "b"]) == "a, b" && names_text(["a", "b", "c", "d", "e"]) == "a, b, c and 2 more" }
+test "every file that would be lost has its name in the reason" { assert names_text(["e", "b", "a", "d", "c"]) == "a, b, c, d, e" }
 
 test "what T3 Code answers" {
     assert read_t3_paths("") == .Some([]) && read_t3_paths("[{\"path\":\"/w/è\"}]") == .Some(["/w/è"])

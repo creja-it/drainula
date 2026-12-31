@@ -188,7 +188,7 @@ priv fn spare_in(env: Vec<str>, path: str) -> Option<Vec<Spare>> needs { std.sys
 /// Reads all of it, or says why the worktree can't go. Asked once before the judgement and once after:
 /// when the two agree, the judgement was about the very same files.
 pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .Err(NOT_A_FIND.clone()) }
+    let .Some(.Worktree(dir)) = git_file_of(a.env, a.far, path) else { return .Err(NOT_A_FIND.clone()) }
     if is_too_wide(path, a.home, a.looks) { return .Err("It holds more than a worktree") }
     let t = Tree { dir: dir.clone(), repository: common_folder(dir), orphan: is_there(dir) is .Some(there) && !there }
     if t.orphan {

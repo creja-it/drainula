@@ -38,6 +38,13 @@ test "what a worktree would take with it" {
     assert read_behind("fatal: no\n", [[]]) is .None && read_behind("", [[name("a")]]) == .Some([Behind {}])
 }
 
+test "a tag leads to its commit, and what leads to none is told" {
+    let text = "${name("a")}\n${name("a")}\n${name("b")}\n${name("c")}\n${name("d")} missing\n${name("d")}^{commit} missing\n${name("e")}\n${name("e")}^{commit} missing\n"
+    let .Some(all) = read_leads(text, [name("a"), name("b"), name("d"), name("e")]) else { assert false; return }
+    assert all.lookup(name("a")) == .Some(name("a")) && all.lookup(name("b")) == .Some(name("c")) && all.lookup(name("d")) == .Some("") && all.lookup(name("e")) is .None
+    assert read_leads(text, [name("a")]) is .None && read_leads("", []) is .Some(_) && read_leads("no\nno\n", [name("a")]) is .None
+}
+
 test "git's log of where HEAD has been" {
     let zeros = std.text.repeat("0", 40)
     let text = "$zeros ${name("b")} a <a@example.com> 1 +0000\tcheckout\n${name("b")} ${name("a")} a <a@example.com> 2 +0000\tcommit: x y\nnonsense\n${name("z")} ${name("a")} x\n"

@@ -38,7 +38,7 @@ pub fn list_worktrees(a: Around, w: Walked) -> Listed needs { std.sys.Process, s
     for p in raw {
         let there = is_there_in_time(a.env, a.far, "$p/.git")
         if there is .Some(yes) && !yes { continue }
-        if there is .None && leads_far(p, a.far) { l.silent += 1; continue }
+        if (there is .None && leads_far(p, a.far)) || git_file_of(a.env, a.far, p) is .None { l.silent += 1; continue }
         let real = real_path_of(a, p)
         if told.lookup(p) is .Some(known) { l.known.insert(real.clone(), known.clone()) }
         if !l.paths.contains(real) { l.paths.push(real) }
@@ -92,9 +92,45 @@ priv fn own_folders(common: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     all
 }
 
+/// What `folder`, spelled as the disk does, holds that isn't of it. Asked at each judgement: what a scan
+/// saw may have changed. `common` is where its repository keeps what is git's.
+pub fn holds_of(a: Around, folder: str, common: str) -> Holds needs { std.sys.Fs, Disk } {
+    Holds { worktree: worktree_inside(a, folder, common), disk: disk_inside(folder) }
+}
+
+/// The paths are those of `git worktree list`, read where it reads them, because this is asked of
+/// every find: the main checkout, or the repository itself when it's bare, and git's folder for each of
+/// the others.
+priv fn worktree_inside(a: Around, folder: str, common: str) -> Option<str> needs { std.sys.Fs, Disk } {
+    let all: Vec<str> = [if last_name(common) == ".git" { folder_of(common) } else { common.clone() }]
+    let entries = try { std.sys.Fs.list("$common/worktrees")? } catch { std.sys.IoError { kind, .. } => {
+        if !(kind is .NotFound) { return .None }
+        []
+    } }
+    for e in entries {
+        // Finder leaves its own files anywhere.
+        if e.kind is .File { continue }
+        let dir = "$common/worktrees/${e.name}"
+        let .Some(said) = file_text("$dir/gitdir") else { return .None }
+        let path = worktree_said(dir, said)
+        if !path.is_empty() { all.push(path) }
+    }
+    for path in all {
+        // One on a disk that may not answer is taken as it's written: if that disk is inside, that's
+        // reason enough.
+        let real = if leads_far(path, a.far) { path.clone() } else if Disk.look_up(path) is .Some(spot) { spot.path } else if is_there(path) is .Some(there) && !there { "" } else { path.clone() }
+        if is_inside(real, folder) && !is_inside(folder, real) { return .Some(real) }
+    }
+    .Some("")
+}
+
 /// The worktree that `dir`, git's own folder for one, is about, as git has it; "" when it doesn't say.
 priv fn worktree_of(dir: str) -> str needs { std.sys.Fs } {
-    let said = text_of("$dir/gitdir").trim()
+    worktree_said(dir, text_of("$dir/gitdir"))
+}
+
+priv fn worktree_said(dir: str, gitdir: str) -> str {
+    let said = gitdir.trim()
     // Git writes a relative path when it's told to.
     if said.is_empty() { "" } else { std.path.normalize(std.path.join(dir, folder_of(said))) }
 }
@@ -103,18 +139,27 @@ priv fn worktree_of(dir: str) -> str needs { std.sys.Fs } {
 /// nobody could tell about are left out.
 priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str, Behind> needs { std.sys.Process, std.sys.Fs } {
     let all: Map<str, Behind> = Map.new<str, Behind>()
-    let paths: Vec<str> = []
-    let named: Vec<Vec<str>> = []
+    let told: Vec<(str, Vec<str>)> = []
     let asked: Set<str> = Set.new<str>()
     for (path, dir) in folders {
         let .Some(names) = named_in(a, common, dir) else { continue }
         for name in names { asked.insert(name.clone()) }
-        paths.push(path.clone())
-        named.push(names.clone())
+        told.push((path.clone(), names.clone()))
     }
-    let text = ""
     let left: Vec<str> = []
     for name in asked.items_view() { left.push(name.clone()) }
+    let .Some(leads) = ask_leads(a, common, left) else { return all }
+    let paths: Vec<str> = []
+    let named: Vec<Vec<str>> = []
+    for (path, names) in told {
+        let commits: Vec<str> = []
+        let sure = true
+        for name in names { if leads.lookup(name) is .Some(commit) { if !commit.is_empty() && !commits.contains(commit) { commits.push(commit.clone()) } } else { sure = false } }
+        if !sure { continue }
+        paths.push(path.clone())
+        named.push(commits)
+    }
+    let text = ""
     for from in 0..(left.len() + AT_ONCE - 1) / AT_ONCE {
         let args: Vec<str> = []
         for word in LEFT { args.push(word.clone()) }
@@ -129,6 +174,21 @@ priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str,
     all
 }
 
+/// The commit each of `names` leads to: a ref of a worktree may be a tag, which `git log` prints under
+/// another name. `.None` when git couldn't say.
+priv fn ask_leads(a: Around, common: str, names: Vec<str>) -> Option<Map<str, str>> needs { std.sys.Process } {
+    let text = ""
+    for from in 0..(names.len() + AT_ONCE - 1) / AT_ONCE {
+        // Git only reads the names of many things from its input.
+        let args: Vec<str> = ["-c", "for n; do printf '%s\\n%s^{commit}\\n' \"$$n\" \"$$n\"; done | \"$$0\" cat-file --batch-check='%(objectname)'", a.git.clone()]
+        for name in names.slice(from * AT_ONCE, std.num.min((from + 1) * AT_ONCE, names.len())) { args.push(name.clone()) }
+        let g = ask(a.env, common, "/bin/sh", args, 60)
+        if !g.ok { return .None }
+        text.push(g.out)
+    }
+    read_leads(text, names)
+}
+
 /// How many commits are named in one question, so that the command line isn't too long.
 priv const AT_ONCE: u64 = 4000
 
@@ -139,7 +199,7 @@ priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { s
     if is_reftable(head) { return named_in_tables(a, dir) }
     let all: Set<str> = Set.new<str>()
     let .Some(origin) = file_text("$dir/ORIG_HEAD") else { return .None }
-    if is_commit_name(origin.trim()) { all.insert(origin.trim()) }
+    if is_commit_name(origin.trim()) { all.insert(origin.trim()) } else if !origin.trim().is_empty() { return .None }
     if !gather("$dir/logs", true, mut all) || !gather("$dir/refs", false, mut all) { return .None }
     let kept: Set<str> = Set.new<str>()
     if head.starts_with("ref: refs/heads/") { for name in read_logged(text_of("$common/logs/${head[5..]}")) { kept.insert(name.clone()) } } else { kept.insert(head) }
@@ -153,9 +213,14 @@ priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { s
 priv fn named_in_tables(a: Around, dir: str) -> Option<Vec<str>> needs { std.sys.Process } {
     let log = a.ask_git(dir, ["log", "--walk-reflogs", "--format=%H", "HEAD"], 30)
     let refs = a.ask_git(dir, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"], 30)
-    if !log.ok || !refs.ok { return .None }
+    // It fails without a word when there's none.
+    let origin = a.ask_git(dir, ["rev-parse", "--verify", "--quiet", "ORIG_HEAD"], 30)
+    let logs = a.ask_git(dir, ["reflog", "list"], 30)
+    if !log.ok || !refs.ok || !logs.ok || (!origin.ok && !(origin.trouble.is_empty() && origin.complaint.trim().is_empty())) { return .None }
+    // Git keeps a log of these only when it's told to, and doesn't print it whole when tags are in it.
+    for name in logs.out.lines() { if name == "ORIG_HEAD" || name.starts_with("refs/worktree/") || name.starts_with("refs/bisect/") || name.starts_with("refs/rewritten/") { return .None } }
     let names: Vec<str> = []
-    for text in [log.out, refs.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
+    for text in [log.out, refs.out, origin.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
     .Some(names)
 }
 
@@ -172,7 +237,10 @@ priv fn gather(folder: str, logs: bool, mut all: Set<str>) -> bool needs { std.s
         for e in entries {
             if e.kind is .Dir { left.push("$at/${e.name}"); continue }
             let .Some(text) = file_text("$at/${e.name}") else { return false }
-            if logs { for name in read_logged(text) { all.insert(name.clone()) } } else if is_commit_name(text.trim()) { all.insert(text.trim()) }
+            if logs { for name in read_logged(text) { all.insert(name.clone()) } }
+            else if is_commit_name(text.trim()) { all.insert(text.trim()) }
+            // One that stands for another ref names nothing itself.
+            else if !text.starts_with("ref: ") { return false }
         }
     }
     true
@@ -201,9 +269,10 @@ pub fn look_with(a: Around, path: str, known: Option<Heard>) -> Option<Line> nee
 /// anyway, or its repository is gone.
 pub struct WorktreeFacts { pub name: str, pub outside: Outside, pub inside: Option<Inside> }
 
-/// The facts behind `look_with`, for who has to know which questions failed. `.None` when it isn't one.
+/// The facts behind `look_with`, for who has to know which questions failed. `.None` when it isn't one,
+/// or its repository is on a disk that doesn't answer.
 pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<WorktreeFacts> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .None }
+    let .Some(.Worktree(dir)) = git_file_of(a.env, a.far, path) else { return .None }
     let common = common_folder(dir)
     let gone = is_there(dir) is .Some(there) && !there
     let on: Option<str> = if gone { .Some("") } else { branch_of(a, path, dir) }
@@ -225,6 +294,7 @@ pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<Work
         // Two of those files are in the tables too.
         for (file, what) in HALFWAY { if file.ends_with("_HEAD") && a.ask_git(path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
     }
+    if stays_outside(o) is .None { o.holds = holds_of(a, path, common) }
     let inside: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common, known ?? Heard {})) }
     let name = "${repository_name(common)} / ${if branch.is_empty() { last_name(path) } else { branch }}"
     .Some(WorktreeFacts { name, outside: o, inside })
@@ -262,13 +332,15 @@ priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.s
     .Some(if now > then { (now - then) / 60 } else { 0 })
 }
 
+priv const SUBMODULES: str = "It has submodules, with a history of their own"
+
 priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) -> Inside needs { std.sys.Process, std.sys.Fs, Disk } {
     let g = Inside { unpushed: .None, changes: .None, only_here: .None, hidden: .None, behind: .None }
     // A copied or moved folder still points to the first one's place in the repository, and git would
     // answer about that one.
     if real_path_of(a, worktree_of(dir)) != path { g.doubt = "Git knows it under another folder" }
     // Their history lives in git's folder for this worktree, and goes with it.
-    if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = "It has submodules, with a history of their own" }
+    if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = SUBMODULES.clone() }
 
     let past = known.past ?? ask_past(a, path)
     g.unpushed = past.unpushed
@@ -281,7 +353,11 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) ->
         let main = if last_name(common) == ".git" { folder_of(common) } else { "" }
         g.only_here = only_here(path, c.ignored, main)
         g.behind = if known.behind is .Some(b) { .Some(b.clone()) } else { left_behind(a, path, dir) }
-        g.hidden = if hides_nothing("$dir/index") { .Some([]) } else { hidden_changes(a, path) }
+        if unseen_in(a, path, "$dir/index") is .Some(u) {
+            g.hidden = hidden_changes(a, path, u.hidden)
+            // One that somebody cloned there by hand has nothing in git's folder for this worktree.
+            for sub in u.inner { if !(is_there("$path/$sub/.git") is .Some(yes) && !yes) { g.doubt = SUBMODULES.clone() } }
+        }
     }
     g.changes = .Some(c)
     g
@@ -308,24 +384,27 @@ priv fn ask_past(a: Around, path: str) -> Past needs { std.sys.Process } {
     past
 }
 
-/// Whether git's list of files surely hides none of them from `git status`.
-priv fn hides_nothing(index: str) -> bool needs { std.sys.Fs } {
+/// What `git status` doesn't say. Git is asked only when some file is hidden, or its list can't be read here.
+priv fn unseen_in(a: Around, path: str, index: str) -> Option<Unseen> needs { std.sys.Process, std.sys.Fs } {
+    if listing_of(index) is .Some(l) && !l.hides { return .Some(Unseen { inner: l.inner.clone() }) }
+    let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
+    if list.ok { read_unseen(list.out) } else { .None }
+}
+
+priv fn listing_of(index: str) -> Option<Listing> needs { std.sys.Fs } {
     // Git never writes in this file: it puts another one in its place, so it can be read where it is.
-    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(index))? } catch { std.sys.IoError { .. } => return false }
-    let nothing = hides_files(map.view_of()) is .Some(hides) && !hides
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(index))? } catch { std.sys.IoError { .. } => return .None }
+    let l = read_index(map.view_of())
     let _ = try std.ReadMap.close(move map)
-    nothing
+    l
 }
 
 /// How many files are named in one question, so that the command line isn't too long.
 priv const NAMED: u64 = 200
 
-/// The files git was told not to look at (`assume-unchanged`, `skip-worktree`) that are on disk and
+/// Those of `all`, the files git was told not to look at, that are on disk and
 /// aren't as git knows them. In a sparse checkout they aren't on disk, and nothing is lost with them.
-priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
-    let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
-    if !list.ok { return .None }
-    let .Some(all) = read_hidden(list.out) else { return .None }
+priv fn hidden_changes(a: Around, path: str, all: Vec<Hidden>) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
     let changed: Vec<str> = []
     let left: Vec<Hidden> = []
     for h in all {
@@ -398,6 +477,8 @@ priv const READABLE: u64 = 64000000
 priv fn is_same_file(file: str, other: str) -> Option<bool> needs { std.sys.Fs } {
     let one = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => return .None }
     if one.kind is .Symlink { return .Some(true) }
+    // Reading a pipe would wait for somebody to write in it.
+    if !(one.kind is .File) { return .Some(false) }
     if other.is_empty() { return .Some(false) }
     let two = try { std.sys.Fs.stat(other)? } catch { std.sys.IoError { .. } => return .Some(false) }
     if !(two.kind is .File) || one.len != two.len || one.len > READABLE { return .Some(false) }

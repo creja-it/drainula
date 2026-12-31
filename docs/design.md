@@ -36,6 +36,8 @@ A program is a find when all of these hold: its parent is `launchd` (pid 1); nei
 group is the pid of a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
 What runs from inside an app (`.app/Contents/`) is the app's own and never a find, except headless browsers, Gradle and Kotlin daemons
 (they run on Android Studio's Java) and scripts run by a Python that comes as a bundle.
+The kind is read from what runs (the executable, the script or the package behind `node`, `npx`, `uv run` and the like), never from its arguments or the folders on the way; `mcp` has to be a word of its own in that name.
+When an option may hide which it is, it's no known kind.
 In this order: `keep.programs` matches → `stays`; younger than `wait.program_hours` → `stays`; then the table.
 A program that `goes` but has a TCP connection open with one outside its own family is only a `look`: somebody may be talking to it.
 So is one that would go when `launchctl` or `lsof` couldn't answer.
@@ -61,7 +63,7 @@ Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. So is the question of step 13, after reading in the files of git's folders which commits are named there. `git status` is asked for each, always.
 `lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
-A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`. One mounted inside a folder of the walk is never entered, and its `warning` names it; so is one that comes only when somebody goes in.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked. `why` then holds **every reason to look**, with `; ` between them: first what couldn't be had back (12, 11, 9), then what couldn't be asked (`lsof`, T3 Code). Who agrees to remove it has read them all. The first `stays` ends it:
 
@@ -71,13 +73,13 @@ A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and 
 4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`. So does one whose branch nobody could say. A repository with its refs in tables (`reftable`) has only `refs/heads/.invalid` in `HEAD`: there git is asked for the branch, for what is halfway and for the logs
 5. touched less than `wait.worktree_minutes` ago (the folder, and `index` and `logs/HEAD` in its git folder) → `stays`
 6. its repository is gone → `look`: git can't say what's inside
-7. a rebase, merge, cherry-pick, revert or bisect is halfway → `stays`
+7. a rebase, merge, cherry-pick, revert or bisect is halfway, or something in it isn't of it → `stays`: another worktree of its repository, going by the paths of `git worktree list`, or a folder where another disk is mounted. Git would go into both without asking. Both are asked at each judgement, and when nobody can say → `stays`
 8. commits no remote has, and not contained in a main branch (`origin/main`, `origin/master`, `origin/development`, `origin/dev`, `main`, `master`, `development`, `dev`) → `stays`, with how many
-9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, unless it's a file git tracks in a `build/`: that's a source; and when only lockfiles are left → `look`
-10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules of its own: their history goes with it
+9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `.dart_tool/`, `.next/`, `node_modules/`) don't count; and when only lockfiles are left → `look`, with their names. What is new in a folder called `build` and git doesn't ignore is somebody's, like anywhere else
+10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules, whether git put them there or somebody cloned them by hand: their history goes with it
 11. files git was told not to look at (`assume-unchanged`, `skip-worktree`), which `git status` leaves out, that are on disk and different from what git has → `look`, with their names. In a sparse checkout they aren't on disk, and nothing is lost
-12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
-13. commits that only its own git folder names (in `logs/HEAD` after a `checkout --detach`, in `ORIG_HEAD`, under `refs/worktree/`), and that no branch, tag, remote or stash of the repository holds, now or in its log → they go with it. Mended and rebased work leaves them often, so the verdict doesn't change, but `why` says how many there are. When git can't say → `stays`
+12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names. Only plain files are read: a pipe with such a name counts as different
+13. commits that only its own git folder names (in `logs/HEAD` after a `checkout --detach`, in `ORIG_HEAD`, under `refs/worktree/`, also through a tag), and that no branch, tag, remote or stash of the repository holds, now or in its log → they go with it. Mended and rebased work leaves them often, so the verdict doesn't change, but `why` says how many there are. When git can't say, or something named there leads to no commit → `stays`
 14. otherwise → `goes`
 
 ## Caches
@@ -104,10 +106,11 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 | `codex-versions` | in `~/.codex/packages/standalone/releases`, all but the newest and the one `current` points to | `goes` |
 | `project-builds` | `build`, `.dart_tool`, `.next`, `target` folders of the projects in `look.folders`, over 50 MB | `goes` |
 
+One version is older than another only when both are finished: `1.0.0` and `1.0.0-beta.1` can't be told apart for certain, so both stay. Symbols of a device go by the version of the system, and by its build (`24B156`) only when that's the same.
 A name with more than one folder is one find per folder, and so is every old version and every build folder: `cache:NAME:PATH` is always the very folder that goes.
 A build folder is a find only if git ignores it and has no file of it under control: some projects keep their sources in `build`. Git is asked without minding the case, from the top of the repository down: on most Macs the `build` on disk may be what git tracks as `Build`. `keep.folders` counts here too.
 Those inside a worktree aren't finds: they go with it, and would be counted twice.
-`stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
+`stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it; another disk is mounted inside it, or, for a build folder, a worktree of its repository is there, as in step 7 of the worktrees. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`, and when what it leads to isn't there or doesn't answer, as with a disk that isn't connected.
 Sizes are those of `du -skHx`: the space taken on disk, a file with two names once, the link itself followed but not those inside, without leaving the disk. They come from `getattrlistbulk`, which tells many entries at a time, with as many workers as the fast cores, four at most. Each find has a time limit.
 A disk that isn't of this Mac (a network one, or one mounted by a program) could keep whoever asks waiting for ever: there, and where a folder doesn't open by its number, `du` and `pwd -P` are started instead, with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.

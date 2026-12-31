@@ -200,7 +200,7 @@ priv fn judge_tree(a: Around, path: str) -> Option<Line> needs { std.sys.Fs, std
 
 priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     if places.walked is .Some(w) { return w.clone() }
-    let w = walk(a.looks, agent_folders(a))
+    let w = walk(a, a.looks, agent_folders(a))
     places.walked = .Some(w.clone())
     w
 }

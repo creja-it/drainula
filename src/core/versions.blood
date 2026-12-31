@@ -246,6 +246,8 @@ priv fn read_span(text: str) -> Option<Span> {
         while at < text.len() && text.byte(at) == ' ' { at += 1 }
         start = at
         while at < text.len() && text.byte(at) != ' ' && !is_comparison(text.byte(at)) { at += 1 }
+        // Leaving out what is excluded would only keep less.
+        if sign == "!=" { continue }
         let .Some(n) = read_numbers(text[start..at]) else { return .None }
         let lo: Vec<u64> = []
         let hi: Vec<u64> = []

@@ -40,8 +40,10 @@ test "ranges" {
     let no = [("22", "v24.0.0"), ("22.14.0", "v22.14.1"), (">=22.14.0", "v22.13.9"), ("^18.20.2 || >=20.9.0", "v20.8.0"), (">=20 <23", "v23.0.0"), ("18 - 20", "v21.0.0"), ("~22.14.0", "v22.15.0"), ("<22", "v22.0.0")]
     for (range, folder) in no { assert !wanted(read_node(range), folder) }
     // Only a name, which nobody has.
-    for odd in ["next", "lts/mars", "lts/-1", ">=", "22 or so", "^^22", "18-20", "20|22", "20-web", "22x", "20.x-web", "22 ||", ">=22.0.0-rc.1", "!=22.1.0"] { assert read_node(odd) == by_name(odd) }
-    assert read_node(" ") is .Unclear && wanted(read_node("20-web"), "20-web")
+    for odd in ["next", "lts/mars", "lts/-1", ">=", "22 or so", "^^22", "18-20", "20|22", "20-web", "22x", "20.x-web", "22 ||", ">=22.0.0-rc.1"] { assert read_node(odd) == by_name(odd) }
+    // What is excluded counts as asked for: the rest of the range must.
+    for range in [">=20,!=22.0.*,<23", ">=20 != 21.1 <23", "!=22.1.0"] { assert wanted(read_node(range), "v22.1.0") }
+    assert !wanted(read_node(">=20,!=22.0.*,<23"), "v23.0.0") && read_node(" ") is .Unclear && wanted(read_node("20-web"), "20-web")
 }
 
 test "names of Node's versions" {

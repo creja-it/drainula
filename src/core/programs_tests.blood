@@ -88,6 +88,14 @@ test "a server is what runs, not what it's told" {
     ] { assert kind(c) == .Some(.Mcp) }
 }
 
+test "a script isn't a runner, and each runner has its options" {
+    for c in [
+        "python3 /app/env.py /app/mcp.yaml", "node /a/npx.js foo-mcp", "python3 python_tool.py /a/mcp.py", "/a/node.py mcp.js", "ruby -I /a/mcp /a/server.rb", "ruby -E /a/mcp x.rb", "ruby -x /a/mcp a.rb", "sh -s /a/mcp", "bash -o /a/mcp x.sh",
+        "node --allow-fs-read /a/mcp /a/server.js", "node --disable-warning /a/mcp x.js", "uv run --no-group mcp server.py", "python3 -y /a/mcp.py", "npx --watch /a/mcp",
+    ] { assert kind(c) is .None }
+    for c in ["ruby -I /a /a/mcp.rb", "python3.13 -s /a/mcp.py", "bash -e /a/mcp", "node --inspect /a/mcp.js", "pnpm -w exec foo-mcp"] { assert kind(c) == .Some(.Mcp) }
+}
+
 test "a headless browser is a browser" {
     for c in [
         "python3 /p/headless/crawl.py --headless", "node /p/chromatic/server.js --headless", "/usr/bin/python3 /c/chromium/run.py --headless=new", "node /p/node_modules/.bin/next dev --headless", "claude /p/webkit --headless",
@@ -107,6 +115,15 @@ test "what may go is known by the program itself" {
     assert kind("python3 claude.py mcp serve") != .Some(.Mcp) && kind("vim claude mcp serve") is .None
     assert kind("/h/jdk/bin/java --add-opens java.base/java.util=ALL-UNNAMED -Xmx2g -cp /g.jar:/h.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon --daemon-x") == .Some(.Daemon)
     assert kind("/bin/sh /sdk/bin/flutter run") == .Some(.FlutterRun) && kind("log stream --style compact") == .Some(.LogStream)
+}
+
+test "an app is open in any of its editions" {
+    for (path, app) in [("/Applications/Xcode.app", "Xcode"), ("/Applications/Xcode-beta.app", "Xcode"), ("/a b/Xcode-16.2.app", "Xcode"), ("/Applications/xcode.app", "Xcode"), ("/Applications/Android Studio Preview.app", "Android Studio")] {
+        assert is_app_open([Program { command: "$path/Contents/MacOS/x -y", ..program(1, 1, 1) }], app)
+    }
+    for c in ["/Applications/Xcodes.app/Contents/MacOS/Xcodes", "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator", "/Applications/Xcode.app/Contents/Developer/usr/bin/git", "vim Xcode.app"] {
+        assert !is_app_open([Program { command: c.clone(), ..program(1, 1, 1) }], "Xcode")
+    }
 }
 
 test "builds" {

@@ -194,6 +194,8 @@ priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64,
             return add_up(q, ready, workers, count, f)
         }
     }
+    // Who measures on a dead disk can't be stopped.
+    if is_there_in_time(env, far, path) is .None { return done(q, ready, workers, count, size_line(id, 0, "Couldn't be measured: its disk doesn't answer")) }
     // A disk that isn't of this Mac, or whose folders don't open by number, or a closed folder: `du`
     // takes longer, but it can be stopped, and it knows what couldn't be read.
     done(q, ready, workers, count, ask_du(env, id, path))

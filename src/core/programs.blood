@@ -260,29 +260,57 @@ priv fn tool_of(command: str) -> (str, Vec<str>) {
     (tool_name(words[at]), words.slice(at + 1, words.len()))
 }
 
+/// The runner `word` is, or "". A script is never one, whatever it's called: `env.py` runs what is in it.
+priv fn runner_of(word: str) -> str {
+    let name = fold(last_name(word))
+    if is_one_of(name, RUNNERS) { return name }
+    if !name.starts_with("python") { return "" }
+    for i in 6..name.len() { if !is_digit(name.byte(i)) && name.byte(i) != '.' { return "" } }
+    "python"
+}
+
 /// The options of each runner that take the word after them.
 priv fn takes_a_word(runner: str, option: str) -> bool {
-    if runner.starts_with("python") { return is_one_of(option, ["-W", "-X"]) }
     match runner {
+        "python" => is_one_of(option, ["-W", "-X"])
+        "ruby" => is_one_of(option, ["-I", "-r", "-E", "-C"])
         "node" | "tsx" => is_one_of(option, ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"])
-        "npx" | "npm" | "pnpm" | "yarn" | "bunx" => is_one_of(option, ["-p", "--package", "-w", "--workspace", "-C", "--dir", "--prefix", "--filter"])
+        "npx" | "npm" => is_one_of(option, ["--package", "-w", "--workspace", "-C", "--prefix"]) || (option == "-p" && runner == "npx")
+        "pnpm" => is_one_of(option, ["--package", "-C", "--dir", "--prefix", "--filter", "-F"])
+        "yarn" => is_one_of(option, ["-p", "--package", "--cwd"])
+        "bunx" => is_one_of(option, ["-p", "--package"])
         "bun" => is_one_of(option, ["--cwd", "-r", "--preload"])
         "uv" | "uvx" => is_one_of(option, ["--from", "--with", "--with-editable", "--with-requirements", "--directory", "--project", "-p", "--python", "--env-file", "--extra", "--group"])
-        "env" => is_one_of(option, ["-u", "-C"])
+        "env" => is_one_of(option, ["-u", "-C", "-P"])
         "java" => is_one_of(option, ["-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-opens", "--add-exports", "--add-modules", "--add-reads"])
         _ => false
     }
 }
 
-priv const LONE_OPTIONS: [str; 22] = ["-y", "--yes", "-q", "--quiet", "-s", "--silent", "-l", "-i", "-u", "-B", "-E", "-I", "-S", "-O", "-OO", "-A", "-v", "--verbose", "--watch", "--bun", "--offline", "--isolated"]
-
-/// The options that stand alone, as far as they're known.
+/// The options that stand alone, for each runner: the same letter means something else to another. One
+/// that isn't here may take the next word, and then nobody knows what runs.
 priv fn stands_alone(runner: str, option: str) -> bool {
-    if option.contains("=") || is_one_of(option, LONE_OPTIONS) { return true }
-    let begins: [str; 7] = ["--no-", "--inspect", "--experimental-", "--trace-", "--allow-", "--enable-", "--disable-"]
-    for b in begins { if option.starts_with(b) { return true } }
-    if runner == "java" { for b in ["-D", "-X", "-ea", "-da", "-server", "-client", "-javaagent:", "-agentlib:"] { if option.starts_with(b) { return true } } }
-    false
+    if option.contains("=") { return true }
+    match runner {
+        "python" => is_one_of(option, ["-u", "-B", "-E", "-I", "-s", "-S", "-O", "-OO", "-P", "-b", "-d", "-i", "-q", "-v"])
+        "ruby" => is_one_of(option, ["-w", "-S", "-U"])
+        "sh" | "bash" | "zsh" => is_one_of(option, ["-l", "-i", "-e", "-u", "-x", "-v", "--login", "--norc", "--noprofile"])
+        "env" => is_one_of(option, ["-i", "-v"])
+        "node" | "tsx" => option.starts_with("--no-") || is_one_of(option, [
+            "--inspect", "--inspect-brk", "--watch", "--enable-source-maps", "--expose-gc", "--preserve-symlinks", "--preserve-symlinks-main", "--permission", "--throw-deprecation",
+            "--trace-warnings", "--trace-deprecation", "--trace-uncaught", "--experimental-strip-types", "--experimental-transform-types", "--experimental-vm-modules", "--experimental-sqlite",
+        ])
+        "npx" | "npm" | "pnpm" | "yarn" => is_one_of(option, ["-y", "--yes", "-q", "--quiet", "-s", "--silent", "--offline", "--prefer-offline", "--no-install"]) || (option == "-w" && runner == "pnpm")
+        "bun" | "bunx" => is_one_of(option, ["-b", "--bun", "--silent", "--verbose", "--watch", "--hot", "--smol", "--no-install"])
+        "uv" | "uvx" => is_one_of(option, ["-q", "--quiet", "-v", "--verbose", "--offline", "--isolated", "-n", "--no-cache", "--no-project", "--no-sync", "--no-config", "--no-progress", "--no-dev", "--no-env-file", "--frozen", "--locked", "--refresh", "--all-extras"])
+        "deno" => option.starts_with("--allow-") || is_one_of(option, ["-A", "-q", "--quiet", "--no-prompt", "--no-check", "--no-lock", "--no-remote", "--no-npm", "--watch", "--cached-only", "--unstable"])
+        "dart" | "dartvm" => is_one_of(option, ["--enable-asserts", "--disable-dart-dev", "--suppress-analytics", "--observe"])
+        "java" => {
+            for b in ["-D", "-X", "-ea", "-da", "-javaagent:", "-agentlib:"] { if option.starts_with(b) { return true } }
+            is_one_of(option, ["-server", "-client", "--enable-preview"])
+        }
+        _ => false
+    }
 }
 
 /// The words that only say to run what comes next, and whether one of them has to be there: without it
@@ -303,14 +331,15 @@ priv fn verbs_of(runner: str) -> (Vec<str>, bool) {
 /// Never one of its arguments: what they name isn't running.
 priv fn what_runs(words: Vec<str>) -> Option<u64> {
     let at: u64 = 0
-    while at < words.len() && is_runner(tool_name(words[at])) {
-        let runner = tool_name(words[at])
+    while at < words.len() {
+        let runner = runner_of(words[at])
+        if runner.is_empty() { break }
         let (verbs, needed) = verbs_of(runner)
         let is_shell = is_one_of(runner, ["sh", "bash", "zsh"])
         at += 1
         while at < words.len() {
             let w = words[at].clone()
-            if (w == "-m" && runner.starts_with("python")) || (w == "-jar" && runner == "java") { return if at + 1 < words.len() { .Some(at + 1) } else { .None } }
+            if (w == "-m" && runner == "python") || (w == "-jar" && runner == "java") { return if at + 1 < words.len() { .Some(at + 1) } else { .None } }
             if w == "--" || (is_shell && w.starts_with("-") && !w.starts_with("--") && w.ends_with("c")) {
                 at += 1
                 break
@@ -481,8 +510,17 @@ pub fn is_build(command: str) -> bool {
     false
 }
 
+/// Whether an app is open, or another edition of it: `Xcode-beta.app` and `Android Studio Preview.app`
+/// use the same folders.
 pub fn is_app_open(programs: Vec<Program>, app: str) -> bool {
-    for p in programs { if p.command.contains("/$app.app/Contents/MacOS/") { return true } }
+    let wanted = fold(app)
+    for p in programs {
+        let parts = fold(p.command).split(".app/contents/macos/")
+        for i in 0..parts.len() - 1 {
+            let name = last_name(parts[i])
+            if name == wanted || name.starts_with("$wanted ") || name.starts_with("$wanted-") { return true }
+        }
+    }
     false
 }
 

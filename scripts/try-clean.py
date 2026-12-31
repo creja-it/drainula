@@ -751,6 +751,85 @@ def versions():
     same(before, h.picture(*goes), "versions that go")
 
 
+def sdks():
+    h = Home("sdks")
+    h.repository()
+    fvm, nvm, pyenv = f"{h.home}/fvm/versions", f"{h.home}/.nvm", f"{h.home}/.pyenv"
+    F, N, P = (lambda v: f"cache:flutter-versions:{fvm}/{v}"), (lambda v: f"cache:node-versions:{nvm}/versions/node/v{v}"), (lambda v: f"cache:python-versions:{pyenv}/versions/{v}")
+    # What the SDKs are cloned from, and FVM's way: each with a repository of its own.
+    source = f"{h.root}/flutter"
+    h.git(h.root, "init", "-q", source)
+    write(f"{source}/.gitignore", "/bin/cache/\n")
+    write(f"{source}/bin/flutter")
+    h.git(source, "add", "-A")
+    h.git(source, "commit", "-qm", "one")
+    for v in ("3.0.0", "3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.9.0"):
+        h.git(h.root, "clone", "-q", source, f"{fvm}/{v}")
+        write(f"{fvm}/{v}/bin/cache/dart")
+    write(f"{fvm}/3.1.0/bin/flutter", "patched\n")
+    h.commit(f"{fvm}/3.2.0")
+    write(f"{fvm}/3.3.0/bin/flutter", "patched\n")
+    h.git(f"{fvm}/3.3.0", "stash", "-q")
+    write(f"{fvm}/3.4.0/.git/HEAD", "broken\n")
+    # nvm and pyenv are clones themselves, and what they install is inside.
+    for at, sign, versions in ((f"{nvm}", "bin/node", ("versions/node/v20.1.0", "versions/node/v22.1.0")), (pyenv, "bin/python3", ("versions/3.10.1", "versions/3.12.1"))):
+        h.git(h.root, "clone", "-q", source, at)
+        for v in versions:
+            write(f"{at}/{v}/{sign}")
+    # A folder of versions that somebody keeps in a repository, and one version that is a link there.
+    mine = f"{h.root}/dotfiles"
+    h.git(h.root, "init", "-q", mine)
+    for v in ("1.80.0", "1.90.0"):
+        write(f"{mine}/toolchains/{v}-aarch64-apple-darwin/bin/rustc")
+    os.makedirs(f"{h.home}/.rustup")
+    os.symlink(f"{mine}/toolchains", f"{h.home}/.rustup/toolchains")
+    write(f"{mine}/3.6.0/bin/flutter")
+    os.symlink(f"{mine}/3.6.0", f"{fvm}/3.6.0")
+    rust = f"cache:rust-versions:{h.home}/.rustup/toolchains/1.80.0-aarch64-apple-darwin"
+
+    found = h.scan()
+    for id, verdict, why in ((F("3.0.0"), "look", "No project"), (F("3.1.0"), "look", "Somebody changed it: git has 1 file"), (F("3.2.0"), "look", "commits that are nowhere else"), (F("3.3.0"), "look", "commits that are nowhere else"), (F("3.4.0"), "look", "Git couldn't say"), (F("3.9.0"), "stays", "newest"), (N("20.1.0"), "look", ""), (P("3.10.1"), "look", ""), (rust, "look", "")):
+        l = found.get(id, {"verdict": "nothing", "why": ""})
+        check(l["verdict"] == verdict and why in l["why"], f"scan: {id}: wanted {verdict} {why!r}, got {l['verdict']}: {l['why']}")
+    check("Somebody" not in found[F("3.0.0")]["why"] and "nowhere" not in found[F("3.0.0")]["why"], "one that nobody touched isn't said to be changed")
+    check(F("3.6.0") not in found, "a version that is a link isn't a find")
+
+    before = h.picture()
+    looked = lambda i: ("--looked", i, found[i]["why"] if i in found else "whatever")
+    ends = h.clean(*looked(rust), *looked(F("3.6.0")), *looked(F("3.4.0")), F("3.1.0"), code=1, where="sdks that stay")
+    h.expect(ends, rust, "refused", "git repository")
+    h.expect(ends, F("3.6.0"), "refused", "doesn't find")
+    h.expect(ends, F("3.4.0"), "refused", "having looked doesn't change that")
+    h.expect(ends, F("3.1.0"), "refused", "Look first: Somebody changed it")
+    # Patched after somebody looked.
+    write(f"{fvm}/3.5.0/bin/flutter", "patched\n")
+    h.expect(h.clean(*looked(F("3.5.0")), code=1), F("3.5.0"), "refused", "Look again, it isn't the reason you saw: Somebody changed it")
+    same(before, h.picture() | {f"{fvm}/3.5.0/bin/flutter": before[f"{fvm}/3.5.0/bin/flutter"]}, "sdks that stay")
+
+    goes = {F("3.0.0"): f"{fvm}/3.0.0", N("20.1.0"): f"{nvm}/versions/node/v20.1.0", P("3.10.1"): f"{pyenv}/versions/3.10.1"}
+    before = h.picture(*goes.values())
+    ends = h.clean(*[x for i in goes for x in looked(i)], code=0, where="sdks that go")
+    for id, path in goes.items():
+        h.expect(ends, id, "gone")
+        check(not there(path), f"{path} is gone")
+    same(before, h.picture(*goes.values()), "sdks that go")
+
+    # What couldn't be read may ask for any of them, and nobody can agree to that.
+    shut = write(f"{h.dev}/shut/.nvmrc", "20\n")
+    write(f"{nvm}/versions/node/v20.1.0/bin/node")
+    write(f"{pyenv}/versions/3.10.1/bin/python3")
+    for path, id in ((shut, N("20.1.0")), (os.path.dirname(shut), P("3.10.1")), (write(f"{nvm}/alias/mine", "22\n"), N("20.1.0"))):
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        os.chmod(path, 0)
+        l = h.scan()[id]
+        check(l["verdict"] == "look" and "couldn't be read" in l["why"], f"scan: {path} is closed: {l}")
+        end = h.expect(h.clean("--looked", id, l["why"], code=1, where=f"{path} is closed"), id, "refused", "couldn't be read")
+        check("having looked doesn't change that" in end["why"] and end["verdict"] == "", f"nobody can agree to it: {end}")
+        os.chmod(path, mode)
+        os.remove(path) if os.path.isfile(path) else shutil.rmtree(path)
+    check(there(f"{nvm}/versions/node/v20.1.0") and there(f"{pyenv}/versions/3.10.1"), "and they're still there")
+
+
 # ---- links, and folders that aren't what they seem -----------------------------------------------
 def deep(path, levels, each=lambda i, at: None):
     """A chain of folders longer than a path can be written."""
@@ -1094,7 +1173,7 @@ def scenario(f):
 
 
 began = time.time()
-threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, programs, interruptions, links, consent, moments, aftermath, titles)]
+threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, sdks, programs, interruptions, links, consent, moments, aftermath, titles)]
 for t in threads:
     t.start()
 for t in threads:

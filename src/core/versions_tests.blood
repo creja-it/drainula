@@ -128,6 +128,8 @@ test "verdicts on versions" {
     // Every reason, what would be lost first; and with a doubt nobody says that it's unused.
     assert judge_version(gradle, VersionFacts { lost: ["The link mine leads to it"], ..free_version() }) == look("The link mine leads to it; $UNUSED")
     assert judge_version(node, VersionFacts { lost: ["a"], doubts: ["b", "c"], ..free_version() }) == look("a; ${node.note}; b; c") && judge_version(gradle, VersionFacts { doubts: ["b"], ..free_version() }) == look("b")
+    let shut = judge_version(gradle, VersionFacts { doubts: ["b"], unread: ["c"], ..free_version() })
+    assert shut == look("b; c") && judge_version(gradle, VersionFacts { unread: ["c"], ..free_version() }) == look("c")
 }
 
 priv fn in_p(name: str, kind: std.sys.FileKind) -> str { version_file("/p", Entry { name: name.clone(), is_folder: kind is .Dir, is_file: kind is .File }) }

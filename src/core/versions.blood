@@ -178,6 +178,8 @@ pub enum Wants {
     At { path: str },
     /// It asks, and can't be made out.
     Unclear,
+    /// Somebody may ask, and where they'd say it couldn't be read.
+    Unread,
 }
 
 /// Asks for a name and nothing else.
@@ -189,7 +191,7 @@ pub fn by_name(name: str) -> Wants {
 /// Whether version `v`, whose folder or links are called `names`, may be one that `w` asks for.
 pub fn is_wanted(w: Wants, v: Version, names: Vec<str>, path: str) -> bool {
     match w {
-        .Nothing | .Unclear => false
+        .Nothing | .Unclear | .Unread => false
         .Some { name, maker, spans } => {
             if names.contains(name) || v.short == name { return true }
             if v.maker != maker || v.numbers.is_empty() { return false }
@@ -576,6 +578,8 @@ pub struct VersionFacts {
     pub lost: Vec<str> = []
     /// Why it isn't sure that nobody asks for it.
     pub doubts: Vec<str> = []
+    /// What couldn't be read. Nobody can agree to what isn't known, so `clean` leaves it.
+    pub unread: Vec<str> = []
 }
 
 pub const UNUSED: str = "No project in the folders Drainula looks at uses it"
@@ -587,11 +591,12 @@ pub fn judge_version(t: ToolFacts, f: VersionFacts) -> Judgement {
         if !f.needed.is_empty() { return stays(f.needed) }
     }
     if j.verdict is .Stays { return j }
-    if t.goes && j.verdict is .Goes && f.lost.is_empty() && f.doubts.is_empty() { return goes("$UNUSED. ${t.note}") }
+    if t.goes && j.verdict is .Goes && f.lost.is_empty() && f.doubts.is_empty() && f.unread.is_empty() { return goes("$UNUSED. ${t.note}") }
     let why: Vec<str> = []
     // With a doubt nobody knows that it's unused.
-    if f.doubts.is_empty() { why.push(if t.goes { UNUSED.clone() } else { "$UNUSED. ${t.note}" }) } else if !t.goes { why.push(t.note.clone()) }
+    if f.doubts.is_empty() && f.unread.is_empty() { why.push(if t.goes { UNUSED.clone() } else { "$UNUSED. ${t.note}" }) } else if !t.goes { why.push(t.note.clone()) }
     for d in f.doubts { why.push(d.clone()) }
+    for u in f.unread { why.push(u.clone()) }
     if j.verdict is .Look { why.push(j.why) }
     look_at_all(f.lost, why)
 }

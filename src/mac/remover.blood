@@ -89,11 +89,14 @@ pub fn stop_simulator(a: Around, l: Line) -> Ending needs { std.sys.Process } {
 
 /// Why emptying where a cache leads would take more than the cache, or "". The judgement has already
 /// refused the home, whole disks and folders with projects; here it's about one project alone.
-priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs { std.sys.Fs } {
+priv fn leads_astray(a: Around, l: Line, real: str) -> str needs { std.sys.Fs } {
     if is_too_wide(real, a.home, a.looks) { return "It leads to a folder that holds more than a cache" }
-    // A build folder is inside its project by nature, unless it's a link.
-    if l.id.starts_with(BUILD_ID) && !is_link { return "" }
-    let at = real.clone()
+    if is_there("$real/.git") is .None { return "It couldn't be looked into" }
+    // Without a link on the way it's just where it says: a build folder is inside its project by nature,
+    // and what nvm and pyenv install is inside their clones.
+    if real == l.place { return "" }
+    // An SDK may be a clone itself.
+    let at = if tool_of_id(l.id) is .Some(_) { folder_of(real) } else { real.clone() }
     // All the way up. Only the home and what it's in don't count: a home may be a repository, for the
     // settings its owner keeps, and all caches are in it.
     while at.len() > 1 && !is_inside(a.home, at) {
@@ -118,7 +121,7 @@ pub struct Way {
 priv fn read_way(a: Around, l: Line) -> Result<Way, str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return .Err("It isn't there any more") }
     let real = real_path_of(a, l.place)
-    let astray = leads_astray(a, l, real, is_link)
+    let astray = leads_astray(a, l, real)
     if !astray.is_empty() { return .Err(astray) }
     let .Some(spot) = Disk.look_up(real) else { return .Err(if is_link { "It's a link that leads nowhere" } else { "It couldn't be looked into" }) }
     let .Some(above) = Disk.look_up(folder_of(real)) else { return .Err("It couldn't be looked into") }

@@ -132,8 +132,8 @@ The projects are those in `look.folders` and in the folders of the agents, with 
 - A range, an alias or a channel protects every version it could mean, not only the one the tool would choose. So does a default.
 - Only two finished versions of the same maker and for the same machine can be told apart by age. A release candidate, a nightly, a channel or somebody's own build always stays.
 
-What may be about any version is a doubt, and with one all those of that tool that nothing keeps are `look`: a request that can't be made out, also when it's empty or only its beginning makes sense; an alias or a default that leads nowhere; anything that is there and couldn't be read, `look.folders` and the agents' folders included. Only what isn't there counts as nothing.
-Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, and how many global npm packages would go.
+What may be about any version is a doubt, and with one all those of that tool that nothing keeps are `look`: a request that can't be made out, also when it's empty or only its beginning makes sense; an alias or a default that leads nowhere; anything that is there and couldn't be read, `look.folders` and the agents' folders included. What couldn't be read isn't something to agree to: `clean` leaves the version, `--looked` or not. Only what isn't there counts as nothing.
+Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, how many global npm packages would go, and for a version that is a clone, as FVM's are, the files somebody changed in it and the commits, stashed ones too, that are nowhere else.
 `clean` walks again for each version: a project may have begun to ask for it after the scan.
 
 ## Configuration
@@ -209,7 +209,7 @@ Worktrees, build folders and caches are judged twice. After the first judgement 
   From before the second judgement to the end `clean` holds the lock git takes to move `HEAD` (`HEAD.lock` in git's folder for the worktree, `reftable/tables.list.lock` when refs are in tables): nobody can commit or change branch in it meanwhile. Killed right there, `clean` leaves the lock behind; git then names the file, and it has to be deleted by hand.
   An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
 - **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on. It's done by folder handles, from `/` down, so a link put in the way leads nowhere. Folders closed to writing are opened to their owner. What can't be removed is counted and said, and the rest goes.
-  A cache is refused when it's in a git repository (but for a build folder that isn't a link), looking all the way up from where it really is to the home or to `/`: it would be somebody's project. So is a whole disk, and a link that leads nowhere.
+  A cache that a link leads to, itself or a folder above it, is refused when it's in a git repository, looking all the way up from where it really is to the home or to `/`: it would be somebody's project. For a version of a tool the look starts from the folder above, as the version may be a clone itself. Without a link on the way nothing is looked for: build folders are inside their projects, and what nvm and pyenv install is inside their clones. So is a whole disk, and a link that leads nowhere.
 
 What git ignores in a worktree goes without git looking at it. So an ignored file made in the moment between the judgement and the removal goes too: it's the one thing nothing checks twice.
 

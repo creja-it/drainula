@@ -227,9 +227,11 @@ finally:
 
 expect("plain", got["plain"])
 g = got["unclear"]
-for tool, v, who in [("gradle", "gradle-7.0-bin", "web asks"), ("rust", "1.70.0" + ARM, "app asks"), ("node", "v18.1.0", "app asks"), ("ndk", "26.0.1", "web asks")]:
+for tool, v, who in [("gradle", "gradle-7.0-bin", "web asks"), ("node", "v18.1.0", "app asks"), ("ndk", "26.0.1", "web asks")]:
     l = g(tool, v)
     check(l["verdict"] == "look" and unclear(who)[1] in l["why"], f"unclear: {tool} {v}: {l['verdict']}: {l['why']}")
+l = g("rust", "1.70.0" + ARM)
+check(l["verdict"] == "look" and "A file of app couldn't be read" in l["why"], f"unclear: a closed file: {l}")
 check(not any(g(t, v)["verdict"] == "goes" for t in ("gradle", "rust") for v in WANTED[t][1]), "unclear: nothing goes")
 check(all(g(t, v)["verdict"] == "stays" for t, (_, vs) in WANTED.items() for v, w in vs.items() if w[0] == "stays" and not (t, v) == ("rust", "1.72.1" + ARM)), "unclear: what is used still stays")
 closed = ("look", "1 folder couldn't be read")

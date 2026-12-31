@@ -9,6 +9,7 @@ test ".git files" {
     assert read_git_file("gitdir: /r/.git/modules/worktrees/lib", "/r/worktrees/lib") == .Submodule
     assert read_git_file("gitdir: /d/modules/api/.git/worktrees/x", "/w/x") == .Worktree("/d/modules/api/.git/worktrees/x")
     assert read_git_file("gitdir: ./.bare", "/r/api") == .Main("/r/api/.bare")
+    assert read_git_file("gitdir: /r/.git/worktrees/x \r\n", "/w/x ") == .Worktree("/r/.git/worktrees/x ") && read_git_file("gitdir: /r/a \n", "/w") == .Main("/r/a ")
     assert read_git_file("", "/w") == .Unreadable && read_git_file("hello", "/w") == .Unreadable
 }
 

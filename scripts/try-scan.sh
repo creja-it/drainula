@@ -43,6 +43,10 @@ for n in pushed unpushed locked merging rebasing bisecting generated lockfile tr
   assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
+# Git's own folder for it ends with a space too, as older gits call it.
+wt "space at the end " space-at-the-end; S="$DEV/api/.git/worktrees"
+g=$(sed 's/^gitdir: //' "$W/space at the end /.git"); [ "$g" = "$S/space at the end " ] || mv "$g" "$S/space at the end "
+printf 'gitdir: %s\n' "$S/space at the end " > "$W/space at the end /.git"
 wt dev-foo dev/foo; lonely "$W/dev-foo"
 lonely "$W/unpushed"
 wt merged; lonely "$W/merged"; git -C "$DEV/api" merge -q merged
@@ -130,6 +134,8 @@ for p in "" "Pkg [1] è/"; do
   git -C "$DEV/$d" add -f "${p}Build/x"; mv "$DEV/$d/${p}Build" "$DEV/$d/${p}b"; mv "$DEV/$d/${p}b" "$DEV/$d/${p}build"
 done
 mv "$DEV/app-case-inside/Pkg [1] è" "$DEV/app-case-inside/p"; mv "$DEV/app-case-inside/p" "$DEV/app-case-inside/pkg [1] è"
+project app-unplugged "build
+"; ln -s "$T/unplugged/build" "$DEV/app-unplugged/build"
 project app-seen ""; big "$DEV/app-seen/build"
 project app-busy; big "$DEV/app-busy/build"; mkdir "$DEV/app-busy/lib"
 project app-routine-1; big "$DEV/app-routine-1/build"
@@ -142,6 +148,7 @@ echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gr
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
 ln -s "$T/moved/DerivedData" "$L/Developer/Xcode/DerivedData"
 ln -s "$HOME" "$L/Caches/Homebrew"
+ln -s "$T/unplugged/swiftpm" "$L/Caches/org.swift.swiftpm"
 # Sizes as `du` tells them: a file with two names counts once, one with holes for what it takes, a link
 # inside isn't followed, and a closed folder makes the size a part of the whole.
 G="$HOME/.gradle/caches"; mkdir -p "$G/a/b/c" "$G/empty" "$HOME/.npm/_cacache/closed"
@@ -244,6 +251,9 @@ wait
 # A git that knows everything but which commits are nowhere else.
 mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* && " $* " != *" --exec-path "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
 PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
+# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one.
+mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
+PATH="$T/own-group:$PATH" "$BIN" scan --json > "$OUT/own-group"
 /usr/bin/sqlite3 "$DB" "ALTER TABLE orchestration_v2_projection_runtime_requests RENAME COLUMN status TO state"
 "$BIN" scan --json > "$OUT/t3-changed"
 rm -f "$DB"*; echo "not a database" > "$DB"; "$BIN" scan --json > "$OUT/t3-garbage"
@@ -273,7 +283,7 @@ def expect(f, id, verdict, why="", where="whole"):
 lines = load("whole"); f = finds(lines)
 REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: 1"
 trees = {
-    "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"),
+    "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"), "space at the end ": ("goes", "on the remote"),
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
     "unpushed": ("stays", "1 commit is"), "dev-foo": ("stays", "1 commit is"), "detached-lonely": ("stays", "1 commit is"),
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
@@ -307,6 +317,7 @@ for id, verdict, why in [
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
     ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),
+    ("project-builds:" + D + "app-unplugged/build", None, ""), ("swiftpm", "stays", "isn't there"),
     ("project-builds:" + D + "app-busy/build", "stays", "program"), ("project-builds:" + D + "app-routine-1/build", "stays", "configuration"),
 ]: 
     # A build of somebody else's on this Mac makes them stay, and it would be right.
@@ -358,7 +369,9 @@ check(not any(l["verdict"] == "goes" for l in g.values()), "no-lsof: nothing goe
 g = other("no-git", "Git couldn't list"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), "no-git: no worktree goes"); expect(g, pushed, "stays", "couldn't", "no-git")
 found = [l for i, l in g.items() if "/tables-trees/" in i]; check(found and all(l["verdict"] == "stays" and "which branch" in l["why"] for l in found), "no-git: a branch only git knows is unknown")
 g = other("half-git", ""); expect(g, "worktree:" + W + "left-one", "stays", "left commits behind", "half-git"); expect(g, pushed, "goes", "", "half-git")
+expect(other("own-group", ""), pushed, "goes", "", "own-group")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")
+expect(g, program("server")["id"], "look", "serve a page; launchd couldn't say", "no-launchctl")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")
 print(f"scan: {checks} checks, {bad} failed")

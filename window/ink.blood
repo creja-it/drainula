@@ -112,7 +112,41 @@ pub fn span_at(outline: Vec<Point>, x: f64) -> (f64, f64) {
     (top, bottom)
 }
 
-/// Where the surface is for a flask filled to `level`, from 0 to 1, with a small wave.
-pub fn surface_at(x: f64, level: f64) -> f64 {
-    FLASK_BOTTOM - (FLASK_BOTTOM - FLASK_TOP - 34.0) * level + 2.6 * std.f64.sin(x / 11.0) + 1.2 * std.f64.sin(x / 5.0 + 1.0)
+/// Where the surface is for a flask filled to `level`, from 0 to 1, with a small wave. `sway` is how much of
+/// a sway is still to come: it goes round once for each whole one, swells in the middle and tips to a side and
+/// then to the other. At any whole number it's the same still wave, so that one more never makes it jump.
+pub fn surface_at(x: f64, level: f64, sway: f64) -> f64 {
+    let turn = sway * 2.0 * PI
+    let swell = std.f64.sin(sway * PI)
+    let rough = 1.0 + 1.3 * swell * swell
+    let tip = -5.5 * std.f64.sin(turn) * (x - 75.0) / 59.0
+    FLASK_BOTTOM - (FLASK_BOTTOM - FLASK_TOP - 34.0) * level + rough * (2.6 * std.f64.sin(x / 11.0 + turn) + 1.2 * std.f64.sin(x / 5.0 + 1.0 + 2.0 * turn)) + tip
 }
+priv const PI: f64 = 3.141592653589793
+
+/// The part of a stroke through `points` drawn when it's `done`, from 0 to 1: a quad for each straight piece,
+/// thinner at its ends as a brush leaves it.
+pub fn stroke(points: [Point], done: f64, thick: f64) -> Vec<Vec<Point>> {
+    let long = 0.0
+    for i in 1..points.len { long += far(points[i - 1], points[i]) }
+    let left = long * done
+    let out: Vec<Vec<Point>> = []
+    for i in 1..points.len {
+        let (a, b) = (points[i - 1], points[i])
+        let len = far(a, b)
+        if left <= 0.0 || len == 0.0 { break }
+        let t = std.num.min(left / len, 1.0)
+        let (dx, dy) = ((b.x - a.x) / len, (b.y - a.y) / len)
+        let end = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+        let near = thick * (if i == 1 { 0.35 } else { 0.5 })
+        let tip = thick * (if i + 1 == points.len { 0.3 } else { 0.5 })
+        out.push([
+            Point { x: a.x - dy * near, y: a.y + dx * near }, Point { x: end.x - dy * tip, y: end.y + dx * tip }
+            Point { x: end.x + dy * tip, y: end.y - dx * tip }, Point { x: a.x + dy * near, y: a.y - dx * near }
+        ])
+        left -= len
+    }
+    out
+}
+
+priv fn far(a: Point, b: Point) -> f64 { std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)) }

@@ -6,6 +6,12 @@ priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProces
 /// What is running and where it writes.
 priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, printed: str = "" }
 
+/// How long the pointer stays on something before it's said what it is.
+priv const HINT_MS: i64 = 550
+
+/// Reduce Motion, in System Settings. The toolkit doesn't ask by itself.
+priv fn wants_stillness() -> bool needs { std.sys.Process } { (attempt("/usr/bin/defaults", ["read", "com.apple.universalaccess", "reduceMotion"]) ?? "").trim() == "1" }
+
 /// How long a slider must be still before its value is saved.
 priv const STILL_MS: i64 = 450
 
@@ -17,24 +23,27 @@ pub fn main() -> u8 {
         look(mut s, mut w)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
-        let spec = ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.Size { w: 860.0, h: 640.0 }, min: .Some(ui.Size { w: 760.0, h: 560.0 }) }
-            capacity: 1024
-        }
+        s.still = wants_stillness()
         let reached = ui.Id.none()
         while r.next(
             mut s,
             { s, mut shell =>
-                shell.window_with(ui.app.MAIN, "Drainula", spec)
+                shell.window_with(ui.app.MAIN, "Drainula", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.Size { w: 860.0, h: 640.0 }, min: .Some(ui.Size { w: 760.0, h: 560.0 }) }
+                    motion: if s.still { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+                    capacity: 1024
+                })
                 shell.on_change({ i => .Front(i.focused) })
                 if s.looking() || s.busy is .Some(_) { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+                if s.hint.waits() { shell.every("hint", std.time.millis(HINT_MS), .Hinted) }
             },
             { _w, s, mut v => draw(s, mut v) },
-            { mut s, move msg, mut cmds => update(mut s, mut w, msg, mut cmds) },
+            { mut s, move msg, mut cmds => update(mut s, mut w, reached, msg, mut cmds) },
         ) {
             let .Some(slot) = r.find_slot(ui.app.MAIN) else { continue }
             if r.take_slot(slot) is .Some(open) {
-                if follow(mut open.session.scene, mut s, mut reached) { open.session.invalidate() }
+                let scrolled = follow(mut open.session.scene, mut s, mut reached)
+                if notice(open.session.scene, mut s) || scrolled { open.session.invalidate() }
                 r.restore_slot(slot, move open)
             }
         }
@@ -47,11 +56,21 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn update(mut s: State, mut w: Work, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let draining = s.drain.running()
     s.clock = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
     match msg {
-        .Beat => listen(mut s, mut w)
+        .Beat => {
+            let was = s.wet()
+            listen(mut s, mut w)
+            s.feel(was)
+        }
+        .Front(on) => {
+            // Changed in System Settings, it's seen when the person comes back from there.
+            if on { s.still = wants_stillness() }
+            s.change(msg)
+        }
+        .Step(rows) => if s.step_to(reached, rows) is .Some(id) { cmds.focus(id) }
         .Look => if !s.drain.running() { s.sheet = .None; s.halfway = .None; look(mut s, mut w) }
         .StopLook => { end_scan(mut w); s.change(msg) }
         .Leave => { w.errand = .None; s.change(msg) }

@@ -31,7 +31,7 @@ pub fn sum_text(sum: Sum, memory: bool) -> str {
 /// While the scan is on, what isn't measured yet will be.
 pub fn State.sum_so_far(s: State, sum: Sum, memory: bool) -> str { if s.looking() && !s.again && sum.bytes == 0 && sum.unknown > 0 { "measuring…" } else { sum_text(sum, memory) } }
 
-pub fn State.not_measured(s: State, sum: Sum) -> str { if sum.unknown > 0 && sum.bytes > 0 && !s.looking() { "${sum.unknown} not measured" } else { "" } }
+pub fn State.not_measured(s: State, sum: Sum) -> str { if sum.unknown > 0 && sum.bytes > 0 && (!s.looking() || s.again) { "${sum.unknown} not measured" } else { "" } }
 
 pub fn verdict_text(v: drainula.Verdict) -> str { match v { .Goes => "Can go", .Look => "Look first", .Stays => "Stays" } }
 
@@ -42,7 +42,7 @@ pub struct Status { stamp: str = "", text: str = "", more: bool = false }
 pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
     let missing = s.now.warnings.len() + (if s.now.garbled > 0 { 1 } else { 0 })
     if s.looking() {
-        let doing = if s.scan_silent() { "Nothing new for a while. Big folders take long, and you can stop." } else if s.step.is_empty() { "Looking…" } else { "${short(s.step, 60)}…" }
+        let doing = if s.scan_silent() { "Nothing new for a while. Big folders take long, and you can stop." } else if s.to_measure() is .Some(left) { "Measuring what it found: $left to go." } else if s.step.is_empty() { "Looking…" } else { "${short(s.step, 60)}…" }
         return Status { stamp: if s.again { "LOOKING AGAIN" } else { "" }, text: if s.again { "This is from before. $doing" } else { doing } }
     }
     if s.scan is .Cut { .. } {
@@ -61,6 +61,28 @@ pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
     if can.count > 0 && s.ticked(only).count == 0 { return Status { text: "Nothing is ticked, so there's nothing to drain." } }
     Status { text: usual.clone() }
 }
+
+/// How many finds have no size yet, once the first of them has one.
+priv fn State.to_measure(s: State) -> Option<u64> {
+    let left: u64 = 0
+    let done: u64 = 0
+    for f in if s.again { s.next.finds } else { s.now.finds } {
+        if f.kind is .Running { continue }
+        if f.size is .Waiting { left += 1 } else { done += 1 }
+    }
+    if left > 0 && done > 0 { .Some(left) } else { .None }
+}
+
+/// Why nothing can be drained now.
+pub fn why_not(s: State, only: Option<Kind>) -> str {
+    if s.looking() { return "Not while it looks: half a list isn't enough to choose from." }
+    if s.drain.running() { return "It's draining already." }
+    let can = s.sum { f => !(f.verdict is .Stays) && (if only is .Some(k) { k == f.kind } else { true }) }
+    if can.count > 0 { "Nothing is ticked." } else { "There's nothing here that can go." }
+}
+
+/// A reason as a sentence of its own: some begin with a small letter.
+pub fn sentence(s: str) -> str { if !s.is_empty() && s.byte(0) >= 'a' && s.byte(0) <= 'z' { ended("${s[0..1].upper()}${s[1..s.len()]}") } else { ended(s) } }
 
 /// With a full stop, which reasons don't always have.
 pub fn ended(s: str) -> str { if s.is_empty() || s.ends_with(".") || s.ends_with("…") { s.clone() } else { "$s." } }

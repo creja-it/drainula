@@ -16,6 +16,8 @@ pub struct Find {
     bytes: u64 = 0
     size: Size = .Waiting
     ticked: bool = false
+    /// Its place among those that were heard of together.
+    turn: u64 = 0
 }
 
 @derive(Copy, Eq) pub enum Size { Waiting, Known, Unknown }
@@ -162,14 +164,45 @@ pub struct State {
     clock: u64 = 0
     /// Pages to turn, down or up, as soon as the window can.
     turned: i64 = 0
+    /// How many times the liquid was stirred, and drops fell in it. Only the change is seen.
+    stirs: u64 = 0
+    drops: u64 = 0
+    /// Beats since the last time, whether there's a reason for another, and how much came in meanwhile.
+    calm: u64 = 0
+    stirring: bool = false
+    owed: u64 = 0
+    /// Finds heard of since the last beat.
+    together: u64 = 0
+    /// The setting that was just saved, as in `KEYS`: it's said next to it.
+    marked: Option<u64> = .None
+    hint: Hint = Hint {}
+    /// Whoever sits here asked for things not to move.
+    still: bool = false
+    /// What the keyboard is on, when that has to be seen.
+    ring: Option<ui.Rect> = .None
     errands: Vec<Errand> = []
     busy: Option<Errand> = .None
     /// For showing places the short way.
     home: str = ""
 }
 
+/// What is said of the control under the pointer, or under the keyboard, when it stays there a little.
+pub struct Hint {
+    on: ui.Id = ui.NO_KEY
+    text: str = ""
+    /// Its time has come.
+    due: bool = false
+    /// Where the control is; until then nothing is shown.
+    at: Option<ui.Rect> = .None
+}
+
 pub enum Msg {
     Go(Page)
+    /// Rows down, or up, for the keyboard.
+    Step(i64)
+    /// Something that can't be pressed was pressed: it says why.
+    Why
+    Hinted
     /// Pages down, or up, in what is on screen.
     Turn(i64)
     Beat
@@ -240,12 +273,16 @@ pub fn State.take(mut s: State, line: drainula.Line) {
             s.now.settle()
             s.again = false
             s.whole = true
+            // Nothing to drink: the last drop falls in an empty flask.
+            if s.wet() == 0 { s.drops += 1 }
         }
         _ => {
             if line.t == "disk" && s.sheet is .Drain && s.drain.over { s.drain.after = line.bytes }
             // Free space isn't a find: the old number is wrong as soon as something went.
             if line.t == "disk" { s.now.free = line.bytes; s.now.total = line.total }
-            if s.again { s.next.take(line, s.spared) } else { s.now.take(line, s.spared) }
+            if s.again { s.next.take(line, s.spared); return }
+            s.now.take(line, s.spared)
+            if line.t == "found" && s.now.index_of(line.id) is .Some(i) { s.now.finds[i].turn = s.together; s.together += 1 }
         }
     }
 }
@@ -321,6 +358,8 @@ priv const QUIET: u64 = 170
 priv const SMALL_QUIET: u64 = 85
 
 pub fn State.beat(mut s: State) {
+    s.calm += 1
+    s.together = 0
     s.scan_quiet = if s.looking() { s.scan_quiet + 1 } else { 0 }
     s.errand_quiet = if s.busy is .Some(_) { s.errand_quiet + 1 } else { 0 }
 }
@@ -357,13 +396,47 @@ pub fn State.can_go(s: State) -> Sum { s.sum { f => f.verdict is .Goes && !(f.ki
 
 pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes, std.num.max(s.now.total, s.now.free)) }
 
+/// What is in the flask: everything ticked that would leave the disk.
+pub fn State.wet(s: State) -> u64 { s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes }
+
 /// How full the flask is: how much of the space there would be afterwards is still to be drunk.
 pub fn State.level(s: State) -> f64 {
-    let can = s.can_go().bytes
+    let can = s.wet()
     if can == 0 { return 0.0 }
     // While it's measured again after a drain, the space there was before it is near enough.
     let free = if s.now.free > 0 { s.now.free } else { s.drain.before }
     std.num.clamp(can.to_f64() / (can + free).to_f64(), 0.07, 1.0)
+}
+
+/// How much of what can go in a list is ticked, for the small flask next to its button.
+pub fn State.poured(s: State, kind: Kind) -> f64 {
+    let (goes, ticked) = (s.of(kind, .Goes), s.ticked(.Some(kind)))
+    if ticked.count == 0 { return 0.0 }
+    let (part, all) = if ticked.bytes > 0 { (ticked.bytes, goes.bytes) } else { (ticked.count, goes.count) }
+    std.num.max(part.to_f64() / std.num.max(part, all).to_f64(), 0.12) * 0.9
+}
+
+// The liquid. It never moves by itself: each stir and each drop is something that happened.
+
+/// A drop falls for this much at once.
+priv const BIG: u64 = 1_000_000_000
+/// Beats a sway takes to be seen: another one before that is only haste.
+priv const CALM: u64 = 7
+
+/// After something changed what is in the flask, which held `was`.
+pub fn State.feel(mut s: State, was: u64) {
+    let now = s.wet()
+    if now == was && !s.stirring { return }
+    if now > was { s.owed += now - was }
+    s.stirring = true
+    let hurried = s.calm < CALM && (s.looking() || s.drain.running())
+    if hurried { return }
+    s.stirs += 1
+    // Nothing falls in while it's being emptied.
+    if s.owed >= BIG && !s.drain.running() { s.drops += 1 }
+    s.owed = 0
+    s.calm = 0
+    s.stirring = false
 }
 
 // Choosing
@@ -474,6 +547,33 @@ pub fn Drain.kept(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.item
 
 pub fn Drain.partly(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Partly { .. }] }
 
+/// How much of it is still there, from 1 to 0, as heavy as it is. Programs hold no disk, so they weigh little;
+/// what couldn't be measured, and everything when nothing is known, weighs the same.
+pub fn Drain.left(d: Drain) -> f64 {
+    let disk: u64 = 0
+    for i in d.items { if !(i.kind is .Running) { disk += i.bytes } }
+    let light = std.num.max(disk / 50, 1)
+    let all: u64 = 0
+    let left: u64 = 0
+    for i in d.items {
+        let heavy = if i.kind is .Running || i.bytes == 0 { light } else { i.bytes }
+        all += heavy
+        left += match i.end { .Gone => 0, .Partly { .. } => heavy - std.num.min(i.came, heavy), _ => heavy }
+    }
+    if all == 0 { 0.0 } else { left.to_f64() / all.to_f64() }
+}
+
+/// The few to show while it works: the last that couldn't go stay where they were, above the one it's on.
+pub fn Drain.near(d: Drain, most: u64) -> Vec<u64> {
+    let at = std.num.min(d.at, d.items.len())
+    let past = [i for i in 0..at if d.items[i].end is .Kept { .. } | .Partly { .. }]
+    let room = std.num.max(most - std.num.min(d.items.len() - at, most), most / 2)
+    let from = past.len() - std.num.min(past.len(), room)
+    let out = past.slice(from, past.len())
+    for i in at..d.items.len() { if out.len() < most { out.push(i) } }
+    out
+}
+
 pub fn Drain.running(d: Drain) -> bool { !d.items.is_empty() && !d.over }
 
 // Errands
@@ -515,6 +615,7 @@ pub fn State.next_errand(mut s: State) -> Option<Vec<str>> {
 /// What the errand that is out prints while it works.
 pub fn State.errand_says(mut s: State, text: str) {
     s.errand_quiet = 0
+    if s.busy is .Some(.Clean { .. }) { s.stirring = true }
     if s.busy is .Some(.Clean { .. }) && drainula.read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
 }
 
@@ -550,6 +651,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
                 s.saved = true
                 s.elsewhere = false
                 s.wrong[at] = ""
+                s.marked = .Some(at)
                 s.touched.push(key.clone())
                 // Only now: refused, it's still there to be corrected.
                 if op == "add" && at < 3 && s.drafts[at].trim() == value { s.drafts[at] = "" }
@@ -558,6 +660,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
                 let key_first = "$key: "
                 s.wrong[at] = if why.is_empty() { "Drainula didn't say why." } else if why.starts_with(key_first) { why[key_first.len()..why.len()].clone() } else { why }
                 s.saved = false
+                s.marked = .None
                 // Back to what is saved.
                 if at > 3 { s.slides[at - 4] = .None }
             }
@@ -636,6 +739,16 @@ priv fn said_why(printed: str) -> str {
 pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
 pub fn number_of(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
 
+/// The finds of a list from top to bottom: the first time as they come, then those that can go before the others.
+pub fn State.listed(s: State, kind: Kind) -> Vec<str> {
+    if s.looking() && !s.again { return [f.id.clone() for f in s.now.finds if f.kind == kind] }
+    let out: Vec<str> = []
+    for verdict in [drainula.Verdict.Goes, drainula.Verdict.Look, drainula.Verdict.Stays] {
+        for f in s.now.finds { if f.kind == kind && f.verdict == verdict { out.push(f.id.clone()) } }
+    }
+    out
+}
+
 // Everything that needs nothing but the state
 
 pub fn State.change(mut s: State, msg: Msg) {
@@ -643,6 +756,8 @@ pub fn State.change(mut s: State, msg: Msg) {
         .Go(page) => {
             s.page = page
             s.notice = ""
+            s.halfway = .None
+            s.marked = .None
             s.elsewhere = false
             s.saved = false
             // The file may have been changed by hand meanwhile.
@@ -657,13 +772,19 @@ pub fn State.change(mut s: State, msg: Msg) {
         .StopLook => s.stop_look()
         .Leave => s.leave()
         .Details => if s.sheet is .None { s.sheet = .Details }
-        .Tick(id) => s.tick(id)
+        .Tick(id) => {
+            let was = s.wet()
+            s.tick(id)
+            s.feel(was)
+        }
+        .Why => s.hint.due = true
+        .Hinted => s.hint.due = true
         .Ask(only) => if s.can_drain(only) { s.sheet = .Ask { only } }
         .Drain => if s.sheet is .Ask { only } { s.start_drain(only) }
         .Stop => s.drain.stopping = true
         .Close => if !s.drain.running() { s.sheet = .None }
         .Back(n) => s.bring_back(n)
-        .Draft { field, text } => { s.drafts[field] = text.clone(); s.wrong[field] = "" }
+        .Draft { field, text } => { s.drafts[field] = text.clone(); s.wrong[field] = ""; s.marked = .None }
         .Add(field) => {
             let value = s.drafts[field].trim().clone()
             if value.is_empty() || s.saving() { return }
@@ -671,7 +792,7 @@ pub fn State.change(mut s: State, msg: Msg) {
         }
         .Remove { key, value } => s.errands.push(.Change { op: "remove", key: key.clone(), value: value.clone() })
         .Cache { name, keep } => s.errands.push(.Change { op: if keep { "add" } else { "remove" }, key: "keep.caches", value: name.clone() })
-        .Slide { which, value } => { s.slides[which] = .Some(value); s.slide_turn += 1; s.wrong[which + 4] = "" }
+        .Slide { which, value } => { s.slides[which] = .Some(value); s.slide_turn += 1; s.wrong[which + 4] = ""; s.marked = .None }
         // Only once the slider is still: each value would be a run of its own.
         .Slid(turn) => {
             if turn != s.slide_turn { return }
@@ -680,7 +801,7 @@ pub fn State.change(mut s: State, msg: Msg) {
                 if s.slides[i] is .Some(value) { s.errands.push(.Change { op: "set", key: WAITS[i].clone(), value: "$value" }) }
             }
         }
-        .Beat | .Look | .OpenFile | .Show(_) => {}
+        .Beat | .Look | .OpenFile | .Show(_) | .Step(_) => {}
     }
 }
 

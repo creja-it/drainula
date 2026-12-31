@@ -5,14 +5,15 @@ namespace drainula.window
 pub fn first_answer() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper").child("answers").child("no").child("press") }
 
 pub fn sheet(s: State, mut v: ui.View<Msg>) {
-    let shade = v.style(ui.Style { overlay: true, bg: .Some(PAPER.with_alpha(0.78)) })
+    // Closed, it's gone at once: only the shade takes its time to lift.
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(PAPER.with_alpha(0.78)), fade_enter: true, fade_exit: true, snap_children: true, transition: .Curve(motion.SWIFT.enter) })
     v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
         if !s.drain.running() { v.key(.Escape, ui.Mods {}, .Close) }
         v.col("middle", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
-            let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), pad: ui.Insets.all(26.0) })
-            v.col("paper", ui.Box { w: .Fixed { pt: 560.0 }, gap: 14.0, style: paper }) { mut v =>
+            let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), pad: ui.Insets.all(PAD.to_f32()), animate: true, transition: .Curve(ENTER.enter) })
+            v.col("paper", ui.Box { w: .Fixed { pt: WIDE.to_f32() }, gap: 16.0, style: paper }) { mut v =>
                 v.describe_dialog()
-                torn(mut v, 560.0, 26.0)
+                torn(mut v, WIDE, PAD)
                 match s.sheet {
                     .None => {}
                     .Ask { only } => ask(s, only, mut v)
@@ -23,6 +24,9 @@ pub fn sheet(s: State, mut v: ui.View<Msg>) {
         }
     }
 }
+
+priv const WIDE: f64 = 560.0
+priv const PAD: f64 = 24.0
 
 /// A height that cuts a row in its middle: a list that ends exactly between two of them looks finished.
 priv fn mid_row(tall: u64) -> u64 { if tall < 128 { tall } else { 36 + (tall - 36 - 24) / 46 * 46 + 24 } }
@@ -61,33 +65,75 @@ priv fn answers(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
     v.row("answers", ui.Box { gap: 10.0, justify: .End, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
 }
 
+/// How much came free: the same number while it works and when it's over, so that it grows with the work.
+priv fn amount(s: State, mut v: ui.View<Msg>) {
+    let d = s.drain
+    let (disk, memory) = (d.gone(true), d.gone(false))
+    let only_programs = d.items.find_index({ i => !(i.kind is .Running) }) is .None
+    let some = disk.count + memory.count > 0 || disk.bytes > 0
+    let big = if d.over && !some { "Nothing went" } else if only_programs { kind_count(.Running, memory.count) } else if d.over && disk.bytes == 0 { "${disk.count + memory.count} gone" } else if disk.bytes == 0 { "0 MB" } else { drainula.size_text(disk.bytes) }
+    // Kept here also before the end: a stamp comes down only if it was up.
+    let down = turning(mut v, "landed", d.over && some, LAND)
+    v.row("amount", ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
+        rolled(mut v, "big", big, 32.0, ui.FACE_BOLD, BONE)
+        v.describe_heading()
+        if !d.over { words(mut v, "so-far", if only_programs { "quit so far" } else { "drained so far" }, 13.5, DIM) }
+        else if some { stamp(mut v, "stamp", if only_programs { "QUIT" } else { "DRAINED" }, 15.0, INK, LIT, 5, down) }
+        if !d.over && d.at < d.items.len() { rolled(mut v, "count", "${d.at + 1} of ${d.items.len()}", 12.5, ui.FACE_MONO, DIM) }
+    }
+}
+
+/// How many things are listed while it works, and how tall each one is.
+priv const NEAR: u64 = 5
+priv const NEAR_H: f32 = 44.0
+
 priv fn going(s: State, mut v: ui.View<Msg>) {
     let d = s.drain
-    let all = d.items.len()
-    title(mut v, if d.stopping { "Stopping…" } else { "Draining" })
-    if d.at < all {
-        let item = d.items[d.at]
-        words(mut v, "now", "${d.at + 1} of $all · ${short(item.name, 58)}", 13.5, BONE)
-        v.describe_live_polite()
-        words(mut v, "step", if d.stopping { "It finishes this one, and leaves the others." } else if s.errand_silent() { "This one is taking long. It goes on also if you stop waiting." } else if d.step.is_empty() { "Checking it again…" } else { short(d.step, 80) }, 12.5, DIM)
+    let near = d.near(NEAR)
+    amount(s, mut v)
+    v.row("work", ui.Box { h: .Fixed { pt: std.num.max(std.num.min(d.items.len(), NEAR), 4).to_f32() * NEAR_H }, gap: 24.0, align: .Center }) { mut v =>
+        let left = d.left()
+        flask(mut v, "flask", Flask { level: left * 0.9, stirs: s.stirs, scale: 0.8, glass: 2.4 }, "A flask with ${(left * 100.0 + 0.5).to_i64()} percent of what was ticked still in it.")
+        v.col("items", ui.Box { h: .Fill }) { mut v =>
+            for i in near { item_row(s, i, mut v) }
+        }
     }
-    let done = v.spring("done", d.at.to_f32() / all.to_f32(), motion.SETTLE)
-    v.row("bar", ui.Box { h: .Fixed { pt: 6.0 } }) { mut v =>
-        v.decorative()
-        let full = v.style(ui.Style { bg: .Some(INK) })
-        let empty = v.style(ui.Style { bg: .Some(LINE) })
-        v.rect("full", ui.Box { w: .Fixed { pt: 508.0 * std.num.clamp(done, 0.0, 1.0) }, h: .Fill, style: full })
-        v.rect("empty", ui.Box { h: .Fill, style: empty })
-    }
-    let kept = d.kept().len()
-    let partly = d.partly().len()
-    let so_far: Vec<str> = []
-    if kept > 0 { so_far.push("$kept couldn't go so far.") }
-    if partly > 0 { so_far.push("$partly went only in part.") }
-    if !so_far.is_empty() { words(mut v, "kept", std.text.join(so_far, " "), 12.5, DIM) }
+    let above: u64 = 0
+    for i in d.kept() { if !near.contains(i) { above += 1 } }
+    for i in d.partly() { if !near.contains(i) { above += 1 } }
+    let note = if d.stopping { "It finishes this one, and leaves the others." }
+        else if s.errand_silent() { "This one is taking long. It goes on also if you stop waiting." }
+        else if above > 0 { "${many(above, "more couldn't go", "more couldn't go")}. All of them are told at the end, with why." } else { "" }
+    v.row("note", ui.Box { h: .Fixed { pt: 16.0 }, align: .Center }) { mut v => words(mut v, "text", note, 12.5, DIM) }
+    v.describe_live_polite()
     answers(mut v) { mut v =>
         if s.errand_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) }
-        button(mut v, "stop", "Stop after this one", press_if(!d.stopping, .Plain), .Stop)
+        button(mut v, "stop", if d.stopping { "Stopping…" } else { "Stop after this one" }, press_if(!d.stopping, .Plain), .Stop)
+    }
+}
+
+/// One that goes leaves, and the others come up in its place. One that can't stays, with the reason under it.
+priv fn item_row(s: State, i: u64, mut v: ui.View<Msg>) {
+    let d = s.drain
+    let item = d.items[i]
+    let now = i == d.at
+    let (why, color) = match item.end {
+        .Kept { why } => (why.clone(), EMBER)
+        .Partly { why } => ("Only in part: $why", EMBER)
+        _ => (if now { if d.step.is_empty() { "Checking it again…" } else { d.step.clone() } } else { "Waiting" }, DIM)
+    }
+    let moves = v.style(moving_row(0))
+    v.stack("item$i", ui.Box { h: .Fixed { pt: NEAR_H }, style: moves }) { mut v =>
+        // At the last one all of them leave together, and how it went takes their place.
+        let leaves = v.style(leaving(!d.stopping && d.at + 1 < d.items.len()))
+        v.row("row", ui.Box { h: .Fill, gap: 12.0, align: .Center, style: leaves }) { mut v =>
+            v.col("what", ui.Box { gap: 4.0 }) { mut v =>
+                words(mut v, "name", short(item.name, 40), 13.5, if now || !(item.end is .Waiting) { BONE } else { DIM })
+                words(mut v, "why", short(why, 52), 12.0, color)
+                if now { v.describe_live_polite() }
+            }
+            figure(mut v, "size", if item.known { "${if item.kind is .Running { "about " } else { "" }}${drainula.size_text(item.bytes)}" } else { "size unknown" }, DIM)
+        }
     }
 }
 
@@ -96,7 +142,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let disk = d.gone(true)
     let partly = d.partly()
     let memory = d.gone(false)
-    title(mut v, if disk.bytes > 0 { "${drainula.size_text(disk.bytes)} drained" } else if disk.count + memory.count > 0 { "Drained" } else { "Nothing went" })
+    amount(s, mut v)
     let skipped: u64 = 0
     for i in d.items { if i.end is .Skipped { skipped += 1 } }
     let said: Vec<str> = []
@@ -105,7 +151,8 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     else if kept_all(d) { said.push("Nothing was removed. Each one says why: once that's put right, drain again.") }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
-    v.col("space", ui.Box {}) { mut v =>
+    let comes = v.style(coming())
+    v.col("space", ui.Box { style: comes }) { mut v =>
         line(mut v, "line0")
         space(mut v, "before", "Free before", size_or_not(d.before, false))
         line(mut v, "line1")
@@ -122,13 +169,15 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
         let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
         let mist = if tall < all { MIST } else { 0.0 }
+        // Room for the bar that scrolls, only when there's one.
+        let edge: f32 = if tall < all { 12.0 } else { 0.0 }
         scrolled(mut v, "list", .Fixed { pt: shown.to_f32() }, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: mist } }, PANEL, mist) { mut v =>
             if !partly.is_empty() { head(mut v, "partly-head", "WENT ONLY IN PART · ${partly.len()}", true, 0.0) }
             for i in partly {
                 let item = d.items[i]
                 let why = if item.end is .Partly { why } { why.clone() } else { "" }
-                v.row("partly$i", ui.Box { h: .Fixed { pt: PARTLY_H.to_f32() }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-                    v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("partly$i", ui.Box { h: .Fixed { pt: PARTLY_H.to_f32() }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
+                    v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                         words(mut v, "name", "${short(item.name, 40)}${if item.came > 0 { " · ${drainula.size_text(item.came)} went" } else { "" }}", 13.5, BONE)
                         words(mut v, "why", short(why, 130), 12.0, EMBER)
                         words(mut v, "place", short(at_home(item.place, s.home), 62), 12.0, DIM)
@@ -140,7 +189,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             for i in kept {
                 let item = d.items[i]
                 let why = if item.end is .Kept { why } { why.clone() } else { "" }
-                v.col("kept$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 2.0, justify: .Center }) { mut v =>
+                v.col("kept$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 4.0, justify: .Center }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
                     words(mut v, "why", short(why, 82), 12.0, DIM)
                 }
@@ -148,7 +197,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
             for i in noted {
                 let item = d.items[i]
-                v.col("noted$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 2.0, justify: .Center }) { mut v =>
+                v.col("noted$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 4.0, justify: .Center }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
                     words(mut v, "why", short(item.note, 82), 12.0, DIM)
                 }
@@ -156,8 +205,8 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
             for i in back {
                 let p = s.past[i]
-                v.row("back${p.n}", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-                    v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("back${p.n}", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
+                    v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                         words(mut v, "name", short(p.name, 48), 13.5, BONE)
                         if p.back is .Refused { why } { words(mut v, "why", short(why, 58), 12.0, EMBER) }
                         else if p.back is .Done && !p.note.is_empty() { words(mut v, "why", short(p.note, 58), 12.0, DIM) }
@@ -201,7 +250,7 @@ priv fn details(s: State, mut v: ui.View<Msg>) {
     let shown: Vec<str> = []
     let all: u64 = 0
     for one in said {
-        let text = ended(short(at_home(one, s.home), 400))
+        let text = sentence(short(at_home(one, s.home), 400))
         all += (text.len() / MONO_LINE + 1) * 16 + 10
         shown.push(text)
     }
@@ -212,7 +261,7 @@ priv fn details(s: State, mut v: ui.View<Msg>) {
     }
     answers(mut v) { mut v =>
         button(mut v, "no", "Close", .Plain, .Close)
-        if setup { button(mut v, "again", "Try again", .Red, .Settings) } else { button(mut v, "again", "Look again", .Red, .Look) }
+        if setup { button(mut v, "again", "Try again", .Red, .Settings) } else { button(mut v, "again", if s.dead.is_empty() { "Look again" } else { "Try again" }, .Red, .Look) }
     }
 }
 /// Letters that surely fit in a line of the sheet: words break earlier than the edge.

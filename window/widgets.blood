@@ -3,14 +3,13 @@ namespace drainula.window
 
 /// These sides are shared with the next triangle, so no seam shows between them.
 priv const FAN_EDGES: u32 = 8 | 32
-priv const ALL_EDGES: u32 = 8 | 16 | 32
+pub const ALL_EDGES: u32 = 8 | 16 | 32
 
-/// What is pressed, over what is drawn: nothing to see, until the keyboard reaches it or it's held down.
-/// Then it has an outline, which doesn't count on telling two dark greys apart.
+/// What is pressed, over what is drawn: nothing to see. Where the keyboard is, is drawn once for all, in `reached`.
 pub fn bare() -> ui.Style {
     ui.Style {
         bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0), radius: 3.0
-        border_w: 1.5, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(BONE)
+        border_w: 1.5, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(ui.Color.clear())
     }
 }
 
@@ -30,13 +29,14 @@ pub fn fill(mut v: ui.View<Msg>, outline: Vec<Point>, centre: Point, scale: f64,
     v.tris(tris)
 }
 
-/// Text stamped on a patch of ink.
-pub fn stamp(mut v: ui.View<Msg>, key: str, text: str, size: f32, ink: ui.Color, paper: ui.Color, seed: u64) {
+/// Text stamped on a patch of ink. `down` is how far the stamp has come: 1 is on the paper.
+pub fn stamp(mut v: ui.View<Msg>, key: str, text: str, size: f32, ink: ui.Color, paper: ui.Color, seed: u64, down: f32 = 1.0) {
     let mono = ui.Font.aligned(size, ui.FACE_MONO, .Center)
     let w = std.f32.ceil(v.measure_text(text, mono)) + 16.0
     let h = std.f32.round(size * 1.75)
     let style = v.style(ui.Style { font: mono, color: .Some(paper) })
-    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+    let landing = v.style(ui.Style { scale: 1.0 + 0.5 * (1.0 - down), opacity: ui.clamp01(down * 1.4) })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: landing }) { mut v =>
         let shape = inked(box_shape(1.0, 1.0, w.to_f64() - 2.0, h.to_f64() - 2.0), 1.8, 0.0, seed)
         fill(mut v, shape, Point { x: w.to_f64() / 2.0, y: h.to_f64() / 2.0 }, 1.0, ink)
         v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("text", text, .Fill, .Hug, style) }
@@ -59,41 +59,55 @@ pub fn figure(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
     v.text(key, text, style)
 }
 
-/// Red ink is for what removes or moves on; the others are plain. Off, it can't be pressed.
+/// Red ink is for what removes or moves on; the others are plain. Off, pressing it does nothing but say why.
 @derive(Copy, Eq) pub enum Press { Red, Plain, Off }
 
 pub fn press_if(on: bool, how: Press) -> Press { if on { how } else { .Off } }
 
+/// Held down, it goes down on the paper: `up` and `down` are both there, and which one is seen is up to the
+/// toolkit, without drawing anything again.
 pub fn button(mut v: ui.View<Msg>, key: str, text: str, how: Press, move msg: Msg) {
-    let red = how is .Red
     let off = how is .Off
-    let font = ui.Font.aligned(12.5, if red { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
-    let w = std.f32.ceil(v.measure_text(text, font)) + 28.0
-    let hot = !off && v.is_hovered(v.scope_id().child(key).child("press"))
-    let ink = if off { FAINT } else if red { if hot { HOT } else { INK } } else if hot { LINE } else { RAISED }
-    let written = v.style(ui.Style { font, color: .Some(if off { DIM.with_alpha(0.7) } else if red { LIT } else { BONE }) })
+    let face = if how is .Plain { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }
+    let w = v.spring("$key-wide", std.f32.ceil(rolled_width(mut v, text, ui.Font.sized(BUTTON_TEXT, face))) + 28.0, ANSWER)
+    let hot = turning(mut v, "$key-hot", !off && v.is_hovered(v.scope_id().child(key).child("press")), ANSWER)
+    let on = turning(mut v, "$key-on", !off, ANSWER)
+    let full = if how is .Plain { ui.Color.mix_srgb(RAISED, LINE, hot) } else { ui.Color.mix_srgb(INK, HOT, hot) }
+    let ink = ui.Color.mix_srgb(FAINT, full, on)
+    let color = ui.Color.mix_srgb(DIM.with_alpha(0.7), if how is .Plain { BONE } else { LIT }, on)
+    let seed = key.len() + 3
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
-        let high = BUTTON_H.to_f64()
-        fill(mut v, inked(box_shape(1.5, 1.5, w.to_f64() - 3.0, high - 3.0), 2.0, 0.0, text.len() + 3), Point { x: w.to_f64() / 2.0, y: high / 2.0 }, 1.0, ink)
-        if off {
-            v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v =>
-                v.text_box("text", text, .Fill, .Hug, written)
-                v.describe(ui.DISABLED, "")
-            }
-            return
-        }
-        // Pressed, or reached with the keyboard, it's darker.
-        let over = v.style(ui.Style { pressed_bg: .Some(PAPER.with_alpha(0.28)), ..bare() })
-        v.button_box("press", text, .Fill, .Fill, over, move msg)
-        v.col("mid", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+        let up = v.style(ui.Style { inherit_hover: true, pressed_opacity: if off { .None } else { .Some(0.0) } })
+        v.stack("up", ui.Box { h: .Fill, style: up }) { mut v =>
             v.decorative()
-            v.text_box("text", text, .Fill, .Hug, written)
+            patch(mut v, 1.5, 1.5, w.to_f64() - 3.0, BUTTON_H.to_f64() - 3.0, seed, ink)
+            v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => rolled(mut v, "text", text, BUTTON_TEXT, face, color) }
         }
+        if !off {
+            let down = v.style(ui.Style { inherit_hover: true, opacity: 0.0, pressed_opacity: .Some(1.0) })
+            v.stack("down", ui.Box { h: .Fill, style: down }) { mut v =>
+                v.decorative()
+                patch(mut v, 3.0, 3.5, w.to_f64() - 6.0, BUTTON_H.to_f64() - 5.5, seed, ui.Color.mix_srgb(ink, PAPER, 0.3))
+                v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 1.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    rolled(mut v, "text", text, BUTTON_TEXT, face, color)
+                }
+            }
+        }
+        let over = v.style(bare())
+        v.button_box("press", text, .Fill, .Fill, over, if off { .Why } else { move msg })
+        // Said, and not marked as disabled: the toolkit gives those neither the pointer nor the keyboard.
+        if off { v.describe(0, "can't be pressed now") }
     }
 }
 priv const BUTTON_H: f32 = 32.0
+priv const BUTTON_TEXT: f32 = 12.5
 priv const FAINT: ui.Color = ui.Color.srgb(29, 29, 29, 1.0)
 priv const HOT: ui.Color = ui.Color.srgb(196, 24, 50, 1.0)
+
+/// A patch of ink with an uneven edge, in the container being declared.
+pub fn patch(mut v: ui.View<Msg>, x: f64, y: f64, w: f64, h: f64, seed: u64, ink: ui.Color) {
+    fill(mut v, inked(box_shape(x, y, w, h), 1.9, 0.0, seed), Point { x: x + w / 2.0, y: y + h / 2.0 }, 1.0, ink)
+}
 
 /// A button with a symbol instead of words, which `about` says.
 pub fn symbol_button(mut v: ui.View<Msg>, key: str, symbol: str, about: str, move msg: Msg) {
@@ -108,23 +122,27 @@ pub fn symbol_button(mut v: ui.View<Msg>, key: str, symbol: str, about: str, mov
 }
 
 /// The box of a row that can be ticked, drawn by the same hand; `seed` makes it a little unlike the next
-/// one. The row is what is pressed.
+/// one. The ink spreads from its middle, and then the mark is drawn in one stroke. The row is what is pressed.
 pub fn tick(mut v: ui.View<Msg>, on: bool, seed: u64) {
+    let inked = turning(mut v, "ink", on, ANSWER).to_f64()
     v.stack("box", ui.Box { w: .Fixed { pt: TICK }, h: .Fixed { pt: TICK } }) { mut v =>
         v.decorative()
         let side = TICK.to_f64()
-        let outer = rough_box(side, 1.0, seed)
-        if on { fill(mut v, outer, Point { x: side / 2.0, y: side / 2.0 }, 1.0, INK) } else { ring(mut v, outer, rough_box(side, 2.8, seed), DIM) }
-        if on {
-            v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("mark", "checkmark", 12.0, 9.5, 3, .Color { color: LIT }) }
+        let middle = Point { x: side / 2.0, y: side / 2.0 }
+        if inked < 1.0 { ring(mut v, rough_box(side, 1.0, seed), rough_box(side, 2.8, seed), DIM) }
+        if inked <= 0.0 { return }
+        fill(mut v, rough_box(side, 1.0 + (side / 2.0 - 2.0) * std.num.max(1.0 - inked * 2.0, 0.0), seed), middle, 1.0, INK.with_alpha(std.num.min(inked * 2.5, 1.0).to_f32()))
+        for piece in stroke(MARK, std.num.max(inked * 1.5 - 0.5, 0.0), 2.6) {
+            fill(mut v, piece, Point { x: (piece[0].x + piece[2].x) / 2.0, y: (piece[0].y + piece[2].y) / 2.0 }, 1.0, LIT)
         }
     }
 }
-priv const TICK: f32 = 17.0
+pub const TICK: f32 = 17.0
+priv const MARK: [Point; 3] = [Point { x: 4.1, y: 8.7 }, Point { x: 7.4, y: 12.2 }, Point { x: 13.2, y: 4.9 }]
 
 /// Only what is between two outlines of as many points: filled one over the other, they'd show through
 /// when the row is faded.
-priv fn ring(mut v: ui.View<Msg>, outer: Vec<Point>, inner: Vec<Point>, color: ui.Color) {
+pub fn ring(mut v: ui.View<Msg>, outer: Vec<Point>, inner: Vec<Point>, color: ui.Color) {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(outer.len() * 2)
     for i in 0..outer.len() {
         let j = (i + 1) % outer.len()
@@ -145,7 +163,8 @@ pub const MIST: f32 = 34.0
 /// much empty room at its bottom, so that once it's scrolled to the end nothing is faded any more; and no
 /// mist when all of it can be seen.
 pub fn scrolled(mut v: ui.View<Msg>, key: str, h: ui.Sizing, inside: ui.Box, paper: ui.Color, mist: f32, body: |mut ui.View<Msg>| -> ()) {
-    v.stack(key, ui.Box { h }) { mut v =>
+    let style = v.style(coming())
+    v.stack(key, ui.Box { h, style }) { mut v =>
         v.scroll("rows", inside) { mut v => body(mut v) }
         if mist <= 0.0 { return }
         v.col("mist", ui.Box { h: .Fill, justify: .End }) { mut v =>
@@ -166,7 +185,7 @@ pub fn torn(mut v: ui.View<Msg>, w: f64, pad: f64) {
 
 pub fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
     let style = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 6.0), radius: 3.0, bg: .Some(PAPER), border_w: 1.0, border: .Some(LINE)
+        pad: ui.Insets.xy(12.0, 6.0), radius: 3.0, bg: .Some(PAPER), border_w: 1.0, border: .Some(LINE)
         // Empty, it shows its label.
         color: .Some(if value.is_empty() { DIM } else { BONE }), caret_ink: .Some(INK), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
         focus_for: v.scope_id().child(key)
@@ -176,8 +195,8 @@ pub fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move 
 
 /// A slider with its value written beside it.
 pub fn slider(mut v: ui.View<Msg>, key: str, label: str, now: f32, spec: ui.kit.SliderSpec, shown: str, send: |f32| -> Msg) {
-    let x = (spec.width - 14.0) * ui.kit.slider_ratio(now, spec)
-    v.row(key, ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
+    let x = v.spring("$key-at", (spec.width - 14.0) * ui.kit.slider_ratio(now, spec), motion.INSTANT)
+    v.row(key, ui.Box { w: .Hug, gap: 16.0, align: .Center }) { mut v =>
         figure(mut v, "value", shown, BONE)
         v.stack("bar", ui.Box { w: .Fixed { pt: spec.width }, h: .Fixed { pt: 22.0 } }) { mut v =>
             let style = v.style(bare())
@@ -205,7 +224,8 @@ pub fn slider(mut v: ui.View<Msg>, key: str, label: str, now: f32, spec: ui.kit.
 
 /// The title of a group of rows, `inset` as far as they are.
 pub fn head(mut v: ui.View<Msg>, key: str, text: str, red: bool, inset: f32) {
-    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, pad: ui.Insets { left: inset, top: 0.0, right: inset, bottom: 7.0 } }) { mut v =>
+    let style = v.style(moving_row(0))
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, style, pad: ui.Insets { left: inset, top: 0.0, right: inset, bottom: 8.0 } }) { mut v =>
         caps(mut v, "text", text, if red { EMBER } else { DIM })
         v.describe_heading()
     }
@@ -215,54 +235,4 @@ pub fn head(mut v: ui.View<Msg>, key: str, text: str, red: bool, inset: f32) {
 pub fn line(mut v: ui.View<Msg>, key: str) {
     let style = v.style(ui.Style { bg: .Some(LINE) })
     v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style })
-}
-
-/// The flask, filled to `level` from 0 to 1.
-pub fn flask(mut v: ui.View<Msg>, key: str, level: f64, scale: f64, about: str) {
-    v.stack(key, ui.Box { w: .Fixed { pt: (FLASK_W * scale).to_f32() }, h: .Fixed { pt: (FLASK_H * scale).to_f32() } }) { mut v =>
-        v.describe_image(about)
-        let shape = flask_shape()
-        let belly = Point { x: 75.0, y: 130.0 }
-        fill(mut v, inked(shape, 1.6, 1.9, 5), belly, scale, BONE)
-        let glass = inked(shape, 1.0, -1.9, 9)
-        fill(mut v, glass, belly, scale, PANEL)
-        if level > 0.001 { pour(mut v, glass, level, scale) }
-        let lip = inked(box_shape(49.0, 9.0, 52.0, 6.5), 1.6, 0.0, 3)
-        fill(mut v, lip, Point { x: 75.0, y: 12.0 }, scale, BONE)
-        fill(mut v, [Point { x: 58.0, y: 150.0 }, Point { x: 69.0, y: 151.0 }, Point { x: 63.0, y: 166.0 }], Point { x: 63.0, y: 154.0 }, scale, BONE)
-        fill(mut v, [Point { x: 81.0, y: 151.0 }, Point { x: 92.0, y: 150.0 }, Point { x: 87.0, y: 166.0 }], Point { x: 87.0, y: 154.0 }, scale, BONE)
-    }
-}
-
-priv const STEP: f64 = 1.0
-
-/// Upright strips between the surface and the glass, with a lighter skin on top.
-priv fn pour(mut v: ui.View<Msg>, glass: Vec<Point>, level: f64, scale: f64) {
-    let tris: Vec<ui.engine.TriInst> = []
-    for i in 0..120 {
-        let x0 = 15.0 + i.to_f64() * STEP
-        let x1 = x0 + STEP
-        let (top0, end0) = span_at(glass, x0)
-        let (top1, end1) = span_at(glass, x1)
-        if end0 == 0.0 || end1 == 0.0 { continue }
-        let y0 = std.num.max(surface_at(x0, level), top0)
-        let y1 = std.num.max(surface_at(x1, level), top1)
-        if y0 >= end0 && y1 >= end1 { continue }
-        let low0 = std.num.max(y0, end0)
-        let low1 = std.num.max(y1, end1)
-        strip(mut tris, x0, y0, low0, x1, y1, low1, scale, INK)
-        strip(mut tris, x0, y0, std.num.min(y0 + 5.0, low0), x1, y1, std.num.min(y1 + 5.0, low1), scale, EMBER.with_alpha(0.6))
-    }
-    v.tris(tris)
-}
-
-priv fn strip(mut tris: Vec<ui.engine.TriInst>, x0: f64, top0: f64, end0: f64, x1: f64, top1: f64, end1: f64, scale: f64, c: ui.Color) {
-    let l = (x0 * scale).to_f32()
-    let r = (x1 * scale).to_f32()
-    let a = (top0 * scale).to_f32()
-    let b = (top1 * scale).to_f32()
-    let d = (end0 * scale).to_f32()
-    let e = (end1 * scale).to_f32()
-    tris.push(ui.engine.tri_inst(l, a, r, b, r, e, c, c, c, 1.0, ui.engine.NO_CLIP, ALL_EDGES))
-    tris.push(ui.engine.tri_inst(l, a, r, e, l, d, c, c, c, 1.0, ui.engine.NO_CLIP, ALL_EDGES))
 }

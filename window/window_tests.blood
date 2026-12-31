@@ -4,15 +4,32 @@ namespace drainula.window
 priv fn page() -> ui.Id { ui.key("root").child("page") }
 priv fn paper() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
 
-priv fn press(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+/// Lets time go by, a frame every 10 ms, and says how many frames were asked for in it.
+priv fn pass(mut w: ui.Scene<Msg>, mut s: State, ms: u64) -> u64 {
     let sh = ui.FakeShell {}
-    // The state may have changed behind its back.
+    let asked: u64 = 0
+    for _ in 0..ms / 10 {
+        if w.wants_frame() { asked += 1 }
+        w.input_with(mut s, .Tick { now_ns: w.now_ns + 10_000_000 }, draw) { mut s, move m, move c => s.change(m); move c }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    asked
+}
+
+/// Draws `s` as it is now: it may have changed behind the window's back.
+priv fn show(mut w: ui.Scene<Msg>, s: State) {
+    let sh = ui.FakeShell {}
     w.invalidate()
-    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    show(mut w, s)
+    let _ = pass(mut w, mut s, 30)
     w.input_with(mut s, .Activate { id }, draw) { mut s, move m, move c => s.change(m); move c }
 }
 
-test "ticking a row, and one that stays has nothing to press" {
+test "ticking a row, and one that stays only says why" {
     let s = some_finds()
     let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
     press(mut w, mut s, page().child("header").child("WORKTREES"))
@@ -24,7 +41,7 @@ test "ticking a row, and one that stays has nothing to press" {
     assert s.now.finds[s.index_of("w3") ?? 99].ticked
     press(mut w, mut s, list.child("w4").child("press"))
     assert !s.now.finds[s.index_of("w4") ?? 99].ticked
-    assert w.rect_of(list.child("w4")) is .Some(_) && w.rect_of(list.child("w4").child("press")) is .None
+    assert hint_for(s, list.child("w4").child("press")).starts_with("This one stays. Why of w4.")
 }
 
 test "draining asks once, says how it went, and brings a worktree back" {
@@ -127,18 +144,64 @@ test "while it looks again no row can be ticked, and looking can be stopped" {
     assert s.scan is .Stopped && s.again
 }
 
-test "the flask rises, and with Reduce Motion it's at its level at once" {
+test "the liquid moves for a while and then the window is still" {
+    let s = State {}
+    s.start_scan()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    show(mut w, s)
+    s = some_finds()
+    s.feel(0)
+    assert s.stirs == 1 && s.drops == 1
+    show(mut w, s)
+    assert pass(mut w, mut s, 300) == 30
+    let _ = pass(mut w, mut s, 5000)
+    assert pass(mut w, mut s, 500) == 0
+}
+
+test "with Reduce Motion everything is in its place at once" {
     let prefs: [(ui.MotionPref, bool); 2] = [(ui.MotionPref.Full, true), (ui.MotionPref.Reduced, false)]
     for (pref, moves) in prefs {
+        let s = some_finds()
+        s.page = .Worktrees
         let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
-        let sh = ui.FakeShell {}
         w.prefer(pref)
-        let s = State {}
-        s.start_scan()
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        w.invalidate()
-        let _ = w.step_with(some_finds(), mut sh, ui.OutlineText {}, draw)
-        assert w.wants_frame() == moves
+        show(mut w, s)
+        let _ = pass(mut w, mut s, 5000)
+        // Unticked, nothing has to fade: only what moves asks for frames.
+        s.change(.Tick("w1"))
+        s.feel(4_000_000_000)
+        show(mut w, s)
+        assert (pass(mut w, mut s, 100) > 0) == moves
+    }
+}
+
+test "a page that is changed on its way in is changed at once" {
+    let s = some_finds()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    show(mut w, s)
+    for (page_name, page_now) in [("WORKTREES", Page.Worktrees), ("CACHES", Page.Caches), ("TONIGHT", Page.Tonight), ("CACHES", Page.Caches)] {
+        w.input_with(mut s, .Activate { id: page().child("header").child(page_name) }, draw) { mut s, move m, move c => s.change(m); move c }
+        show(mut w, s)
+        // Two frames later its rows can be pressed.
+        let _ = pass(mut w, mut s, 20)
+        assert s.page == page_now
+    }
+    w.input_with(mut s, .Activate { id: row_id(scrolls(s), "c1") }, draw) { mut s, move m, move c => s.change(m); move c }
+    assert !s.now.finds[s.index_of("c1") ?? 99].ticked
+}
+
+test "numbers that turn move nothing beside them" {
+    let s = some_finds()
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    show(mut w, s)
+    let _ = pass(mut w, mut s, 3000)
+    let big = page().child("tonight").child("numbers").child("head").child("big")
+    let before = w.rect_of(big)
+    s.now.finds[s.index_of("w1") ?? 99].bytes = 6_000_000_000
+    show(mut w, s)
+    for _ in 0..30 {
+        assert w.rect_of(big) == before
+        let _ = pass(mut w, mut s, 10)
     }
 }
 
@@ -214,4 +277,55 @@ test "the pointer is felt by a row and by a button, and holding it down doesn't 
         w.input_with(mut s, .Cancel, draw) { mut s, move m, move c => s.change(m); move c }
         assert w.pressed().is_none() && s.sheet is .None
     }
+}
+
+test "the arrows go through the rows, and say why one stays" {
+    let s = some_finds()
+    s.page = .Worktrees
+    let now = ui.Id.none()
+    let list = scrolls(s)
+    for id in ["w2", "w1", "w3", "w4", "w4"] {
+        now = s.step_to(now, 1) ?? ui.Id.none()
+        assert now == row_id(list, id)
+    }
+    assert s.step_to(now, -1) == .Some(row_id(list, "w3"))
+    s.sheet = .Details
+    assert s.step_to(now, 1) is .None
+}
+
+test "what can't be pressed says why, after a while" {
+    let s = some_finds()
+    s.page = .Worktrees
+    for id in ["w1", "w2"] { s.tick(id) }
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    show(mut w, s)
+    let _ = pass(mut w, mut s, 1000)
+    let drain = page().child("foot").child("drain").child("press")
+    let .Some(at) = w.rect_of(drain) else { assert false; return }
+    w.input_with(mut s, .Move { x: at.x + 9.0, y: at.y + 9.0 }, draw) { mut s, move m, move c => s.change(m); move c }
+    let _ = notice(w, mut s)
+    assert w.hovered() == drain
+    assert s.hint.text == "Nothing is ticked."
+    assert s.hint.waits()
+    s.change(.Hinted)
+    let _ = notice(w, mut s)
+    assert s.hint.at is .Some(_)
+    show(mut w, s)
+    assert w.rect_of(ui.key("root").child("said").child("paper")) is .Some(box) && box.y + box.h <= at.y
+    w.input_with(mut s, .Activate { id: drain }, draw) { mut s, move m, move c => s.change(m); move c }
+    assert s.sheet is .None
+}
+
+test "one that can't go stays in the drain's list, and one that goes leaves it" {
+    let s = some_finds()
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    show(mut w, s)
+    let _ = pass(mut w, mut s, 500)
+    let items = paper().child("work").child("items")
+    let _ = answer(mut s, 1, "", "it's in use")
+    let _ = answer(mut s, 0, "", "")
+    show(mut w, s)
+    assert w.rect_of(items.child("item0")) is .Some(_) && w.rect_of(items.child("item1")) is .None && w.rect_of(items.child("item2")) is .Some(_)
 }

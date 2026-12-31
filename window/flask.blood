@@ -1,0 +1,100 @@
+/// The flask, and what is in it.
+namespace drainula.window
+
+/// `stirs` and `drops` only count: each time one grows, the surface sways once, or a drop falls.
+@derive(Copy) pub struct Flask {
+    /// From 0 to 1.
+    level: f64
+    stirs: u64 = 0
+    drops: u64 = 0
+    scale: f64 = 1.0
+    /// How thick its outline is, before `scale`.
+    glass: f64 = 1.9
+}
+
+priv const BELLY: Point = Point { x: 75.0, y: 130.0 }
+
+pub fn flask(mut v: ui.View<Msg>, key: str, f: Flask, about: str) {
+    let scale = f.scale
+    v.stack(key, ui.Box { w: .Fixed { pt: (FLASK_W * scale).to_f32() }, h: .Fixed { pt: (FLASK_H * scale).to_f32() } }) { mut v =>
+        v.describe_image(about)
+        let level = v.spring("level", f.level.to_f32(), motion.DRIFT).to_f64()
+        // How much of the last sway is still to come.
+        let sway = f.stirs.to_f64() - v.spring("stir", f.stirs.to_f32(), SWAY).to_f64()
+        let fall = f.drops.to_f64() - v.spring("drop", f.drops.to_f32(), FALL).to_f64()
+        let shape = flask_shape()
+        fill(mut v, inked(shape, 1.6, f.glass, 5), BELLY, scale, BONE)
+        let inside = inked(shape, 1.0, -f.glass, 9)
+        fill(mut v, inside, BELLY, scale, PANEL)
+        if fall > 0.0 { drop(mut v, 1.0 - (fall - std.f64.floor(fall)), surface_at(BELLY.x, level, sway), scale) }
+        if level > 0.001 { pour(mut v, inside, level, sway, scale) }
+        fill(mut v, inked(box_shape(49.0, 9.0, 52.0, 6.5), 1.6, (f.glass - 1.9) / 2.0, 3), Point { x: 75.0, y: 12.0 }, scale, BONE)
+        fill(mut v, [Point { x: 58.0, y: 150.0 }, Point { x: 69.0, y: 151.0 }, Point { x: 63.0, y: 166.0 }], Point { x: 63.0, y: 154.0 }, scale, BONE)
+        fill(mut v, [Point { x: 81.0, y: 151.0 }, Point { x: 92.0, y: 150.0 }, Point { x: 87.0, y: 166.0 }], Point { x: 87.0, y: 154.0 }, scale, BONE)
+    }
+}
+
+/// How much of a drop's time it falls for. In the rest of it, what it throws up comes down again.
+priv const FALLING: f64 = 0.62
+
+/// To which side, and how far, go the two it throws up.
+priv const SPLASH: [(f64, f64); 2] = [(-1.0, 15.0), (1.0, 11.0)]
+
+/// A drop on its way from the neck to `surface`, `gone` from 0 to 1.
+priv fn drop(mut v: ui.View<Msg>, gone: f64, surface: f64, scale: f64) {
+    if gone < FALLING {
+        let t = gone / FALLING
+        let y = 20.0 + (surface - 20.0) * t * t
+        bead(mut v, BELLY.x, y, 4.6, 1.0 + t * 0.9, scale)
+        return
+    }
+    let t = (gone - FALLING) / (1.0 - FALLING)
+    for (side, far) in SPLASH { bead(mut v, BELLY.x + side * (5.0 + far * t), surface + 4.0 - far * 5.0 * t * (1.0 - t), 2.4 * (1.0 - t), 1.0, scale) }
+}
+
+/// Round below and pointed above, the more so the faster it falls.
+priv fn bead(mut v: ui.View<Msg>, x: f64, y: f64, r: f64, long: f64, scale: f64) {
+    if r < 0.2 { return }
+    let out: Vec<Point> = [Point { x, y: y - r * 1.5 * long }]
+    for i in 0..13 {
+        let a = -0.5 + i.to_f64() / 12.0 * 4.14
+        out.push(Point { x: x + r * std.f64.cos(a), y: y + r * std.f64.sin(a) })
+    }
+    fill(mut v, out, Point { x, y }, scale, INK)
+}
+
+priv const STEP: f64 = 1.0
+
+/// Upright strips between the surface and the glass, with a lighter skin on top.
+priv fn pour(mut v: ui.View<Msg>, glass: Vec<Point>, level: f64, sway: f64, scale: f64) {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(480)
+    let (from, to) = span_at(glass, 15.0)
+    let last = (from, to)
+    for i in 0..120 {
+        let x0 = 15.0 + i.to_f64() * STEP
+        let x1 = x0 + STEP
+        let (top0, end0) = last
+        last = span_at(glass, x1)
+        let (top1, end1) = last
+        if end0 == 0.0 || end1 == 0.0 { continue }
+        let y0 = std.num.max(surface_at(x0, level, sway), top0)
+        let y1 = std.num.max(surface_at(x1, level, sway), top1)
+        if y0 >= end0 && y1 >= end1 { continue }
+        let low0 = std.num.max(y0, end0)
+        let low1 = std.num.max(y1, end1)
+        strip(mut tris, x0, y0, low0, x1, y1, low1, scale, INK)
+        strip(mut tris, x0, y0, std.num.min(y0 + 5.0, low0), x1, y1, std.num.min(y1 + 5.0, low1), scale, EMBER.with_alpha(0.6))
+    }
+    v.tris(tris)
+}
+
+priv fn strip(mut tris: Vec<ui.engine.TriInst>, x0: f64, top0: f64, end0: f64, x1: f64, top1: f64, end1: f64, scale: f64, c: ui.Color) {
+    let l = (x0 * scale).to_f32()
+    let r = (x1 * scale).to_f32()
+    let a = (top0 * scale).to_f32()
+    let b = (top1 * scale).to_f32()
+    let d = (end0 * scale).to_f32()
+    let e = (end1 * scale).to_f32()
+    tris.push(ui.engine.tri_inst(l, a, r, b, r, e, c, c, c, 1.0, ui.engine.NO_CLIP, ALL_EDGES))
+    tris.push(ui.engine.tri_inst(l, a, r, e, l, d, c, c, c, 1.0, ui.engine.NO_CLIP, ALL_EDGES))
+}

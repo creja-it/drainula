@@ -53,3 +53,87 @@ pub fn follow(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id) -> bool {
     w.invalidate()
     true
 }
+
+/// Where the arrows take the keyboard from `now`: a row further, or to the first one.
+pub fn State.step_to(s: State, now: ui.Id, rows: i64) -> Option<ui.Id> {
+    let kind = match s.page { .Running => Kind.Running, .Worktrees => Kind.Worktree, .Caches => Kind.Cache, _ => return .None }
+    if !(s.sheet is .None) { return .None }
+    let list = scrolls(s)
+    let all = s.listed(kind)
+    if all.is_empty() { return .None }
+    let at = all.find_index { id => row_id(list, id) == now }
+    let next: u64 = if at is .Some(i) { std.num.clamp(i.to_i64() + rows, 0, all.len().to_i64() - 1).to_u64() } else { 0 }
+    .Some(row_id(list, all[next]))
+}
+
+pub fn row_id(list: ui.Id, id: str) -> ui.Id { list.child(id).child("press") }
+
+/// After every turn too: what the pointer is on, or else the keyboard, and where that is. True when something
+/// has to be drawn for it.
+pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
+    let on = if !w.hovered().is_none() { w.hovered() } else if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let ring = if w.focus_visible() { seen(w, s, w.focused()) } else { Option<ui.Rect>.None }
+    let changed = ring != s.ring
+    s.ring = ring
+    let shown = s.hint.at is .Some(_)
+    let from_row = s.hint.at is .Some(at) && at.w > ROW_WIDE
+    if on != s.hint.on {
+        // Going from a button to the next there's no waiting again. Down a list there is, or it'd be in the way.
+        s.hint = Hint { on, text: hint_for(s, on), due: shown && !from_row }
+    } else if !w.pressed().is_none() && !s.hint.due { s.hint.at = .None }
+    if s.hint.due {
+        s.hint.due = false
+        // Why it can't be pressed may have changed since.
+        s.hint.text = hint_for(s, on)
+        s.hint.at = if s.hint.text.is_empty() { .None } else { seen(w, s, on) }
+        return true
+    }
+    // It has scrolled away from under what is said of it.
+    if s.hint.at is .Some(at) && seen(w, s, on) != .Some(at) { s.hint.at = .None }
+    changed || shown != (s.hint.at is .Some(_))
+}
+
+pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due }
+
+/// Where a control is, unless most of it is under the edge of the list it's in.
+priv fn seen(w: ui.Scene<Msg>, s: State, id: ui.Id) -> Option<ui.Rect> {
+    let .Some(at) = w.rect_of(id) else { return .None }
+    let .Some(view) = w.rect_of(scrolls(s)) else { return .Some(at) }
+    // Beside the list, or above and below it.
+    if at.x + at.w <= view.x || at.x >= view.x + view.w || !(s.sheet is .None) { return .Some(at) }
+    let middle = at.y + at.h / 2.0
+    let page = w.vp().h
+    if middle < view.y && at.y + at.h > view.y || middle > view.y + view.h && at.y < view.y + view.h || middle < 0.0 || middle > page { .None } else { .Some(at) }
+}
+
+/// What there is to say about a control that isn't already written on it.
+pub fn hint_for(s: State, id: ui.Id) -> str {
+    if id.is_none() { return "" }
+    let page = ui.key("root").child("page")
+    let foot = page.child("foot")
+    let only: Option<Kind> = match s.page { .Running => .Some(.Running), .Worktrees => .Some(.Worktree), .Caches => .Some(.Cache), _ => .None }
+    if id == foot.child("drain").child("press") { return if s.can_drain(only) { "⌘D" } else { why_not(s, only) } }
+    if id == foot.child("look").child("press") { return "⌘R" }
+    for i in 0..5 { if id == page.child("header").child(PAGES[i].1) { return "⌘${i + 1}" } }
+    if s.page is .Setup {
+        for i in 0..3 {
+            if id == page.child("setup").child("rows").child(LISTS[i]).child("new").child("add").child("press") {
+                return if s.drafts[i].trim().is_empty() { "Write it here first." } else { "The change before this one is still being saved." }
+            }
+        }
+        return ""
+    }
+    let list = scrolls(s)
+    for f in s.now.finds { if row_id(list, f.id) == id { return about(s, f) } }
+    for p in s.past { if row_id(list, "past-${p.n}") == id { return at_home(p.place, s.home) } }
+    ""
+}
+
+/// All that a row had no room for.
+priv fn about(s: State, f: Find) -> str {
+    let all: Vec<str> = []
+    if f.name.len() > 60 { all.push(f.name.clone()) }
+    if f.verdict is .Stays { all.push("This one stays. ${sentence(f.why)}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") } else if f.why.len() > 70 { all.push(sentence(f.why)) }
+    if !f.place.is_empty() { all.push(at_home(f.place, s.home)) }
+    std.text.join(all, "\n")
+}

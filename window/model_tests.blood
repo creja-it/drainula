@@ -431,3 +431,66 @@ test "a clean that can't start says why" {
     let _ = answer(mut s, 1, "{\"ok\":false,\"error\":\"another clean is going on\"}", "")
     assert s.drain.items[0].end is .Kept { why } && why == "another clean is going on"
 }
+
+test "a tick moves the level, and a page has its own" {
+    let s = some_finds()
+    let full = s.level()
+    s.tick("c1")
+    assert s.level() < full && s.poured(.Cache) == 0.0 && s.poured(.Worktree) == 0.9
+    s.tick("c1")
+    assert s.level() == full
+}
+
+test "the liquid is stirred by what happens, and not more often than can be seen" {
+    let s = some_finds()
+    s.feel(s.wet())
+    assert s.stirs == 0 && s.drops == 0
+    s.feel(0)
+    assert s.stirs == 1 && s.drops == 1
+    // While finds come in one after the other, they wait for the last sway.
+    s.start_scan()
+    s.feel(0)
+    assert s.stirs == 1
+    for _ in 0..20 { s.beat() }
+    s.feel(s.wet())
+    assert s.stirs == 2
+}
+
+test "a drain empties by weight, and what stays isn't gone" {
+    let s = some_finds()
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    assert s.drain.left() == 1.0
+    // A program, the bigger of two worktrees, the other, and a cache.
+    let _ = answer(mut s, 0, "", "")
+    let after_program = s.drain.left()
+    assert after_program < 1.0 && after_program > 0.9
+    let _ = answer(mut s, 1, "", "it's in use")
+    assert s.drain.left() == after_program
+    let _ = answer(mut s, 0, "", "")
+    let _ = answer(mut s, 0, "", "")
+    assert s.drain.left() > 0.0 && s.drain.left() < 0.3
+}
+
+test "of a long drain only what is near is listed, with what couldn't go above" {
+    let items = [Item { id: "$i", kind: .Cache, name: "$i", place: "", bytes: 1, known: true, looked: false } for i in 0..12]
+    let d = Drain { items }
+    assert d.near(5) == [0, 1, 2, 3, 4]
+    d.at = 6
+    for i in 0..6 { d.items[i].end = if i == 1 { .Kept { why: "no" } } else { .Gone } }
+    assert d.near(5) == [1, 6, 7, 8, 9]
+    d.at = 11
+    for i in 6..11 { d.items[i].end = .Gone }
+    assert d.near(5) == [1, 11]
+}
+
+test "why nothing can be drained" {
+    let s = some_finds()
+    s.start_scan()
+    assert why_not(s, .None).starts_with("Not while it looks")
+    s.stop_look()
+    for id in ["c1"] { s.tick(id) }
+    assert why_not(s, .Some(.Cache)) == "Nothing is ticked."
+    assert why_not(State { scan: .Done }, .None) == "There's nothing here that can go."
+    assert sentence("line 4: expected a number") == "Line 4: expected a number." && sentence("") == ""
+}

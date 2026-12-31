@@ -198,6 +198,8 @@ pub struct Inside {
     pub only_here: Option<Vec<str>>
     /// Changed files git was told not to look at, which `git status` leaves out.
     pub hidden: Option<Vec<str>>
+    /// Commits that would go with it, though its own work is safe.
+    pub behind: Option<Behind>
 }
 
 /// The steps that need no git and end in `stays`. When one holds, git needn't be asked at all.
@@ -230,15 +232,22 @@ pub fn judge_worktree(o: Outside, git: Option<Inside>) -> Judgement {
     }
     if g.unpushed is .None { return stays("Git couldn't say whether its commits are somewhere else") }
     if g.changes is .None || g.hidden is .None { return stays("Git couldn't say whether files have changed") }
+    let .Some(behind) = g.behind else { return stays("Git couldn't say whether it left commits behind that are nowhere else") }
     if !g.doubt.is_empty() { return stays(g.doubt) }
     if g.only_here is .Some(files) {
         if !files.is_empty() { lost.push("Git ignores ${names_text(files)}, and the main checkout doesn't have the same") }
     } else { lost.push("The files git ignores couldn't all be checked") }
     if g.hidden is .Some(files) && !files.is_empty() { lost.push("Git was told not to look at ${names_text(files)}, and there are changes there") }
     if g.changes is .Some(c) && c.locks > 0 { lost.push("Only lockfiles changed: ${c.locks}") }
-    if !lost.is_empty() || !doubts.is_empty() { return look_at_all(lost, doubts) }
-    if g.unpushed is .Some(n) && n > 0 { return goes("Its work is in ${g.merged}") }
-    goes("Every commit is on the remote")
+    // Mended and rebased commits leave these everywhere, so they're counted but aren't a reason to look.
+    let left = if behind.count == 0 { "" } else { "${count_text(behind.count, "commit it left behind is", "commits it left behind are")} nowhere else" }
+    if !lost.is_empty() || !doubts.is_empty() {
+        if !left.is_empty() { lost.push(left) }
+        return look_at_all(lost, doubts)
+    }
+    let safe = if g.unpushed is .Some(n) && n > 0 { "Its work is in ${g.merged}" } else { "Every commit is on the remote" }
+    if left.is_empty() { return goes(safe) }
+    goes("${if safe.starts_with("Its") { safe } else { "Its work is on the remote" }}, but $left")
 }
 
 /// The first few names, and how many more there are.

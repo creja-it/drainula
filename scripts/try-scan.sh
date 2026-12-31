@@ -40,7 +40,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode many-reasons; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 wt dev-foo dev/foo; lonely "$W/dev-foo"
@@ -52,6 +52,14 @@ git -C "$DEV/api" worktree lock "$W/locked"
 git -C "$DEV/api" checkout -q --detach; git -C "$DEV/api" worktree add -q "$W/on-main" main 2>/dev/null
 git -C "$DEV/api" branch -q other origin/main; git -C "$DEV/api" worktree add -q "$T/side" other 2>/dev/null
 echo side > "$T/side/a.txt"; git -C "$T/side" commit -qam side; git -C "$T/side" push -q origin other
+# Work that is on the remote, with older commits that only git's folder for the worktree still names.
+aside() { git -C "$1" checkout -q --detach; lonely "$1"; lonely "$1"; git -C "$1" checkout -q "$2"; }
+aside "$W/left-one" left-one; aside "$W/left-look" left-look
+git -C "$DEV/api" worktree add -q --detach "$W/left-detached" origin/main 2>/dev/null
+lonely "$W/left-detached"; git -C "$W/left-detached" tag kept-by-a-tag; git -C "$W/left-detached" reset -q --hard origin/main; lonely "$W/left-detached"; git -C "$W/left-detached" reset -q --hard origin/main
+git -C "$W/private-ref" update-ref refs/worktree/mine "$(git -C "$W/private-ref" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+# This one is still in the log of its branch, which stays.
+lonely "$W/amended"; git -C "$W/amended" commit -q --amend -m mended; git -C "$W/amended" push -q origin amended
 for n in merging rebasing; do echo mine > "$W/$n/a.txt"; git -C "$W/$n" commit -qam mine; git -C "$W/$n" push -q origin "$n"; done
 git -C "$W/merging" merge -q other >/dev/null 2>&1 || true
 git -C "$W/rebasing" rebase -q other >/dev/null 2>&1 || true
@@ -64,7 +72,7 @@ echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"
 echo 'X=1' > "$W/env-new/production.env"
 echo "OTHER=1" > "$W/env-differs/.env"; echo "SAME=1" > "$W/env-same/.env"; echo "X=1" > "$W/env-only/.env.local"
 ln -s "$DEV/api/.env" "$W/env-link/.env.link"
-echo b > "$W/many-reasons/pubspec.lock"; echo "X=1" > "$W/many-reasons/.env.local"
+echo b > "$W/left-look/pubspec.lock"; echo b > "$W/many-reasons/pubspec.lock"; echo "X=1" > "$W/many-reasons/.env.local"
 git -C "$W/many-reasons" update-index --assume-unchanged a.txt; echo mine > "$W/many-reasons/a.txt"
 mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
@@ -220,6 +228,9 @@ before=$(picture)
 broken() { mkdir -p "$T/$1"; printf '#!/bin/bash\nexit 1\n' > "$T/$1/$2"; chmod +x "$T/$1/$2"; PATH="$T/$1:$PATH" "$BIN" scan --json > "$OUT/$1"; }
 broken no-lsof lsof & broken no-git git & broken no-launchctl launchctl & broken no-ps ps & broken no-xcrun xcrun &
 wait
+# A git that knows everything but which commits are nowhere else.
+mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* && " $* " != *" --exec-path "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
+PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
 /usr/bin/sqlite3 "$DB" "ALTER TABLE orchestration_v2_projection_runtime_requests RENAME COLUMN status TO state"
 "$BIN" scan --json > "$OUT/t3-changed"
 rm -f "$DB"*; echo "not a database" > "$DB"; "$BIN" scan --json > "$OUT/t3-garbage"
@@ -255,6 +266,8 @@ trees = {
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
+    "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
+    "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: 1; 2 commits it left behind are"),
     "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),
@@ -326,6 +339,7 @@ expect(other("no-t3", ""), "worktree:" + W + "t3-used", "goes", "", "no-t3")
 g = other("no-lsof", "lsof"); expect(g, pushed, "look", "lsof", "no-lsof"); expect(g, "worktree:" + W + "many-reasons", "look", REASONS + "; lsof couldn't", "no-lsof"); expect(g, dirty, "stays", "1 file", "no-lsof")
 check(not any(l["verdict"] == "goes" for l in g.values()), "no-lsof: nothing goes")
 g = other("no-git", "Git couldn't list"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), "no-git: no worktree goes"); expect(g, pushed, "stays", "couldn't", "no-git")
+g = other("half-git", ""); expect(g, "worktree:" + W + "left-one", "stays", "left commits behind", "half-git"); expect(g, pushed, "goes", "", "half-git")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")

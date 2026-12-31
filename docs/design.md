@@ -59,7 +59,7 @@ those that exist), five levels deep, never into `node_modules`, `.git`, `build` 
 of each repository found that has a `worktrees` folder: git keeps one there for each worktree. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
 Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (as `pwd -P` does; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
-Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. `git status` is asked for each, always.
+Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. So is the question of step 13, after reading in the files of git's folders which commits are named there. `git status` is asked for each, always.
 `lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
 A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
 
@@ -77,7 +77,8 @@ A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and 
 10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules of its own: their history goes with it
 11. files git was told not to look at (`assume-unchanged`, `skip-worktree`), which `git status` leaves out, that are on disk and different from what git has → `look`, with their names. In a sparse checkout they aren't on disk, and nothing is lost
 12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
-13. otherwise → `goes`
+13. commits that only its own git folder names (in `logs/HEAD` after a `checkout --detach`, in `ORIG_HEAD`, under `refs/worktree/`), and that no branch, tag, remote or stash of the repository holds, now or in its log → they go with it. Mended and rebased work leaves them often, so the verdict doesn't change, but `why` says how many there are. When git can't say → `stays`
+14. otherwise → `goes`
 
 ## Caches
 

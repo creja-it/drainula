@@ -42,7 +42,6 @@ pub fn ai_hint(s: State, id: ui.Id) -> str {
 }
 
 pub fn by_words(s: State, mut v: ui.View<Msg>) {
-    head(mut v, "ai-head", "TELL IT HOW YOU WORK", false, 0.0)
     let panel = v.style(ui.Style { bg: .Some(PANEL), border_w: 1.0, border: .Some(LINE), radius: 5.0, pad: ui.Insets.xy(16.0, 16.0) })
     v.col("ai", ui.Box { style: panel }) { mut v =>
         let comes = v.style(coming())

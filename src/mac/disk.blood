@@ -141,29 +141,28 @@ priv fn read_spot(data: [u8]) -> Option<Spot> {
 }
 
 /// Whether `path` leads to a disk that isn't of this Mac. A question about it could wait for ever, so it
-/// has to be asked by a program with a time limit. The links on the way are read one by one, and
-/// nothing is asked past the point where another disk begins.
-pub fn leads_far(path: str) -> bool needs { std.sys.Fs, Disk } {
-    let far = Disk.far_folders()
+/// has to be asked by a program with a time limit. `far` is what `Disk.far_folders` said. The links on
+/// the way are read one by one, and nothing is asked past the point where another disk begins.
+pub fn leads_far(path: str, far: Vec<str>) -> bool needs { std.sys.Fs } {
     if far.is_empty() { return false }
     let left = path.clone()
     for _ in 0..40u64 {
         for f in far { if is_inside(left, f) { return true } }
-        let .Some(next) = first_link(left, far) else { return false }
+        let .Some(next) = first_link(left) else { return false }
         left = next
     }
     // Links that go round and round lead nowhere; whoever asks will be told so.
     false
 }
 
-/// `path` with the first link on its way replaced by where it points.
-priv fn first_link(path: str, far: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+/// `path`, which isn't on another disk as it's written, with the first link on its way replaced by
+/// where it points.
+priv fn first_link(path: str) -> Option<str> needs { std.sys.Fs } {
     let at: u64 = 1
     while at <= path.len() {
         let rest = path[at..].clone()
         let end = if first_at(rest, "/") is .Some(slash) { at + slash } else { path.len() }
         let here = path[0..end].clone()
-        for f in far { if is_inside(here, f) { return .None } }
         // Not a link, or nothing there: go on with the next part of the path.
         let to = std.sys.Fs.read_link(here) ?? ""
         if !to.is_empty() { return .Some(std.path.normalize("${std.path.join(folder_of(here), to)}${path[end..]}")) }

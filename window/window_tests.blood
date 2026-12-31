@@ -215,14 +215,24 @@ test "why the settings couldn't be read is opened, not shown first, and can be t
     assert s.sheet is .None && s.unread.is_empty() && s.errands.len() == 1
 }
 
-priv fn key(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id, key: ui.KeyIn) {
+/// A key, and the window as it is after `ms`: `HELD` until the next one when it's held down.
+priv fn key(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id, key: ui.KeyIn, ms: u64 = 250) {
     w.input_with(mut s, .Key { key }, draw) { mut s, move m, move c => s.change(m); move c }
     let sh = ui.FakeShell {}
     let _ = follow(mut w, mut s, mut last)
-    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    for _ in 0..ms / 10 {
+        w.input_with(mut s, .Tick { now_ns: w.now_ns + 10_000_000 }, draw) { mut s, move m, move c => s.change(m); move c }
+        let _ = follow(mut w, mut s, mut last)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+priv const HELD: u64 = 30
+
+test "Tab reaches every control of SETUP, also what is below the edge, and also held down" {
+    for ms in [250u64, HELD] { tab_through(ms) }
 }
 
-test "Tab reaches every control of SETUP, also what is below the edge" {
+priv fn tab_through(ms: u64) {
     let s = State { page: .Setup, settings: .Some(Settings {}), scan: .Done, books: .Read }
     let w = ui.Scene.open<Msg>(512, 760.0, 560.0)
     let sh = ui.FakeShell {}
@@ -231,7 +241,7 @@ test "Tab reaches every control of SETUP, also what is below the edge" {
     let last = ui.Id.none()
     let seen: Vec<ui.Id> = []
     for _ in 0..40 {
-        key(mut w, mut s, mut last, .Tab)
+        key(mut w, mut s, mut last, .Tab, ms)
         seen.push(w.focused())
         assert w.rect_of(w.focused()) is .Some(at) && at.y >= 0.0 && at.y + at.h <= 560.0
     }
@@ -256,10 +266,25 @@ test "a long list goes by pages, and to its ends" {
     key(mut w, mut s, mut last, .PageDown)
     let one = w.scroll_of(list)
     assert one > 200.0 && one < 560.0
+    // On its way it goes through what is between, and turns around from where it is.
+    key(mut w, mut s, mut last, .PageDown, 50)
+    let half = w.scroll_of(list)
+    assert half > one + 50.0 && half < one * 2.0 - 1.0
+    key(mut w, mut s, mut last, .PageUp)
+    assert std.f32.abs(w.scroll_of(list) - one) < 1.0 && s.glide is .None
+    // A hand that scrolls has the last word.
+    key(mut w, mut s, mut last, .PageDown, 50)
+    let _ = w.eph.scroll_by(list, -100.0, 9000.0, w.now_ns)
+    let there = w.scroll_of(list)
+    let _ = follow(mut w, mut s, mut last)
+    assert s.glide is .None && w.scroll_of(list) == there
     key(mut w, mut s, mut last, .End)
     assert w.scroll_of(list) > 5000.0
     key(mut w, mut s, mut last, .Home)
     assert w.scroll_of(list) == 0.0
+    s.still = true
+    key(mut w, mut s, mut last, .PageDown, 0)
+    assert std.f32.abs(w.scroll_of(list) - one) < 1.0
 }
 
 test "the pointer is felt by a row and by a button, and holding it down doesn't press yet" {

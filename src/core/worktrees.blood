@@ -270,10 +270,12 @@ pub fn judge_worktree(o: Outside, git: Option<Inside>) -> Judgement {
     goes("${if safe.starts_with("Its") { safe } else { "Its work is on the remote" }}, but $left")
 }
 
-/// The first few names, and how many more there are.
+/// Every name, in an order that doesn't change: who agrees to lose these files has to read them all,
+/// and another file must give another reason.
 priv fn names_text(names: Vec<str>) -> str {
-    let shown = std.text.join(names.slice(0, std.num.min(names.len(), 3)), ", ")
-    if names.len() > 3 { "$shown and ${names.len() - 3} more" } else { shown }
+    let all = names.clone()
+    all.sort()
+    std.text.join(all, ", ")
 }
 
 priv fn wait_text(minutes: u64) -> str {

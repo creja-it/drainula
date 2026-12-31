@@ -86,17 +86,35 @@ pub fn why_not(s: State, only: Option<Kind>) -> str {
 /// All the reasons of a find: the command line puts them one after the other.
 pub fn reasons(why: str) -> Vec<str> { [part.trim().clone() for part in why.split("; ") if !part.trim().is_empty()] }
 
-/// How many lines `text` takes with `wide` characters in each, broken between words.
-pub fn lines_of(text: str, wide: u64) -> u64 {
-    let lines: u64 = 1
+/// `text` in lines of `wide` characters at most, broken between words, and in a word only when it's longer than a
+/// line. All of it is there. The toolkit breaks paths too, but leaves room for lines it doesn't draw.
+pub fn broken(text: str, wide: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    // Characters, not bytes: names of files have accents.
     let used: u64 = 0
     for word in text.split(" ") {
-        let long = word.len()
-        if used > 0 && used + 1 + long > wide { lines += 1; used = 0 }
-        lines += long / (wide + 1)
-        used += long % (wide + 1) + (if used > 0 { 1 } else { 0 })
+        let long = letters(word)
+        if used > 0 && used + 1 + long > wide { out.push(now); now = ""; used = 0 }
+        if used > 0 { now = "$now "; used += 1 }
+        let at: u64 = 0
+        while at < word.len() {
+            if used >= wide { out.push(now); now = ""; used = 0 }
+            let len = std.text.decode_char(word, at).len
+            now.push(word[at..at + len])
+            at += len
+            used += 1
+        }
     }
-    lines
+    out.push(now)
+    out
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() { at += std.text.decode_char(s, at).len; n += 1 }
+    n
 }
 
 /// What a cache is called in the settings, where the file has only its short name.

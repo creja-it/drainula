@@ -53,24 +53,14 @@ pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process,
 pub struct Running { pub user: u64 = 0, pub programs: Option<Vec<Program>> = .None, pub jobs: Option<Vec<u64>> = .None, pub folders: Map<u64, str>, pub talks: Option<Vec<Connection>> = .None, pub may_be_finds: bool = false }
 
 pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Tasks } {
-    let me = std.sys.Process.pid().to_u64()
-    let (ps, jobs, talks) = all {
-        ask(a.env, "/", "ps", PS, 20)
+    let (r, jobs, talks) = all {
+        ask_programs(a)
         ask(a.env, "/", "launchctl", ["list"], 20)
         ask_lsof_whole(a.env, ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
     }
-    let r = Running { folders: Map.new<u64, str>() }
     if jobs.ok { r.jobs = .Some(read_jobs(jobs.out)) }
-    let programs = read_programs(ps.out)
-    let mine = false
-    for p in programs { if p.pid == me { r.user = p.user; mine = true } }
-    if !ps.ok || !mine { return r }
-    // Our own children, and theirs, come and go while we ask.
-    let ours = family_of(programs, me)
-    programs.retain { p => !ours.contains(p.pid) }
     let pids: Vec<str> = []
-    for pid in candidates(programs, r.user, if r.jobs is .Some(j) { j.clone() } else { [] }) { pids.push("$pid") }
-    r.programs = .Some(move programs)
+    if r.programs is .Some(programs) { for pid in candidates(programs, r.user, if r.jobs is .Some(j) { j.clone() } else { [] }) { pids.push("$pid") } }
     r.may_be_finds = !pids.is_empty()
     if !r.may_be_finds { return r }
     // Who didn't answer once would only keep us waiting again.
@@ -80,6 +70,22 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
     // when it has just shown that it works.
     if r.folders.len() > 0 && is_all_fields(connections) { r.talks = .Some(read_connections(connections)) }
+    r
+}
+
+/// Only what is running. The rest stays as when nobody could say it.
+pub fn ask_programs(a: Around) -> Running needs { std.sys.Process } {
+    let me = std.sys.Process.pid().to_u64()
+    let ps = ask(a.env, "/", "ps", PS, 20)
+    let r = Running { folders: Map.new<u64, str>() }
+    let programs = read_programs(ps.out)
+    let mine = false
+    for p in programs { if p.pid == me { r.user = p.user; mine = true } }
+    if !ps.ok || !mine { return r }
+    // Our own children, and theirs, come and go while we ask.
+    let ours = family_of(programs, me)
+    programs.retain { p => !ours.contains(p.pid) }
+    r.programs = .Some(move programs)
     r
 }
 

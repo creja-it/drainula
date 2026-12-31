@@ -1,0 +1,202 @@
+/// Deletes a folder by handles: every step starts from a folder that is open, never from a path, so
+/// a link put in the way while it works leads nowhere.
+namespace drainula
+
+pub struct Drained {
+    /// Files, links and folders that went.
+    pub things: u64 = 0
+    /// What they held. A file with another name elsewhere frees nothing.
+    pub bytes: u64 = 0
+    pub left: u64 = 0
+    /// Why the first of those is still there.
+    pub why: str = ""
+    /// The disk to stay on.
+    priv disk: u64 = 0
+    /// Folders that were too deep, by the names they have now at the top. Each still has to go.
+    priv raised: Vec<Vec<u8>> = []
+    /// How many there have been: no two get the same name.
+    priv risen: u64 = 0
+}
+
+priv fn Drained.keep(mut d: Drained, why: str) {
+    d.left += 1
+    if d.why.is_empty() { d.why = why.clone() }
+}
+
+/// How many folders are open at once. A Mac gives an app 256.
+priv const DEEPEST: u64 = 60
+/// How many times a folder is read again when it isn't empty yet, before somebody else is surely
+/// writing in it.
+priv const PASSES: u64 = 20
+
+/// Opens `path` one folder at a time and through no link. It must be spelled as the disk does.
+priv fn open_folder(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let at = std.os.DirFd.open_dir("/")?
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let next = try { at.open_dir_at_nofollow(part)? } catch { std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move at)
+            fail std.os.Errno { code }
+        } }
+        std.os.DirFd.close_quiet(move at)
+        at = next
+    }
+    at
+}
+
+priv fn is_folder(st: std.sys.CStat) -> bool { std.sys.stat_mode(st) & 0xf000 == 0x4000 }
+
+/// What a file gives back to the disk when this name of it goes.
+priv fn held(st: std.sys.CStat) -> u64 {
+    if std.sys.stat_nlink(st) > 1 { 0 } else { std.num.max(std.sys.stat_blocks(st), 0).to_u64() * 512 }
+}
+
+/// Removes what is at `path`, or only what is inside it when `keep_folder`. `path` has no links in
+/// it, `inode` is the number of what was judged there, and nothing on another disk is touched.
+pub fn drain(path: str, inode: u64, keep_folder: bool) -> Drained needs { std.os.Libc } {
+    let d = Drained {}
+    let parent = try { open_folder(folder_of(path))? } catch { std.os.Errno { code } => {
+        d.keep("The folder it's in couldn't be opened: ${std.os.Errno { code }.message()}")
+        return d
+    } }
+    drain_in(parent, last_name(path), inode, keep_folder, mut d)
+    std.os.DirFd.close_quiet(move parent)
+    d
+}
+
+priv fn drain_in(parent: std.os.DirFd, name: str, inode: u64, keep_folder: bool, mut d: Drained) needs { std.os.Libc } {
+    try {
+        let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !is_folder(st) {
+            // A version may be a single file. A link here wasn't here when the path was resolved.
+            if keep_folder || std.sys.stat_mode(st) & 0xf000 != 0x8000 || std.sys.stat_ino(st) != inode {
+                d.keep("It isn't what it was a moment ago")
+                return
+            }
+            parent.unlink_at(name, 0)?
+            d.things += 1
+            d.bytes += held(st)
+            return
+        }
+        let top = parent.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move top)
+        if std.sys.stat_ino(top.borrow().fstat()?) != inode {
+            d.keep("It isn't what it was a moment ago")
+            return
+        }
+        d.disk = std.sys.stat_dev(top.borrow().fstat()?)
+        if d.disk != std.sys.stat_dev(parent.borrow().fstat()?) {
+            d.keep("It's a whole disk")
+            return
+        }
+        empty(top, top, 0, mut d)
+        // Whatever couldn't be removed so far, these are finished: they aren't where they were any more.
+        let next: u64 = 0
+        while next < d.raised.len() {
+            let name = d.raised[next].clone()
+            finish(top, name, mut d)
+            next += 1
+        }
+        if keep_folder || d.left > 0 { return }
+        parent.unlink_at(name, std.os.AT_REMOVEDIR)?
+        d.things += 1
+    } catch { std.os.Errno { code } => d.keep(std.os.Errno { code }.message()) }
+}
+
+/// Removes a raised folder, or counts what is still in it.
+priv fn finish(top: std.os.DirFd, name: Vec<u8>, mut d: Drained) needs { std.os.Libc } {
+    let before = d.left
+    for _ in 0..PASSES {
+        remove_one(top, top, name, 0, mut d)
+        if d.left > before { return }
+        try { let _ = top.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)? } catch { std.os.Errno { .. } => return }
+    }
+    d.keep("Something keeps writing in it")
+}
+
+priv fn empty(top: std.os.DirFd, dir: std.os.DirFd, depth: u64, mut d: Drained) needs { std.os.Libc } {
+    // Go keeps its modules in folders nobody may write to. Only the owner's right is added, and only
+    // on what is about to go.
+    let before = d.left
+    try {
+        let mode = std.sys.stat_mode(dir.borrow().fstat()?)
+        if mode & 0o300 != 0o300 { std.os.fchmod(dir.raw_fd(), (mode & 0o7777 | 0o700).to_u32())? }
+    } catch { std.os.Errno { code } => {
+        d.keep("A folder is closed to writing: ${std.os.Errno { code }.message()}")
+        return
+    } }
+    for _ in 0..PASSES {
+        let all = try { names_in(dir)? } catch { std.os.Errno { code } => {
+            d.keep("A folder couldn't be read: ${std.os.Errno { code }.message()}")
+            return
+        } }
+        // Those that were raised have their turn after the rest.
+        let names = if depth == 0 { [n.clone() for n in all if !d.raised.contains(n)] } else { all }
+        if names.is_empty() { return }
+        for name in names { remove_one(top, dir, name, depth, mut d) }
+        if d.left > before { return }
+    }
+    d.keep("Something keeps writing in it")
+}
+
+/// All of them before any goes: a folder that changes while it's read may skip some.
+priv fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.Libc } fails { std.os.Errno } {
+    let all: Vec<Vec<u8>> = []
+    let cursor = std.os.DirCursor.new()
+    let chunk = std.bytes.Bytes.new()
+    // The handle has been read to its end by the pass before.
+    let again = dir.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move again)
+    while cursor.next(again, mut chunk, 65536)? is .Some(e) { all.push(chunk.view_of()[e.name_off..e.name_off + e.name_len].to_vec()) }
+    all
+}
+
+priv fn remove_one(top: std.os.DirFd, dir: std.os.DirFd, name: Vec<u8>, depth: u64, mut d: Drained) needs { std.os.Libc } {
+    try {
+        let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !is_folder(st) {
+            dir.unlink_at_bytes(name, 0)?
+            d.things += 1
+            d.bytes += held(st)
+            return
+        }
+        if std.sys.stat_dev(st) != d.disk {
+            d.keep("Another disk is mounted inside it")
+            return
+        }
+        if depth >= DEEPEST {
+            // Taken to the top, to be emptied from there: it's going anyway.
+            d.risen += 1
+            let up = std.bytes.of_str(".drainula-${std.sys.stat_ino(st)}-${d.risen}")
+            dir.rename_at_bytes(name, top, up)?
+            d.raised.push(up)
+            return
+        }
+        let inner = dir.open_dir_at_nofollow_bytes(name)?
+        defer std.os.DirFd.close_quiet(move inner)
+        // What was opened decides, not what was there a moment ago.
+        if std.sys.stat_dev(inner.borrow().fstat()?) != d.disk {
+            d.keep("Another disk is mounted inside it")
+            return
+        }
+        let before = d.left
+        empty(top, inner, depth + 1, mut d)
+        if d.left > before { return }
+        dir.unlink_at_bytes(name, std.os.AT_REMOVEDIR)?
+        d.things += 1
+    } catch { std.os.Errno { code } => {
+        // Gone by itself, or written in again: the next pass sees.
+        if code != std.os.ENOENT && code != std.os.ENOTEMPTY { d.keep(std.os.Errno { code }.message()) }
+    } }
+}
+
+/// Removes one new file of a worktree, through no link; "" when it went, or why it didn't.
+pub fn remove_file(folder: str, file: str) -> str needs { std.os.Libc } {
+    let path = "$folder/$file"
+    try {
+        let parent = open_folder(folder_of(path))?
+        defer std.os.DirFd.close_quiet(move parent)
+        parent.unlink_at(last_name(path), 0)?
+        ""
+    } catch { std.os.Errno { code } => std.os.Errno { code }.message() }
+}

@@ -137,7 +137,7 @@ An edit that protects less than now (a `remove` or a `set` that takes something 
 
 ```
 drainula scan [--json]
-drainula clean ID... [--looked ID]... [--dry-run] [--json]
+drainula clean ID... [--looked ID WHY]... [--dry-run] [--json]
 drainula history [--json]
 drainula restore N [--json]
 drainula config [list | set KEY VALUE | add KEY VALUE | remove KEY VALUE | apply FILE|-] [--json]
@@ -176,17 +176,62 @@ With `--json` the other commands print one object: `{"ok":false,"error":"..."}` 
 
 ## Cleaning
 
-`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks.
-What is `look` is refused too, unless its id comes after `--looked`: someone saw the reason and chose it. So a find that could go at the scan and now needs a look is left alone.
-It never takes a path that isn't an id the scan would give now.
+`clean` takes ids and judges each one again, from nothing, right before touching it. What `stays` is refused, whoever asks. It asks the Mac only what the judgement of that kind of thing uses; what it didn't ask counts as a question that failed, never as a no.
+What is `look` is refused too, unless its id comes after `--looked` with the reason somebody saw: the `why` of the scan, to the letter. Who looked agreed to that and to nothing else, so when the reason now isn't the very same it's refused, and `why` says the new one: `Look again, it isn't the reason you saw: ` and then the reason. When nobody looked it's `Look first: ` and then the reason. In the terminal the scan and the refusal print the whole command to copy, quoted for zsh and bash.
+**A question that failed can't be agreed to.** When `ps`, `lsof`, `launchctl` or T3 Code's database gave no answer about the kind of thing at hand, or the files git ignores couldn't all be read, it's refused, whoever asks and whatever they saw. `verdict` is empty then.
+It never takes a path that isn't an id the scan would give now: worktrees and build folders are looked for by the scan's own walk, once for each `clean`, and the id must match to the letter.
+Worktrees, build folders and caches are judged twice. After the first judgement it's read what exactly would go: for a worktree its commit, its branch, the files to put back and the commits left behind; for a cache whether it's a link, where it really is and which folder that is. Then a worktree and a build folder are measured, and so is a cache when it's only a rehearsal: a cache that goes is counted as it's emptied, which may take minutes. Then it's judged and read again, from nothing: both times it must be the same.
+`--dry-run` goes through the same steps, measuring and judging again as `clean` does, and stops at the first that would change something: it takes no lock and writes nothing, so what it refuses is what `clean` refuses.
 
-- **Program:** `SIGTERM`, only if pid and start time still match. Never `SIGKILL`: after 10 seconds it says it's still there. A simulator: `xcrun simctl shutdown`.
-- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. When generated files or lockfiles changed, exactly those are put back first; if git still refuses, something else came in and it stays. An orphan is moved to the Trash.
-- **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on.
+- **Program:** `SIGTERM`, only if pid, start time and command still match when asked a last time. Never `SIGKILL`: after 10 seconds it says it's still there, going by pid, start time and user, since many change their title while they quit. Only the program itself is told; if something it had started goes on, `why` says so. A simulator: `xcrun simctl shutdown`.
+- **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. Whatever the judgement said, it's asked once more right before that whether another worktree or another disk is inside it; the same goes for a cache. And both are gone through once, before the history, for a `.git` file of a worktree of any other repository that still knows it: then it's refused. A `.git` folder doesn't count, since packages are downloaded with one. When generated files or lockfiles changed, exactly those are put back first, as they are in the commit that was judged, after checking once more that it's still there, and stopping at the first that can't be; if git still refuses, something else came in: it stays, and since its generated files and lockfiles aren't as they were it's `partly`.
+  From before the second judgement to the end, the `clean` that will remove it holds the lock git takes to move `HEAD` (`HEAD.lock` in git's folder for the worktree, `reftable/tables.list.lock` when refs are in tables): nobody can commit or change branch in it meanwhile. A rehearsal takes none. When the lock is there already it's refused, before measuring and in a rehearsal too, and `why` says which file it is: killed right there, `clean` leaves it behind, and it has to be deleted by hand.
+  An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
+- **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on. It's done by folder handles, from `/` down, so a link put in the way leads nowhere. Folders closed to writing are opened to their owner. What can't be removed is counted and said, and the rest goes.
+  A cache is refused when it's in a git repository (but for a build folder that isn't a link), looking all the way up from where it really is to the home or to `/`: it would be somebody's project. So is a whole disk, and a link that leads nowhere.
 
-`history` is `~/Library/Application Support/Drainula/history.jsonl`, one line per thing removed. `restore N` makes a worktree again
-where it was, at its branch, or at its commit when the branch moved or is checked out elsewhere. It refuses a folder that exists.
-Restoring brings back what git had: not the ignored files.
+What git ignores in a worktree goes without git looking at it. So an ignored file made in the moment between the judgement and the removal goes too: it's the one thing nothing checks twice.
+
+A commit that only a branch on the remote holds is lost once that branch is deleted there and pruned here, so before a worktree goes its commit gets a reference in its repository, `refs/drainula/TIME-N`, and git's own cleanup leaves it alone. `restore` removes the reference. The commits only its own git folder still named get one each, `refs/drainula/TIME-N-1` and so on, but for those that come before others of them; `history` and `restore` name these, and they stay after `restore` too, since the new worktree doesn't know them. When git doesn't remove the worktree after all, it still names its commits: the references are taken away, and the history says none. Who doesn't want one any more deletes it with `git update-ref -d`.
+
+An interruption (`SIGINT`, `SIGTERM`, `SIGHUP`, or nobody reading the answers any more) stops `clean` after the thing it's on; the others are `left`. Whether somebody still reads is asked before each thing, and again once it's judged, before the history: then it's `left` too.
+Only one `clean` or `restore` at a time: a second one is refused. A rehearsal takes no lock, so it can go on beside them.
+
+`clean --json` prints lines like the scan's, with the same fields. Each id has a `started` and then one end, or only a `left`:
+
+| `t` | Means |
+|---|---|
+| `disk` | `bytes` free of `total`. First of all, and again before `done`: the space before and after. |
+| `started` | It's being judged again, and then removed. Only `id` is filled. |
+| `gone` | It went. `bytes` came free of the `total` it held. `why` is empty, or says something to know: `It's in the Trash`. |
+| `partly` | Something went for good and something is still there: `why` says what and why. So is a worktree whose generated files and lockfiles were put back and that git then refused. |
+| `failed` | It was tried and is all still there, `why` says why: a program that doesn't quit, a file that came in at the last moment. |
+| `refused` | It wasn't touched, for the reason in `why`. `verdict` is the one it has now, or empty when the scan wouldn't find it or a question failed. |
+| `left` | Its turn never came: `clean` was interrupted. |
+| `would` | Only with `--dry-run`: it would go now. `bytes` is its size. |
+| `warning` | Something else to know, in `why`: the end of something couldn't be written in the history. |
+| `done` | The end. Without it `clean` was cut short, and the history says where. |
+
+```json
+{"t":"started","id":"worktree:/a/b","kind":"","verdict":"","name":"","place":"","why":"","bytes":0,"total":0}
+{"t":"partly","id":"worktree:/a/b","kind":"worktree","verdict":"goes","name":"api / search-v2","place":"/a/b","why":"Some files couldn't be removed. The rest, which git doesn't know any more, is where it was","bytes":4096,"total":8192}
+{"t":"refused","id":"cache:pnpm","kind":"cache","verdict":"look","name":"pnpm store","place":"/h/Library/pnpm/store","why":"Look first: It comes back, but it may take long, or not be needed at all","bytes":0,"total":0}
+```
+
+An id given twice counts once, and having looked counts; with two reasons, the last. It exits 0 when everything went, 1 otherwise. When nothing can start (a wrong configuration, a history that can't be written, another `clean` going on) it prints one refusal, as above, and exits 1.
+`bytes` of a cache is what its files held, those with another name elsewhere not counted; of a worktree, what `du` measured; of a program, its memory. The Mac may give the space back later, or less of it: files copied by cloning share it.
+`--dry-run` judges and measures, and writes nothing, not even the history.
+
+`history` is `~/Library/Application Support/Drainula/history.jsonl`. Each thing has a line, on the disk, before it's touched, with `state` `started`, and another with how it ended (`gone`, `partly`, `failed`, `restored`): the last line with the same `n` counts.
+A thing still `started` was cut short, or is going on now. If the first line can't be written the thing isn't touched. A line cut short spoils only itself.
+
+`history --json` prints `"ok":true` with `file`, `broken` (how many lines couldn't be read) and `items`, oldest first, each with
+`n`, `state`, `at` (seconds since 1970), `id`, `kind`, `name`, `place`, `why`, `bytes`, `repository`, `branch` (empty when it was on none), `commit`, `kept_by` (the reference), `aside` (those of the commits it had left behind), `entry` (git's own folder for the worktree), `listed` (its path as git has it there), `inode` (the number of its folder) and `trash` (where it is there). `kept_by` and `aside` are empty when those references aren't there; after `started` alone they may not have been made. A worktree with a `commit` can be restored.
+
+`restore N` makes a worktree again where it was, at its branch, or at its commit when the branch moved, is gone or is checked out elsewhere. It refuses a folder that exists, a repository or a commit that is gone, and a place that now leads elsewhere.
+A thing already `restored` is refused: what became of it since isn't written anywhere.
+When the removal was cut short after the folder went, git still lists the worktree, in `entry`, and that alone is dropped first, never with `--force`. It must be the one that was left there: still about the path in `listed`, written before the removal, of a thing that ended as `started` or `gone`, at the same commit, with nothing staged, not locked and with no commit that nothing else holds. And the disk must not find the folder by its number, which it would if it had only been moved. In doubt nothing is touched, and `error` says what git still lists.
+Restoring brings back what git had: not the ignored files, nor what was put back. The repository's hooks don't run, and neither does the large file filter: what a repository keeps elsewhere comes back as the pointer git has, since there's no network to ask for the rest. `--json` prints `"ok":true` with `n`, `place`, `branch` (empty when it's only at its commit), `commit`, `why` it isn't on its branch and `aside`, as in the history.
 
 ## Set up with an AI
 

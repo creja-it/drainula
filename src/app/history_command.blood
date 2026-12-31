@@ -1,0 +1,61 @@
+/// `drainula history` and `drainula restore`: what was removed, and making a worktree again.
+namespace drainula
+
+pub fn history_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula history [--json]") }
+    let h = try { load_history(home)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) }
+    for x in mut h.records {
+        if x.state == STARTED { x.why = cut_short(x) }
+    }
+    if r.json {
+        let rows = [std.json.encode(x) for x in h.records]
+        out("{\"ok\":true,\"file\":${std.json.encode(history_path(home))},\"broken\":${h.broken},\"items\":[${std.text.join(rows, ",")}]}")
+        return DONE
+    }
+    let rows: Vec<str> = []
+    for x in h.records {
+        let day = std.time.format_rfc3339(std.time.Timestamp { ns: (std.num.min(x.at, 9000000000) * SECOND).to_i64() })
+        rows.push("${x.n}  $day  ${x.state}  ${size_text(x.bytes)}  ${printable(x.name)}${if x.why.is_empty() { "" } else { ": ${printable(x.why)}" }}")
+        if !x.place.is_empty() { rows.push("      ${printable(x.place)}") }
+        if !x.aside.is_empty() { rows.push("      ${aside_text(x)}") }
+    }
+    if rows.is_empty() { rows.push("nothing yet") }
+    if h.broken > 0 { rows.push("! ${count_text(h.broken, "line", "lines")} couldn't be read") }
+    out(std.text.join(rows, "\n"))
+    DONE
+}
+
+/// The record was written and its end wasn't: Drainula is still at it, or was stopped there.
+priv fn cut_short(x: Record) -> str needs { std.sys.Fs } {
+    if x.kind == RUNNING { return "It isn't known how it ended" }
+    match is_there(x.place) {
+        .Some(yes) => if yes { "It isn't known how it ended: something is still there, maybe not all" } else { "It isn't known how it ended: nothing is there now" }
+        .None => "It isn't known how it ended"
+    }
+}
+
+priv fn aside_text(x: Record) -> str { "commits it had left behind ${if x.state == STARTED { "were about to be" } else { "are" }} kept in ${std.text.join(x.aside, ", ")}" }
+
+pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, Disk } {
+    let wanted: Option<u64> = if args.len() == 1 { number(args[0]) } else { .None }
+    let .Some(n) = wanted else { return r.fail_with(MISUSED, "usage: drainula restore N [--json], with N as in drainula history") }
+    let fd = try { open_history(home)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let h = try { records_in(fd)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) }
+    let found: Option<Record> = .None
+    for x in h.records { if x.n == n { found = .Some(x.clone()) } }
+    let .Some(x) = found else { return r.fail_with(REFUSED, "the history has no $n") }
+    let done = try { restore_worktree(settle(home, Config {}), x)? } catch { RestoreError { msg } => return r.fail_with(REFUSED, msg) }
+    x = Record { state: RESTORED.clone(), why: done.why.clone(), kept_by: done.kept_by.clone(), aside: done.aside.clone(), ..x.clone() }
+    // It's there whatever the history says; the next reader is only told less.
+    let noted = try { add_record(fd, x)?; true } catch { HistoryError { .. } => false }
+    if r.json { out("{\"ok\":true,\"n\":$n,\"place\":${std.json.encode(x.place)},\"branch\":${std.json.encode(done.branch)},\"commit\":${std.json.encode(x.commit)},\"why\":${std.json.encode(done.why)},\"aside\":${std.json.encode(x.aside)}}") }
+    else {
+        out("${printable(x.place)} is back, ${if done.branch.is_empty() { "at the commit ${x.commit}" } else { "on ${printable(done.branch)}" }}")
+        if !done.why.is_empty() { out("${printable(done.why)}.") }
+        out("What git ignored in it didn't come back.")
+        if !x.aside.is_empty() { out("The ${aside_text(x)}.") }
+    }
+    if !noted { std.sys.Stdio.eprintln("drainula: the history couldn't be written, and still says it's gone") }
+    DONE
+}

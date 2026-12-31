@@ -264,10 +264,7 @@ pub fn left_behind(a: Around, path: str, dir: str) -> Option<Behind> needs { std
 }
 
 /// The find about the worktree at `path`, spelled as the disk does. `.None` when it isn't one: a main
-/// checkout, a submodule, a plain folder.
-pub fn look_at_worktree(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } { look_with(a, path, .None) }
-
-/// The same, with what git has already said about it.
+/// checkout, a submodule, a plain folder. `known` is what git has already said about it.
 pub fn look_with(a: Around, path: str, known: Option<Heard>) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let .Some(f) = worktree_facts(a, path, known) else { return .None }
     .Some(found_line(WORKTREE, "worktree:$path", f.name, path, judge_worktree(f.outside, f.inside)))

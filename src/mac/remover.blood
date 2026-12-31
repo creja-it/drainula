@@ -1,0 +1,472 @@
+/// Removes one thing that was just judged. Each step checks again what may have changed since the one
+/// before, and when in doubt leaves the thing where it is.
+namespace drainula
+
+/// How it went: `gone`, `partly` or `failed`.
+pub struct Ending {
+    pub t: str
+    pub why: str = ""
+    /// What came free, of what it held.
+    pub bytes: u64 = 0
+    pub total: u64 = 0
+    pub trash: str = ""
+    /// The references that kept its commits were taken away again: it's still there and names them.
+    pub refs_dropped: bool = false
+}
+
+priv fn failed(why: str) -> Ending { Ending { t: FAILED.clone(), why: why.clone() } }
+
+/// Why `folder` can't go with all that is in it, or "": another worktree or another disk is inside. The
+/// judgement asks it too, and here it's asked again, whatever that said, as the last thing before the
+/// removal: whoever removes goes into them without asking. `common` is where the repository keeps what
+/// is git's, "" when there's none.
+priv fn not_of_it(a: Around, folder: str, common: str) -> str needs { std.sys.Fs, Disk } {
+    let holds = if common.is_empty() { Holds { disk: disk_inside(folder) } } else { holds_of(a, folder, common) }
+    if stays_for(holds) is .Some(j) { j.why.clone() } else { "" }
+}
+
+/// How many folders a task reads before it takes others.
+priv const A_FEW: u64 = 64
+
+/// Whether what is at `path` may hold a worktree of another repository, though it couldn't be read: a
+/// folder the disk won't open, or a question nobody answered. What isn't there any more, what isn't a
+/// folder, and what is longer than the disk can name hold nothing: no git could work there either.
+priv fn may_hold(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let kind = std.sys.Fs.stat(path)?.kind
+        // A link is followed by whoever lists it, so only a folder and a link are worth walking.
+        kind is .Dir || kind is .Symlink
+    } catch {
+        std.sys.IoError { kind, .. } => !(kind is .NotFound) && !(kind is .NotDir) && !(kind is .Other { code } && code == std.os.ENAMETOOLONG)
+    }
+}
+
+/// A worktree of any repository somewhere inside `folder`, going by its `.git` file; "" when there's
+/// none, and `.Err` with the folder it couldn't read, since what is in that nobody knows. It goes
+/// through all of it, so it's asked once, when all the rest is settled. A `.git` folder isn't a reason:
+/// packages are downloaded with one.
+pub fn worktree_within(a: Around, folder: str) -> Result<str, str> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
+    // A cache may be one file, as a version is, and nothing is inside a file.
+    if !may_hold(folder) { return .Ok("") }
+    let level: Vec<str> = [folder.clone()]
+    let unknown = ""
+    while !level.is_empty() {
+        let now = std.mem.replace(mut level, [])
+        let parts = std.tasks.for_n_bounded((now.len() + A_FEW - 1) / A_FEW, WIDTH) { k => {
+            let buffer = std.bytes.Bytes.zeroed(BUFFER)
+            let next: Vec<str> = []
+            let found = ""
+            let shut = ""
+            for i in k * A_FEW..std.num.min((k + 1) * A_FEW, now.len()) {
+                let gone = false
+                let .Some(entries) = Disk.list_names(now[i], mut buffer, mut gone) else {
+                    // What isn't there any more has nothing inside it. What can't be read may have a
+                    // worktree of another repository in it.
+                    if !gone && shut.is_empty() && may_hold(now[i]) { shut = now[i].clone() }
+                    continue
+                }
+                for e in entries {
+                    if e.is_folder && e.name != ".git" { next.push("${now[i]}/${e.name}") }
+                    if e.name == ".git" && e.is_file && now[i] != folder && is_live_worktree(a, now[i]) { found = now[i].clone() }
+                }
+            }
+            (next, found, shut)
+        } }
+        for (next, found, shut) in parts {
+            if !found.is_empty() { return .Ok(found.clone()) }
+            if unknown.is_empty() { unknown = shut.clone() }
+            for f in next { level.push(f.clone()) }
+        }
+    }
+    if unknown.is_empty() { .Ok("") } else { .Err(unknown) }
+}
+
+/// Whether git still knows a worktree by the `.git` file in `folder`; also when it can't be found out.
+priv fn is_live_worktree(a: Around, folder: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    match git_file_of(a.env, a.far, folder) {
+        .None => true
+        .Some(.Worktree(dir)) => !(is_there(dir) is .Some(yes) && !yes)
+        .Some(_) => false
+    }
+}
+
+// ---- programs --------------------------------------------------------------------------------------
+
+/// How long a program has to quit.
+priv const PATIENT_SECONDS: u64 = 10
+
+/// The program with this pid now, asked together with `launchd`, which is always there: an answer
+/// without it is no answer. The outer `.None` is that.
+priv fn program_now(env: Vec<str>, pid: u64) -> Option<Option<Program>> needs { std.sys.Process } {
+    let programs = read_programs(ask(env, "/", "ps", ["-p", "$pid,1", "-o", PS[1].clone(), "-ww"], 10).out)
+    let found: Option<Program> = .None
+    let sure = false
+    for p in programs {
+        if p.pid == 1 { sure = true }
+        if p.pid == pid { found = .Some(p.clone()) }
+    }
+    if sure { .Some(move found) } else { .None }
+}
+
+priv fn is_same_program(now: Program, judged: Program) -> bool { now.start == judged.start && now.user == judged.user && now.command == judged.command }
+
+/// The same one, though it may have changed its title: many do when they're asked to quit.
+priv fn is_still_there(now: Program, was: Program) -> bool { now.pid == was.pid && now.start == was.start && now.user == was.user }
+
+/// The program that was judged, if it's still the one with its pid, or why it can't be asked to quit.
+/// The judgement took a second or so, and in that time a pid can end and be given to another.
+priv fn read_program(a: Around, l: Line) -> Result<Program, str> needs { std.sys.Process } {
+    let .Some(pid) = pid_of(l.id) else { return .Err(NOT_A_FIND.clone()) }
+    let judged: Option<Program> = .None
+    if a.programs is .Some(all) { for p in all { if p.pid == pid { judged = .Some(p.clone()) } } }
+    let .Some(p) = judged else { return .Err(NOT_A_FIND.clone()) }
+    let .Some(now) = program_now(a.env, pid) else { return .Err("ps couldn't say whether it's still the same program") }
+    let .Some(it) = now else { return .Err("It had already quit") }
+    if !is_same_program(it, p) || it.parent != p.parent { return .Err("It isn't the same program any more") }
+    .Ok(p)
+}
+
+/// Asks a program to quit. Never forces it.
+pub fn stop_program(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Clock } {
+    let p = match read_program(a, l) {
+        .Ok(p) => p
+        .Err(why) => return failed(why)
+    }
+    let programs: Vec<Program> = if a.programs is .Some(all) { all.clone() } else { [] }
+    let family = family_of(programs, p.pid)
+    try { std.sys.Process.kill(p.pid, std.os.SIGTERM)? } catch { std.os.Errno { code } => return failed("It couldn't be asked to quit: ${std.os.Errno { code }.message()}") }
+    for _ in 0..PATIENT_SECONDS * 5 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 200000000 })
+        let .Some(later) = program_now(a.env, p.pid) else { continue }
+        let there = if later is .Some(x) { is_still_there(x, p) } else { false }
+        if there { continue }
+        // What it had started may live on.
+        let orphans: u64 = 0
+        if family.len() > 1 {
+            for x in read_programs(ask(a.env, "/", "ps", PS, 20).out) {
+                for old in programs { if old.pid != p.pid && family.contains(old.pid) && is_still_there(x, old) { orphans += 1 } }
+            }
+        }
+        return Ending { t: GONE.clone(), bytes: l.bytes, total: l.bytes, why: if orphans == 0 { "" } else { "${count_text(orphans, "program", "programs")} it had started still running" } }
+    }
+    failed("It was asked to quit and is still there after $PATIENT_SECONDS seconds")
+}
+
+pub fn stop_simulator(a: Around, l: Line) -> Ending needs { std.sys.Process } {
+    let udid = l.id[SIMULATOR_ID.len()..].clone()
+    let answer = ask(a.env, "/", "xcrun", ["simctl", "shutdown", udid], 60)
+    let (on, trouble) = find_simulators(a)
+    if !trouble.is_empty() { return failed("It was asked to shut down, and then $trouble") }
+    for s in on { if s.id == l.id { return failed(if answer.trouble.is_empty() { "It was asked to shut down and is still on" } else { answer.trouble }) } }
+    Ending { t: GONE.clone(), bytes: l.bytes, total: l.bytes }
+}
+
+// ---- caches ----------------------------------------------------------------------------------------
+
+/// Why emptying where a cache leads would take more than the cache, or "". The judgement has already
+/// refused the home, whole disks and folders with projects; here it's about one project alone.
+priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs { std.sys.Fs } {
+    if is_too_wide(real, a.home, a.looks) { return "It leads to a folder that holds more than a cache" }
+    // A build folder is inside its project by nature, unless it's a link.
+    if l.id.starts_with(BUILD_ID) && !is_link { return "" }
+    let at = real.clone()
+    // All the way up. Only the home and what it's in don't count: a home may be a repository, for the
+    // settings its owner keeps, and all caches are in it.
+    while at.len() > 1 && !is_inside(a.home, at) {
+        let .Some(yes) = is_there("$at/.git") else { return "It couldn't be looked into" }
+        if yes { return "It leads into a git repository" }
+        at = folder_of(at)
+    }
+    ""
+}
+
+/// Where a cache is, and which folder: another one at the same path isn't the one that was judged.
+@derive(Eq)
+pub struct Way {
+    /// Only what is in the folder it leads to goes.
+    pub is_link: bool
+    pub real: str
+    pub dev: u32
+    pub inode: u64
+}
+
+/// Follows a cache to where it is, or says why it can't be removed.
+priv fn read_way(a: Around, l: Line) -> Result<Way, str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return .Err("It isn't there any more") }
+    let real = real_path_of(a, l.place)
+    let astray = leads_astray(a, l, real, is_link)
+    if !astray.is_empty() { return .Err(astray) }
+    let .Some(spot) = Disk.look_up(real) else { return .Err(if is_link { "It's a link that leads nowhere" } else { "It couldn't be looked into" }) }
+    let .Some(above) = Disk.look_up(folder_of(real)) else { return .Err("It couldn't be looked into") }
+    if above.dev != spot.dev { return .Err("It's a whole disk") }
+    if is_link && !spot.is_folder { return .Err("It's a link that leads to no folder") }
+    let common = ""
+    if l.id.starts_with(BUILD_ID) {
+        let .Some(c) = only_built(a, l.place) else { return .Err("Git couldn't say whether it's only what was built") }
+        common = c.clone()
+    }
+    let inside = not_of_it(a, real, common)
+    if !inside.is_empty() { return .Err(inside) }
+    .Ok(Way { is_link, real, dev: spot.dev, inode: spot.inode })
+}
+
+/// Removes a cache; when it's a link, only what is in the folder it leads to. `way` is where it was
+/// when it was judged.
+pub fn remove_cache(a: Around, l: Line, way: Way) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+    match read_way(a, l) {
+        .Ok(now) => if now != way { return failed("It isn't what it was a moment ago") }
+        .Err(why) => return failed(why)
+    }
+    let is_link = way.is_link
+    let d = drain(way.real, way.inode, is_link)
+    if d.left == 0 { return Ending { t: GONE.clone(), bytes: d.bytes, total: d.bytes, why: if is_link { "Emptied; the link and its folder are still there" } else { "" } } }
+    let why = "${count_text(d.left, "thing", "things")} couldn't be removed: ${d.why}"
+    let left = measure(a.env, l.id, l.place).bytes
+    Ending { t: if d.things > 0 { PARTLY.clone() } else { FAILED.clone() }, why, bytes: d.bytes, total: d.bytes + left }
+}
+
+// ---- worktrees -------------------------------------------------------------------------------------
+
+/// What has to be known about a worktree to remove it, and to make it again.
+@derive(Eq)
+pub struct Tree {
+    /// Git's own folder for it.
+    pub dir: str
+    pub repository: str
+    /// The repository is gone, and git can't help.
+    pub orphan: bool
+    pub branch: str = ""
+    pub commit: str = ""
+    /// What has to be put back first.
+    pub spare: Vec<Spare> = []
+    /// Commits only git's folder for it still names, but for those that come before others of them.
+    pub behind: Vec<str> = []
+    /// Where it is as git has it, and which folder.
+    pub listed: str = ""
+    pub inode: u64 = 0
+}
+
+/// Settings on top of `ask_git`'s for what writes: nobody's hooks, large files left as pointers,
+/// which is also how they're compared, and new files seen even by who told git not to mention them:
+/// before it removes a worktree git looks for them with these settings.
+priv const WRITING: [str; 6] = ["-c", "core.hooksPath=/dev/null", "-c", "filter.lfs.smudge=cat", "-c", "status.showUntrackedFiles=normal"]
+
+priv fn tell_git(env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } {
+    let all: Vec<str> = []
+    for w in WRITING { all.push(w.clone()) }
+    for x in args { all.push(x.clone()) }
+    ask_git(env, folder, all, seconds)
+}
+
+/// The changes that a build or an install made. `.None` when git can't say, or somebody else's are there.
+priv fn spare_in(env: Vec<str>, path: str) -> Option<Vec<Spare>> needs { std.sys.Process } {
+    let s = ask_git(env, path, ["status", "--porcelain", "-z", "--no-renames", "-uall"], 60)
+    if !s.ok { return .None }
+    let c = read_status(s.out)
+    if c.theirs > 0 { .None } else { .Some(c.spare.clone()) }
+}
+
+/// Reads all of it, or says why the worktree can't go. Asked once before the judgement and once after:
+/// when the two agree, the judgement was about the very same files.
+pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let .Some(.Worktree(dir)) = git_file_of(a.env, a.far, path) else { return .Err(NOT_A_FIND.clone()) }
+    if is_too_wide(path, a.home, a.looks) { return .Err("It holds more than a worktree") }
+    let t = Tree { dir: dir.clone(), repository: common_folder(dir), orphan: is_there(dir) is .Some(there) && !there }
+    let inside = not_of_it(a, path, if t.orphan { "" } else { t.repository })
+    if !inside.is_empty() { return .Err(inside) }
+    if t.orphan {
+        let disk = volume_of(dir)
+        if !disk.is_empty() && !(is_there(disk) is .Some(yes) && yes) { return .Err("Its repository is on a disk that isn't connected") }
+        // To the Trash things are moved, and that can't be done from one disk to another.
+        let trash = Disk.look_up("${a.home}/.Trash")
+        if trash is .None { trash = Disk.look_up(a.home) }
+        if !(trash is .Some(to) && Disk.look_up(path) is .Some(here) && here.dev == to.dev) { return .Err(FAR_FROM_TRASH.clone()) }
+        return .Ok(t)
+    }
+    let .Some(branch) = branch_of(a, path, dir) else { return .Err("Git couldn't say which branch it's on") }
+    t.branch = branch.clone()
+    let head = ask_git(a.env, path, ["rev-parse", "--verify", "HEAD^{commit}"], 20)
+    if !head.ok { return .Err("Git couldn't say which commit it's at") }
+    t.commit = head.out.trim()
+    let .Some(spare) = spare_in(a.env, path) else { return .Err("Something changed in it just now, or git couldn't say") }
+    t.spare = spare.clone()
+    let .Some(behind) = left_behind(a, path, dir) else { return .Err("Git couldn't say whether it left commits behind that are nowhere else") }
+    t.behind = behind.tips.clone()
+    t.listed = worktree_of(dir)
+    let .Some(spot) = Disk.look_up(path) else { return .Err("It couldn't be looked into") }
+    t.inode = spot.inode
+    .Ok(t)
+}
+
+priv const FAR_FROM_TRASH: str = "It's on another disk than the Trash: move it there by hand"
+
+/// The lock git itself takes to move `HEAD`, or "" when there's no git to do it.
+pub fn lock_of(t: Tree) -> str needs { std.sys.Fs } {
+    if t.orphan { return "" }
+    // Where refs are in tables, one lock is for all that is the worktree's own.
+    if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+}
+
+/// Why `lock` can't be taken, or "": git holds it, or a program that was cut short left it there.
+pub fn why_locked(lock: str) -> str needs { std.sys.Fs } {
+    if lock.is_empty() || is_there(lock) is .Some(yes) && !yes { "" } else { "Git is at work in it, or was cut short there and left $lock behind" }
+}
+
+/// Takes it: as long as it's there nobody can commit or change branch in the worktree, and git removes
+/// it with the rest.
+pub fn hold_still(lock: str) -> Option<str> needs { std.sys.Fs } {
+    if lock.is_empty() { return .Some("") }
+    try {
+        let fd = std.sys.Fs.open(lock, .CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        .Some(lock.clone())
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Gives back the lock of `hold_still`, if git hasn't removed it.
+pub fn let_go(lock: str) needs { std.sys.Fs } { if !lock.is_empty() { let _ = try std.sys.Fs.remove(lock) } }
+
+/// Whether it's still at the commit and on the branch that were judged.
+priv fn is_at(a: Around, l: Line, t: Tree) -> bool needs { std.sys.Process, std.sys.Fs } {
+    ask_git(a.env, l.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() == t.commit && branch_of(a, l.place, t.dir) is .Some(on) && on == t.branch
+}
+
+/// Why it can't go after all, or "".
+priv fn why_not_now(a: Around, l: Line, t: Tree) -> str needs { std.sys.Process, std.sys.Fs, Disk } { if is_at(a, l, t) { not_of_it(a, l.place, t.repository) } else { MOVED } }
+
+/// Keeps the commit from git's own cleanup until the worktree is made again: a commit that only a
+/// remote branch holds is lost once that branch is deleted there and pruned here.
+pub fn keeping_ref(r: Record) -> str { "refs/drainula/${r.at}-${r.n}" }
+
+/// The same for the commits it had left behind, one each.
+pub fn aside_refs(r: Record, t: Tree) -> Vec<str> { ["${keeping_ref(r)}-${i + 1}" for i in 0..t.behind.len()] }
+
+/// Makes the references of `r`; `false` when git couldn't make them all.
+priv fn keep_commits(a: Around, t: Tree, r: Record) -> bool needs { std.sys.Process } {
+    // An empty old value means that it mustn't exist yet.
+    if !tell_git(a.env, t.repository, ["update-ref", r.kept_by.clone(), t.commit.clone(), ""], 20).ok { return false }
+    for i in 0..r.aside.len() { if !tell_git(a.env, t.repository, ["update-ref", r.aside[i].clone(), t.behind[i].clone(), ""], 20).ok { return false } }
+    true
+}
+
+/// Takes them away again when the worktree is still there, with all that it names.
+priv fn drop_commits(a: Around, t: Tree, r: Record) needs { std.sys.Process } {
+    let _ = tell_git(a.env, t.repository, ["update-ref", "-d", r.kept_by.clone(), t.commit.clone()], 20)
+    for i in 0..r.aside.len() { let _ = tell_git(a.env, t.repository, ["update-ref", "-d", r.aside[i].clone(), t.behind[i].clone()], 20) }
+}
+
+priv const MOVED: str = "It moved to another commit just now"
+/// What is said after git was asked to remove it and the disk wouldn't say whether it went, or
+/// something still answers at its path: what keeps its commits stays, and `restore` says the rest.
+priv const UNSURE_WENT: str = "Git was asked to remove it, and whether it went couldn't be told: its commits are kept, and git worktree list says"
+priv const UNSURE_LISTED: str = "Whether git still lists it couldn't be told: its commits are kept, and git worktree list says"
+priv const LEFT_AT_PATH: str = "Git said it had removed it, and something is still at its path: its commits are kept, and git worktree list says"
+/// It went, and git's own folder for it couldn't be read, so whether git lists it yet is unknown.
+priv const LISTED_UNREAD: str = "It went, and whether git still lists it couldn't be read: git worktree prune in case it does"
+/// How many files one git command puts back.
+priv const HANDFUL: u64 = 100
+
+/// Puts back what a build or an install changed, as it is in the commit that was judged, and stops at
+/// the first thing that can't be. Says how many were, and what went wrong or "".
+priv fn put_back(a: Around, l: Line, t: Tree) -> (u64, str) needs { std.sys.Process, std.os.Libc } {
+    let done: u64 = 0
+    let handful: Vec<str> = []
+    for s in t.spare {
+        if !s.is_new {
+            handful.push(s.path.clone())
+            continue
+        }
+        let why = remove_file(l.place, s.path)
+        if !why.is_empty() { return (done, "A generated file couldn't be removed: $why") }
+        done += 1
+    }
+    for from in 0..(handful.len() + HANDFUL - 1) / HANDFUL {
+        let some = handful.slice(from * HANDFUL, std.num.min((from + 1) * HANDFUL, handful.len()))
+        // Literal: a file may have a name that git would read as a pattern.
+        let args: Vec<str> = ["--literal-pathspecs", "restore", "--source=${t.commit}", "--staged", "--worktree", "--"]
+        for f in some { args.push(f.clone()) }
+        if !tell_git(a.env, l.place, args, 120).ok { return (done, "Git couldn't put the generated files back") }
+        done += some.len()
+    }
+    (done, "")
+}
+
+/// Removes a worktree with git, never with `--force`. `size` is what it held.
+pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+    if !keep_commits(a, t, r) {
+        drop_commits(a, t, r)
+        return Ending { refs_dropped: true, ..failed("Git couldn't set its commits aside") }
+    }
+    // Before anything in it changes: files put back over somebody's new commit would be their loss.
+    let trouble = why_not_now(a, l, t)
+    let done: u64 = 0
+    if trouble.is_empty() && !t.spare.is_empty() {
+        let (some, why) = put_back(a, l, t)
+        done = some
+        trouble = if why.is_empty() { why_not_now(a, l, t) } else { why }
+    }
+
+    let answer = Answer { ok: false }
+    if trouble.is_empty() {
+        // Half an hour: stopped halfway it would leave half a worktree.
+        answer = tell_git(a.env, t.repository, ["worktree", "remove", "--", l.place.clone()], 1800)
+        let there = is_there(l.place)
+        let listed = is_there(t.dir)
+        let known = !(listed is .Some(yes) && !yes)
+        if there is .Some(yes) && !yes {
+            return Ending { t: GONE.clone(), bytes: size, total: size, why: if listed is .None { LISTED_UNREAD } else if known { "Git still lists it: git worktree prune" } else { "" } }
+        }
+        // A question that couldn't be answered is not a no: the folder may have gone with the commits
+        // that only it names, so nothing that keeps them is taken away.
+        if there is .None || listed is .None {
+            return Ending { t: PARTLY.clone(), total: size, why: if there is .None { UNSURE_WENT } else { UNSURE_LISTED } }
+        }
+        if answer.ok && answer.trouble.is_empty() && !answer.complaint.contains("failed to delete") {
+            // Git says it had removed it, and something answers at its path all the same.
+            return Ending { t: PARTLY.clone(), total: size, why: LEFT_AT_PATH }
+        }
+        if !known || !answer.trouble.is_empty() || answer.complaint.contains("failed to delete") {
+            // It asks first and removes afterwards, so from here on something may be missing.
+            let left = measure(a.env, l.id, l.place).bytes
+            return Ending {
+                t: PARTLY.clone(), total: size, bytes: if size > left { size - left } else { 0 }
+                why: "${if answer.trouble.is_empty() { "Some files couldn't be removed" } else { answer.trouble }}. ${if known { "The rest" } else { "The rest, which git doesn't know any more," }} is where it was"
+            }
+        }
+        trouble = "Git didn't want to remove it: ${why_not_removed(answer.complaint)}"
+    }
+    drop_commits(a, t, r)
+    if done == 0 { return Ending { refs_dropped: true, ..failed(trouble) } }
+    Ending { t: PARTLY.clone(), refs_dropped: true, total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
+}
+
+/// Moves a worktree without a repository to the Trash: git can't say what is lost with it.
+pub fn trash_worktree(l: Line, r: Record, size: u64) -> Ending needs { std.sys.Fs, Disk } {
+    let to = r.trash.clone()
+    try { std.sys.Fs.make_dir_all(folder_of(to))? } catch { std.sys.IoError { .. } => return failed("It couldn't be moved to the Trash") }
+    // The move itself says whether the name was taken: the Trash may not let itself be looked at,
+    // and between a look and a move another thing may take it.
+    match Disk.move_alone(l.place, to) {
+        .None => Ending { t: GONE.clone(), total: size, why: "It's in the Trash", trash: to },
+        .Some(.Taken) => failed("The Trash already has one with its name"),
+        .Some(.Far) => failed(FAR_FROM_TRASH),
+        .Some(.Refused) => failed("It couldn't be moved to the Trash")
+    }
+}
+
+pub fn trash_name(home: str, r: Record) -> str { "$home/.Trash/${last_name(r.place)} (Drainula ${r.at}-${r.n})" }
+
+// ---- all of them ------------------------------------------------------------------------------------
+
+/// What is about to go, exactly. Read before a judgement and after it: when nothing changed in between,
+/// the judgement was about this very thing.
+@derive(Eq)
+pub enum Thing { Program, Simulator, Cache { way: Way }, Worktree { tree: Tree } }
+
+/// Reads it, or says why it can't be removed: all that can be known without trying.
+pub fn read_thing(a: Around, l: Line) -> Result<Thing, str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if l.kind == WORKTREE { return match read_tree(a, l.place) { .Ok(tree) => .Ok(.Worktree { tree }), .Err(why) => .Err(why) } }
+    if l.kind == CACHE { return match read_way(a, l) { .Ok(way) => .Ok(.Cache { way }), .Err(why) => .Err(why) } }
+    if l.id.starts_with(SIMULATOR_ID) { return .Ok(.Simulator) }
+    match read_program(a, l) { .Ok(_) => .Ok(.Program), .Err(why) => .Err(why) }
+}

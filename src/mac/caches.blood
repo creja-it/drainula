@@ -20,7 +20,14 @@ priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process
             let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
             if !only.is_empty() && id != only { continue }
             let there: Option<bool> = .Some(true)
-            if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
+            if c.guarded {
+                if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue }
+                // Whether it's there macOS says freely. Who opens it waits until the owner has answered,
+                // so a program that can be left behind tries first.
+                let opened = ask(a.env, "/", "/bin/sh", ["-c", "/bin/ls -f \"$$1\" >/dev/null 2>&1 & wait $$!", "sh", path.clone()], 5)
+                if !opened.trouble.is_empty() && only.is_empty() { all.push(warning_line("${c.title}: macOS may be asking whether Drainula can look there. Answer it, then scan again")) }
+                if !opened.ok { continue }
+            }
             else {
                 there = is_there_in_time(a.env, a.far, path)
                 if there is .Some(yes) && !yes { continue }

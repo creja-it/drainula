@@ -128,7 +128,7 @@ ROW
     running:513:*) ended 1 failed "$id" "$k" goes "$n" "$p" "It's still there after 10 seconds" 0 0;;
   esac
   [ "$v" = look ] && [ $looked = no ] && ended 1 refused "$id" "$k" look "$n" "$p" "Look first: $w" 0 0
-  plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they're somebody else's" $((b / 2)) "$b"
+  plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they belong to somebody else, and are where they were. The rest went" $((b / 2)) "$b"
   sleep "$PACE"
   echo "$id" >>"$gone"
   [ "$b" = '?' ] && b=0

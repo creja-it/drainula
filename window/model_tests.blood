@@ -405,11 +405,29 @@ test "one that went in part isn't gone, and says why" {
     s.change(.Ask(.Some(.Cache)))
     s.change(.Drain)
     let _ = answer(mut s, 1, lines([told("disk", "", "", 35_000_000_000, 460_000_000_000), told("partly", "c1", "2 files couldn't be removed", 6_000_000_000, 8_000_000_000), told("warning", "", "The history couldn't be written", 0, 0), told("disk", "", "", 41_000_000_000, 460_000_000_000)]), "")
-    assert s.drain.items[0].end is .Kept { why } && why == "2 files couldn't be removed"
+    assert s.drain.items[0].end is .Partly { why } && why == "2 files couldn't be removed" && s.drain.partly().len() == 1 && s.drain.kept().is_empty()
     assert s.drain.gone(true) == Sum { bytes: 6_000_000_000 } && s.index_of("c1") is .Some(_)
 }
 
 test "how long ago" {
     assert ago_text(100, 130) == "just now" && ago_text(500, 100) == "just now" && ago_text(0, 60) == "1 minute ago"
     assert ago_text(0, 7300) == "2 hours ago" && ago_text(0, 90000) == "1 day ago"
+}
+
+test "an interruption says what it didn't reach, and what it left without a word" {
+    let s = some_finds()
+    s.change(.Ask(.Some(.Worktree)))
+    s.change(.Drain)
+    let _ = answer(mut s, 1, lines([told("left", "w2", "", 0, 0), told("done", "", "", 0, 0)]), "")
+    assert s.drain.items[0].end is .Kept { why } && why.contains("before its turn")
+    let _ = answer(mut s, 137, lines([told("started", "w1", "", 0, 0)]), "")
+    assert s.drain.items[1].end is .Kept { why } && why.contains("before saying how it went")
+}
+
+test "a clean that can't start says why" {
+    let s = some_finds()
+    s.change(.Ask(.Some(.Cache)))
+    s.change(.Drain)
+    let _ = answer(mut s, 1, "{\"ok\":false,\"error\":\"another clean is going on\"}", "")
+    assert s.drain.items[0].end is .Kept { why } && why == "another clean is going on"
 }

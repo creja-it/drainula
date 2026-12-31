@@ -78,7 +78,10 @@ priv fn states() -> Vec<(str, State)> {
     going.change(.Drain)
     all.push(("draining", going.clone()))
     for _ in 0..4 { let _ = answer(mut going, 1, "", "it's in use") }
-    all.push(("nothing went", going))
+    all.push(("nothing went", going.clone()))
+    going.drain.items[0].end = .Partly { why: "3 files couldn't be removed" }
+    going.drain.items[1].note = "It's in the Trash"
+    all.push(("in part", going))
     all
 }
 

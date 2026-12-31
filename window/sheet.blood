@@ -80,7 +80,11 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
         v.rect("empty", ui.Box { h: .Fill, style: empty })
     }
     let kept = d.kept().len()
-    if kept > 0 { words(mut v, "kept", "${many(kept, "couldn't go so far.", "couldn't go so far.")}", 12.5, DIM) }
+    let partly = d.partly().len()
+    let so_far: Vec<str> = []
+    if kept > 0 { so_far.push("$kept couldn't go so far.") }
+    if partly > 0 { so_far.push("$partly went only in part.") }
+    if !so_far.is_empty() { words(mut v, "kept", std.text.join(so_far, " "), 12.5, DIM) }
     answers(mut v) { mut v =>
         if s.errand_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) }
         button(mut v, "stop", "Stop after this one", press_if(!d.stopping, .Plain), .Stop)
@@ -90,13 +94,14 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
 priv fn went(s: State, mut v: ui.View<Msg>) {
     let d = s.drain
     let disk = d.gone(true)
+    let partly = d.partly()
     let memory = d.gone(false)
     title(mut v, if disk.bytes > 0 { "${drainula.size_text(disk.bytes)} drained" } else if disk.count + memory.count > 0 { "Drained" } else { "Nothing went" })
     let skipped: u64 = 0
     for i in d.items { if i.end is .Skipped { skipped += 1 } }
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
-    else if disk.bytes > 0 { said.push("Nothing went whole. Each one says why.") }
+    else if !partly.is_empty() { said.push("Nothing went whole. What is left is here below, with why.") }
     else if kept_all(d) { said.push("Nothing was removed. Each one says why: once that's put right, drain again.") }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
@@ -111,13 +116,26 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let back: Vec<u64> = []
     for item in d.items { if item.end is .Gone && item.kind is .Worktree && s.past_at(item.place) is .Some(i) { back.push(i) } }
     let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
-    if !kept.is_empty() || !back.is_empty() || !noted.is_empty() {
+    if !kept.is_empty() || !partly.is_empty() || !back.is_empty() || !noted.is_empty() {
         let rows = kept.len() + back.len() + noted.len()
-        let all = rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 })
+        let all = rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 }) + (if partly.is_empty() { 0 } else { 36 + partly.len() * PARTLY_H })
         let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
         let mist = if tall < all { MIST } else { 0.0 }
         scrolled(mut v, "list", .Fixed { pt: shown.to_f32() }, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: mist } }, PANEL, mist) { mut v =>
+            if !partly.is_empty() { head(mut v, "partly-head", "WENT ONLY IN PART · ${partly.len()}", true, 0.0) }
+            for i in partly {
+                let item = d.items[i]
+                let why = if item.end is .Partly { why } { why.clone() } else { "" }
+                v.row("partly$i", ui.Box { h: .Fixed { pt: PARTLY_H.to_f32() }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                    v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                        words(mut v, "name", "${short(item.name, 40)}${if item.came > 0 { " · ${drainula.size_text(item.came)} went" } else { "" }}", 13.5, BONE)
+                        words(mut v, "why", short(why, 130), 12.0, EMBER)
+                        words(mut v, "place", short(at_home(item.place, s.home), 62), 12.0, DIM)
+                    }
+                    if !item.place.is_empty() { button(mut v, "show", "Show it", .Plain, .Show(item.place.clone())) }
+                }
+            }
             if !kept.is_empty() { head(mut v, "kept-head", "COULDN'T GO · ${kept.len()}", true, 0.0) }
             for i in kept {
                 let item = d.items[i]
@@ -151,6 +169,9 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     }
     answers(mut v) { mut v => button(mut v, "no", "Done", .Red, .Close) }
 }
+
+/// Room for a reason of two lines: what is left, and where, mustn't be cut.
+priv const PARTLY_H: u64 = 82
 
 priv fn kept_all(d: Drain) -> bool { d.kept().len() == d.items.len() }
 

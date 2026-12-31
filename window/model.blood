@@ -59,7 +59,14 @@ pub enum Errand {
     Change { op: str, key: str, value: str }
 }
 
-pub enum End { Waiting, Gone, Kept { why: str }, Skipped }
+pub enum End {
+    Waiting
+    Gone
+    Kept { why: str }
+    /// Something went for good and something is still there.
+    Partly { why: str }
+    Skipped
+}
 
 pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, looked: bool, end: End = .Waiting
     /// What came free of one that went only in part.
@@ -408,11 +415,12 @@ priv fn State.next_item(mut s: State) {
     s.errands.push(.History)
 }
 
-priv fn State.item_ended(mut s: State, code: i64, why: str, printed: str) {
+priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
     let at = s.drain.at
     if at >= s.drain.items.len() { return }
     let gone = code == 0
-    let measured = false
+    let why = said.clone()
+    let (measured, begun, partly) = (false, false, false)
     let notes: Vec<str> = []
     for text in printed.lines() {
         let .Some(line) = drainula.read_line(text) else { continue }
@@ -427,7 +435,9 @@ priv fn State.item_ended(mut s: State, code: i64, why: str, printed: str) {
                 if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true }
                 if !line.why.is_empty() { notes.push(line.why.clone()) }
             }
-            "partly" => s.drain.items[at].came = line.bytes
+            "started" => begun = true
+            "partly" => { partly = true; s.drain.items[at].came = line.bytes }
+            "left" => why = "Drainula was stopped before its turn, so it wasn't touched."
             "warning" => notes.push(line.why.clone())
             _ => {}
         }
@@ -437,8 +447,11 @@ priv fn State.item_ended(mut s: State, code: i64, why: str, printed: str) {
         s.drain.items[at].end = .Gone
         s.drain.items[at].note = std.text.join(notes, ". ")
         s.now.finds.retain { f => f.id != id }
+    } else if partly {
+        s.drain.items[at].end = .Partly { why: if why.is_empty() { "Something is still there." } else { why } }
     } else {
-        s.drain.items[at].end = .Kept { why: if !why.is_empty() { why.clone() } else { "Drainula refused, without saying why." } }
+        if why.is_empty() { why = if begun { "It stopped before saying how it went. The next look says if it's still there." } else { "Drainula refused, without saying why." } }
+        s.drain.items[at].end = .Kept { why }
     }
     s.drain.at = at + 1
     s.next_item()
@@ -458,6 +471,8 @@ pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
 }
 
 pub fn Drain.kept(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Kept { .. }] }
+
+pub fn Drain.partly(d: Drain) -> Vec<u64> { [i for i in 0..d.items.len() if d.items[i].end is .Partly { .. }] }
 
 pub fn Drain.running(d: Drain) -> bool { !d.items.is_empty() && !d.over }
 

@@ -181,7 +181,7 @@ pub struct Offer {
 }
 
 @derive(Eq, Show)
-pub struct Judged {
+pub struct JudgedEdits {
     pub offers: Vec<Offer> = []
     pub left: Vec<LeftOut> = []
     /// How many ask for what is already so.
@@ -190,8 +190,8 @@ pub struct Judged {
 
 /// Judges each of `proposed` alone, on `now`, whose folders are all named: one that doesn't fit doesn't
 /// spoil the others, and any choice among the offers can be made together.
-pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> Judged {
-    let done = Judged {}
+pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdits {
+    let done = JudgedEdits {}
     for p in proposed {
         for e in single_edits(now, p.edit, home) {
             let twin = done.offers.find_index { o => o.edit.key == e.key && (e.op is .Set || o.edit.values == e.values) }

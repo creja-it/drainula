@@ -232,6 +232,7 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdi
                 continue
             }
             try {
+                check_plain(e)?
                 let after = parse_config(apply_edits(text, [e.clone()], home, [])?, home)?
                 if before is .Some(b) && after == b { done.same += 1; continue }
                 let was = if e.key == "wait.worktree_minutes" { now.worktree_minutes } else if e.key == "wait.program_hours" { now.program_hours } else { 0 }
@@ -241,6 +242,23 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdi
     }
     done
 }
+
+/// Why `e` can't be done on `text`, or "".
+priv fn misfit(text: str, e: Edit, home: str) -> str {
+    try { check_plain(e)?; let _ = apply_edits(text, [e.clone()], home, [])?; "" } catch { ConfigError { msg } => without_key(msg, e.key) }
+}
+
+/// What is put in must be what it looks like: a folder that goes back up is another one than it seems to be, and
+/// nobody reads a value as long as a page. Taking out what is already there is always possible.
+priv fn check_plain(e: Edit) fails { ConfigError } {
+    if e.op is .Remove { return }
+    for v in e.values {
+        if v.len() > AI_VALUE { fail ConfigError { msg: "it's too long to be read" } }
+        if !e.key.ends_with(".folders") { continue }
+        for part in v.split("/") { if part == "." || part == ".." { fail ConfigError { msg: "a folder with . or .. in it isn't the one it seems to be" } } }
+    }
+}
+priv const AI_VALUE: u64 = 300
 
 /// One edit for each value, a list that is set whole being what comes in and what goes out of it. Values
 /// were told the short way: those in the configuration are given back as they're written there.

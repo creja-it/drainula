@@ -28,7 +28,7 @@ A size that could only be read in part is shown as "at least", and one that coul
 Drainula looks at what your projects ask for (`.nvmrc`, `.python-version`, `rust-toolchain.toml`,
 `gradle-wrapper.properties` and so on).
 
-- **A version a project uses is never touched.** Neither is the newest one, a default, or one that a program or a link leads to.
+- **A version a project uses is never touched.** Neither is the newest one, a default, or one that a running program, an alias of the tool or a command in `~/.local/bin` leads to.
 - **A version nothing asks for is proposed.** For Gradle it's "Can go": it downloads a missing one by itself. For Node, Python, Rust, Flutter, the NDK and Blood it's "Look first", for you to tick.
 - Old copies of Claude Code and Codex can go; the newest and the one in use stay.
 
@@ -134,7 +134,7 @@ idles at 0.1% CPU. Your Mac and your folders will give other numbers.
 
 **By design, or not solved**
 
-- What git ignores in a worktree goes with it, apart from the files that make it "Look first". **An ignored file created between the last check and the removal is lost.**
+- **What git ignores in a worktree goes with it, and doesn't come back.** Files that look like secrets or databases make it "Look first", so that you know before you tick it: they aren't spared. One created between the last check and the removal is lost without a word.
 - Sizes can promise more than you get: files copied by cloning share their space and are counted once for each copy. Memory shared between programs is counted more than once, hence "about".
 - It only sees projects in the folders it looks at (`look.folders`, plus the folders agents use), five levels deep. A project elsewhere can't keep a version of a tool.
 - What projects ask for is read Drainula's own way, not each tool's, which is why most unused versions wait for a look.
@@ -178,12 +178,12 @@ rm -f ~/.local/bin/drainula                             # if you linked the comm
 rm -rf ~/.claude/skills/drainula ~/.codex/skills/drainula   # if you copied the skill
 rm -rf ~/.config/drainula                               # settings ($XDG_CONFIG_HOME/drainula if you set it)
 rm -rf ~/Library/"Application Support"/Drainula         # history.jsonl
-rm -rf "$TMPDIR"drainula.* "$TMPDIR"drainula-halfway    # what a window that was killed leaves behind
 ```
 
 While it runs, the window keeps what it reads in a `drainula.*` folder of `$TMPDIR` (with a question for the
 AI, too) and removes it when it closes. `drainula-halfway` holds two numbers when it's closed during a drain,
-until it opens again.
+until it opens again. A window that was killed leaves them there: `ls -d "${TMPDIR:-/tmp}"/drainula*` shows what
+there is, and macOS clears that folder by itself in time.
 
 **3. What can be elsewhere.**
 

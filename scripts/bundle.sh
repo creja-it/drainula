@@ -12,7 +12,8 @@ if [ -z "$version" ] || [ "$version" != "$packaged" ]; then
   exit 1
 fi
 blood pkg fetch
-app=dist/Drainula.app
+# Made aside, and put in its place only once it's whole and signed.
+app=dist/building/Drainula.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/icon.icns skills/drainula/SKILL.md LICENSE "$app/Contents/Resources/"
@@ -41,4 +42,7 @@ PLIST
 for target in "$app/Contents/MacOS/drainula" "$app"; do
   codesign --force --options runtime ${CODESIGN_IDENTITY:+--timestamp} --sign "${CODESIGN_IDENTITY:--}" "$target"
 done
-echo "built $app $version"
+rm -rf dist/Drainula.app
+mv "$app" dist/Drainula.app
+rmdir dist/building
+echo "built dist/Drainula.app $version"

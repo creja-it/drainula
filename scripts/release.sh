@@ -27,19 +27,21 @@ version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/app/main.blood
 [ -n "$version" ] || { echo "no VERSION in src/app/main.blood" >&2; exit 1; }
 app=dist/Drainula.app
 zip="dist/Drainula-$version.zip"
+# What goes to Apple has another name: only a notarized app gets the one that is published.
+sent=dist/not-notarized.zip
 
+run rm -f "$zip" "$zip.sha256" dist/drainula.rb "$sent"
 run sh scripts/bundle.sh
 if [ -z "$dry" ] && ! codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application'; then
   echo "CODESIGN_IDENTITY isn't a Developer ID Application certificate: macOS would block the app." >&2
   exit 1
 fi
-run rm -f "$zip"
-run ditto -c -k --keepParent "$app" "$zip"
-run xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
+run ditto -c -k --keepParent "$app" "$sent"
+run xcrun notarytool submit "$sent" --keychain-profile "$NOTARY_PROFILE" --wait
 run xcrun stapler staple "$app"
 run spctl --assess --type execute --verbose "$app"
 # Again, now with the notarization ticket inside.
-run rm "$zip"
+run rm "$sent"
 run ditto -c -k --keepParent "$app" "$zip"
 if [ -n "$dry" ]; then
   echo "would write: $zip.sha256, and dist/drainula.rb from packaging/drainula.rb with version $version"

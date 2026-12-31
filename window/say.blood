@@ -57,8 +57,7 @@ pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
     if s.stale { return Status { text: "The settings changed: look again to use them." } }
     if s.behind { return Status { text: "What came back isn't in the lists yet: look again to see it." } }
     if missing > 0 { return Status { text: "${many(missing, "thing", "things")} couldn't be checked, so something may be missing.", more: true } }
-    let can = s.sum { f => !(f.verdict is .Stays) && (if only is .Some(k) { k == f.kind } else { true }) }
-    if can.count > 0 && s.ticked(only).count == 0 { return Status { text: "Nothing is ticked, so there's nothing to drain." } }
+    if s.tickable(only).count > 0 && s.ticked(only).count == 0 { return Status { text: "Nothing is ticked, so there's nothing to drain." } }
     Status { text: usual.clone() }
 }
 
@@ -79,8 +78,7 @@ priv fn State.to_measure(s: State) -> Option<u64> {
 pub fn why_not(s: State, only: Option<Kind>) -> str {
     if s.looking() { return "Not while it looks: half a list isn't enough to choose from." }
     if s.drain.running() { return "It's draining already." }
-    let can = s.sum { f => !(f.verdict is .Stays) && (if only is .Some(k) { k == f.kind } else { true }) }
-    if can.count > 0 { "Nothing is ticked." } else { "There's nothing here that can go." }
+    if s.tickable(only).count > 0 { "Nothing is ticked." } else { "There's nothing here that can go." }
 }
 
 /// All the reasons of a find: the command line puts them one after the other.
@@ -167,7 +165,8 @@ pub fn kind_count(kind: Kind, n: u64) -> str {
 pub fn drain_lines(s: State, only: Option<Kind>) -> Vec<(str, str)> {
     let lines: Vec<(str, str)> = []
     for kind in [Kind.Running, Kind.Worktree, Kind.Cache] {
-        let sum = s.sum { f => f.ticked && f.kind == kind && (if only is .Some(k) { k == kind } else { true }) }
+        if !within(kind, only) { continue }
+        let sum = s.ticked(.Some(kind))
         if sum.count == 0 { continue }
         let more = if sum.unknown > 0 && sum.bytes > 0 { ", ${sum.unknown} not measured" } else if kind is .Running { " of memory" } else { "" }
         lines.push((kind_count(kind, sum.count), "${sum_text(sum, kind is .Running)}$more"))
@@ -181,13 +180,13 @@ pub fn what_happens(s: State, only: Option<Kind>) -> str {
     let told: [(Kind, str); 3] = [
         (Kind.Running, "A program is asked to quit."), (Kind.Worktree, "A worktree can be made again from here, except for what git ignores."), (Kind.Cache, "A cache comes back by itself.")
     ]
-    for (kind, what) in told { if s.sum({ f => f.ticked && f.kind == kind && (if only is .Some(k) { k == kind } else { true }) }).count > 0 { all.push(what.clone()) } }
+    for (kind, what) in told { if within(kind, only) && s.ticked(.Some(kind)).count > 0 { all.push(what.clone()) } }
     std.text.join(all, " ")
 }
 
 /// What the button that drains says: `Drain 38.2 GB…`.
 pub fn drain_label(s: State, only: Option<Kind>) -> str {
-    let disk = s.sum { f => f.ticked && !(f.kind is .Running) && (if only is .Some(k) { k == f.kind } else { true }) }
+    let disk = s.sum { f => f.ticked && !(f.kind is .Running) && within(f.kind, only) }
     if disk.bytes > 0 { return "Drain ${drainula.size_text(disk.bytes)}…" }
     let all = s.ticked(only)
     if only is .Some(.Running) && all.bytes > 0 { "Drain about ${drainula.size_text(all.bytes)}…" } else { "Drain…" }

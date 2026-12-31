@@ -408,12 +408,16 @@ pub fn State.of(s: State, kind: Kind, verdict: drainula.Verdict) -> Sum { s.sum 
 
 pub fn State.ticked(s: State, only: Option<Kind>) -> Sum { s.sum { f => f.ticked && within(f.kind, only) } }
 
-priv fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
+/// What may be ticked, whether it is or not.
+pub fn State.tickable(s: State, only: Option<Kind>) -> Sum { s.sum { f => !(f.verdict is .Stays) && within(f.kind, only) } }
+
+/// Whether a page, or the whole window when there's no `only`, is about `kind`.
+pub fn within(kind: Kind, only: Option<Kind>) -> bool { if only is .Some(k) { k == kind } else { true } }
 
 /// Disk that can go. Memory is another thing, and never added to it.
 pub fn State.can_go(s: State) -> Sum { s.sum { f => f.verdict is .Goes && !(f.kind is .Running) } }
 
-pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes, std.num.max(s.now.total, s.now.free)) }
+pub fn State.after(s: State) -> u64 { std.num.min(s.now.free + s.wet(), std.num.max(s.now.total, s.now.free)) }
 
 /// What is in the flask: everything ticked that would leave the disk.
 pub fn State.wet(s: State) -> u64 { s.sum({ f => f.ticked && !(f.kind is .Running) }).bytes }

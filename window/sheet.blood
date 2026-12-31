@@ -50,7 +50,7 @@ priv fn ask(s: State, only: Option<Kind>, mut v: ui.View<Msg>) {
         }
         line(mut v, "end")
     }
-    let looked = s.sum { f => f.ticked && f.verdict is .Look && (if only is .Some(k) { k == f.kind } else { true }) }
+    let looked = s.sum { f => f.ticked && f.verdict is .Look && within(f.kind, only) }
     if looked.count > 0 {
         words(mut v, "looked", "${many(looked.count, "of them wasn't sure to go: you ticked it yourself.", "of them weren't sure to go: you ticked them yourself.")}", 13.0, EMBER)
     }

@@ -62,8 +62,10 @@ pub fn State.status(s: State, only: Option<Kind>, usual: str) -> Status {
     Status { text: usual.clone() }
 }
 
-/// How many finds have no size yet, once the first of them has one.
+/// How many finds have no size yet. Some are measured while others are still looked for: only when all are
+/// told, this number does nothing but go down.
 priv fn State.to_measure(s: State) -> Option<u64> {
+    if !s.step.starts_with("Measuring") { return .None }
     let left: u64 = 0
     let done: u64 = 0
     for f in if s.again { s.next.finds } else { s.now.finds } {

@@ -14,15 +14,18 @@ pub struct Walked {
 }
 
 priv const DEPTH: u64 = 5
-/// How many questions are asked at once: enough to keep the disk busy, not the whole Mac.
-pub const WIDTH: u64 = 6
+/// How many questions are asked at once: not more than the fast cores most Macs have.
+pub const WIDTH: u64 = 4
+
+/// How many folders a task reads before it takes others.
+priv const TOGETHER: u64 = 64
 
 /// `project` is the name of the repository around it, or "".
 priv struct Step { path: str, builds: bool, project: str = "" }
 priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, files: Vec<VersionFile>, closed: bool }
 
 /// `looks` are the owner's folders, `agents` those where only worktrees are looked for.
-pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks, Disk } {
     let w = Walked {}
     let level: Vec<Step> = []
     let known: Set<str> = Set.new<str>()
@@ -33,15 +36,20 @@ pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std
         // One folder may be inside another of the list.
         for s in level { if known.insert(s.path.clone()) { now.push(s.clone()) } }
         level = []
-        let all = std.tasks.for_n_bounded(now.len(), WIDTH) { i => see(now[i]) }
-        for seen in all {
+        let parts = std.tasks.for_n_bounded((now.len() + TOGETHER - 1) / TOGETHER, WIDTH) { k => {
+            let buffer = std.bytes.Bytes.zeroed(BUFFER)
+            let some: Vec<Seen> = []
+            for i in k * TOGETHER..std.num.min((k + 1) * TOGETHER, now.len()) { some.push(see(now[i], mut buffer)) }
+            some
+        } }
+        for part in parts { for seen in part {
             if !seen.worktree.is_empty() { w.worktrees.push(seen.worktree.clone()) }
             if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
             for b in seen.builds { w.builds.push(b.clone()) }
             for f in seen.files { w.files.push(f.clone()) }
             if seen.closed { w.closed += 1 }
             if depth < DEPTH { for s in seen.next { level.push(s.clone()) } }
-        }
+        } }
     }
     w
 }
@@ -51,19 +59,20 @@ priv fn is_closed_to_walks(name: str) -> bool {
     is_rebuilt_folder(name) || is_one_of(fold(name), [".git", "dist", "venv", "vendor", "__pycache__", ".gradle", ".cache", ".turbo", ".build", ".swiftpm", "deriveddata", "carthage", ".pub-cache", ".fvm", ".symlinks", "site-packages"])
 }
 
-priv fn see(at: Step) -> Seen needs { std.sys.Fs } {
+priv fn see(at: Step, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Fs, Disk } {
     let s = Seen { next: [], worktree: "", repository: "", builds: [], files: [], closed: false }
-    let entries = try { std.sys.Fs.list(at.path)? } catch { std.sys.IoError { kind, .. } => {
+    let gone = false
+    let .Some(entries) = Disk.list_names(at.path, mut buffer, mut gone) else {
         // It may have gone since its parent was read.
-        s.closed = !(kind is .NotFound)
+        s.closed = !gone
         return s
-    } }
+    }
     let inside = at.builds
     let wanted: Vec<str> = []
     for e in entries {
         if e.name == ".git" {
-            if e.kind is .Dir { s.repository = "${at.path}/.git" }
-            else if e.kind is .File {
+            if e.is_folder { s.repository = "${at.path}/.git" }
+            else if e.is_file {
                 match read_git_file(text_of("${at.path}/.git"), at.path) {
                     .Worktree(dir) => {
                         s.worktree = at.path.clone()
@@ -80,10 +89,10 @@ priv fn see(at: Step) -> Seen needs { std.sys.Fs } {
     }
     let project = if s.repository.is_empty() { at.project.clone() } else { repository_name(s.repository) }
     for e in entries {
-        let file = version_file(at.path, e.name, e.kind is .Dir)
+        let file = version_file(at.path, e)
         if !file.is_empty() { s.files.push(VersionFile { path: file, project: if project.is_empty() { last_name(at.path) } else { project.clone() } }) }
-        if inside && wanted.contains(e.name) && !(e.kind is .File) && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
-        if e.kind is .Dir && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside, project: project.clone() }) }
+        if inside && wanted.contains(e.name) && !e.is_file && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
+        if e.is_folder && !is_closed_to_walks(e.name) { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside, project: project.clone() }) }
     }
     s
 }

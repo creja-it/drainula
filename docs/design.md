@@ -21,7 +21,7 @@ Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything tha
 | Folder | What belongs there |
 |---|---|
 | `src/core` | Decisions. Reads what the system's tools printed, judges, edits the configuration. No effects, tested. |
-| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `du`, `xcrun simctl`, `sqlite3`. |
+| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `xcrun simctl`, `sqlite3`, and asks macOS itself for folders, sizes, paths and free space (`disk.blood`, the only file with calls to C). |
 | `src/app` | The command line. |
 | `window` | The app's window, a package and a program of its own. It starts the command line and reads its answers. |
 
@@ -54,9 +54,12 @@ Never show the command line: only the kind and the folder it works in.
 
 Found by walking `look.folders` and the folders agents use (`~/.t3/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`,
 those that exist), five levels deep, never into `node_modules`, `.git`, `build` and the like, then `git worktree list --porcelain`
-of each repository found. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
-Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (`pwd -P`; `realpath` keeps the caller's case).
+of each repository found that has a `worktrees` folder: git keeps one there for each worktree. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
+Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (as `pwd -P` does; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
+Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. `git status` is asked for each, always.
+`lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
 
@@ -70,8 +73,9 @@ Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD
 8. commits no remote has, and not contained in a main branch (`origin/main`, `origin/master`, `origin/development`, `origin/dev`, `main`, `master`, `development`, `dev`) → `stays`, with how many
 9. files changed or untracked that git doesn't ignore → `stays`, with how many. Two exceptions: generated ones (generated Dart, `build/`, `.dart_tool/`, `.next/`, `node_modules/`) don't count, unless it's a file git tracks in a `build/`: that's a source; and when only lockfiles are left → `look`
 10. a question git couldn't answer, except in 6 → `stays`: what isn't known can't go. So does a copied or moved worktree, which git knows under another folder, and one with submodules of its own: their history goes with it
-11. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
-12. otherwise → `goes`
+11. files git was told not to look at (`assume-unchanged`, `skip-worktree`), which `git status` leaves out, that are on disk and different from what git has → `look`, with their names. In a sparse checkout they aren't on disk, and nothing is lost
+12. ignored files that look like somebody's (`.env*`, `*.p8`, `*.p12`, `*.jks`, `*.keystore`, `*.key`, `*.pem`, `*.sqlite*`, `*.db`), outside `node_modules`, `build`, `target`, `Pods`, `.dart_tool`, `.next`, `.venv`, and that the main checkout doesn't have or has different → `look`, with their names
+13. otherwise → `goes`
 
 ## Caches
 
@@ -102,7 +106,8 @@ A build folder is a find only if git ignores it and has no file of it under cont
 Those inside a worktree aren't finds: they go with it, and would be counted twice.
 `stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`.
-Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
+Sizes are those of `du -skHx`: the space taken on disk, a file with two names once, the link itself followed but not those inside, without leaving the disk. They come from `getattrlistbulk`, which tells many entries at a time, with as many workers as the fast cores, four at most. Each find has a time limit.
+A disk that isn't of this Mac (a network one, or one mounted by a program) could keep whoever asks waiting for ever: there, and where a folder doesn't open by its number, `du` and `pwd -P` are started instead, with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
 
 ### Versions of tools
 
@@ -172,7 +177,8 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told: under 50 MB they aren't finds.
+Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told, while the others are looked for: under 50 MB they aren't finds, and git isn't even asked.
+Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds`, and among sizes, the order changes from one scan to the next.
 A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.
 
 With `--json` the other commands print one object: `{"ok":false,"error":"..."}` when refused, or `"ok":true` with
@@ -191,7 +197,7 @@ What is measured first (worktrees and build folders, it may take minutes) is jud
 
 - **Program:** `SIGTERM`, only if pid, start time and command still match when asked a last time. Never `SIGKILL`: after 10 seconds it says it's still there. Only the program itself is told; if something it had started goes on, `why` says so. A simulator: `xcrun simctl shutdown`.
 - **Worktree:** the branch, the commit and the repository are written to the history first, then `git worktree remove`, **never with `--force`**. When generated files or lockfiles changed, exactly those are put back first; if git still refuses, something else came in and it stays. The list of those files, the branch and the commit must be the same before and after the judgement.
-  It's refused also when git was told not to look at a file that is there (`--assume-unchanged`, `--skip-worktree`): no `git status` would ever tell. An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
+  An orphan is moved to `~/.Trash`; one on another disk stays, and so does one whose repository is on a disk that isn't connected.
 - **Cache:** the folder is removed, never following a symlink inside it, never leaving the volume the folder is really on. It's done by folder handles, from `/` down, so a link put in the way leads nowhere. Folders closed to writing are opened to their owner. What can't be removed is counted and said, and the rest goes.
   A cache that is a link is refused when it leads into a git repository: it would be somebody's project.
 

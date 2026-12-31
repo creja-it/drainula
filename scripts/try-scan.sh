@@ -40,7 +40,8 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
-  a-routine-7 kept-by-link broken-head copied t3-asking; do wt "$n"; done
+  a-routine-7 kept-by-link broken-head copied t3-asking \
+  assumed skipped hidden-same sparse hidden-mode; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 wt dev-foo dev/foo; lonely "$W/dev-foo"
@@ -68,6 +69,13 @@ mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
 git init -q "$W/nested-clone/clones/x"
 cp -R "$W/copied" "$W/a-copy"
+# Git is told not to look at some files: what changed there must be seen all the same.
+git -C "$W/assumed" update-index --assume-unchanged a.txt; echo mine > "$W/assumed/a.txt"
+git -C "$W/assumed" update-index --index-version 4; git -C "$W/pushed" update-index --index-version 4
+git -C "$W/skipped" update-index --skip-worktree lib/a.g.dart; echo mine > "$W/skipped/lib/a.g.dart"
+git -C "$W/hidden-same" update-index --assume-unchanged a.txt; git -C "$W/hidden-same" update-index --skip-worktree pubspec.lock
+git -C "$W/hidden-mode" update-index --assume-unchanged a.txt; chmod +x "$W/hidden-mode/a.txt"
+git -C "$W/sparse" sparse-checkout set lib >/dev/null 2>&1; [ ! -e "$W/sparse/build" ]
 echo 1234567890123456789012345678901234567890 > "$DEV/api/.git/worktrees/broken-head/HEAD"
 
 # Orphans: the repository they came from is gone.
@@ -112,6 +120,12 @@ echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gr
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
 ln -s "$T/moved/DerivedData" "$L/Developer/Xcode/DerivedData"
 ln -s "$HOME" "$L/Caches/Homebrew"
+# Sizes as `du` tells them: a file with two names counts once, one with holes for what it takes, a link
+# inside isn't followed, and a closed folder makes the size a part of the whole.
+G="$HOME/.gradle/caches"; mkdir -p "$G/a/b/c" "$G/empty" "$HOME/.npm/_cacache/closed"
+dd if=/dev/zero of="$G/a/one" bs=1m count=5 2>/dev/null; ln "$G/a/one" "$G/a/b/two"; ln -s "$T/moved" "$G/a/b/c/link"
+dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $(seq 900); do echo "$i" > "$G/a/b/c/a file with a rather long name, so that they do not fit in one answer $i"; done
+echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
 V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
 D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
@@ -239,6 +253,7 @@ trees = {
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
+    "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),
     "a-routine-7": ("stays", "configuration"), "kept-by-link": ("stays", "configuration"), "a-copy": ("stays", "another folder"), "broken-head": ("stays", "couldn't"),
@@ -269,6 +284,11 @@ check(not any("_npx" in l["place"] or l["place"].endswith((".gradle", "huggingfa
 size = {l["id"]: l for l in lines if l["t"] == "size"}
 check(size["cache:derived-data"]["bytes"] > 3000000, "a cache behind a link is measured where it is")
 check(size["cache:dart-server"]["why"] != "" and size["cache:dart-server"]["bytes"] == 0, "a closed folder says it couldn't be measured")
+import subprocess
+for i in ["cache:gradle", "cache:derived-data", "cache:pnpm", "worktree:" + W + "pushed", "worktree:" + W + "con spazi è"]:
+    du = int(subprocess.run(["du", "-skHx", f[i]["place"]], capture_output=True, text=True).stdout.split("\t")[0])
+    check(abs(size[i]["bytes"] - du * 1024) < 1024 and size[i]["why"] == "", f"{i.replace(T, '')}: du says {du} KB, got {size[i]['bytes'] / 1024}")
+check(size["cache:npm"]["bytes"] > 0 and "At least" in size["cache:npm"]["why"], "a folder with a closed one inside says it's only a part")
 check(all(i in size for i in f if not i.startswith("running:")), "every worktree and cache has its size line")
 
 pid = lambda n: open(f"{T}/pid-{n}").read().strip()

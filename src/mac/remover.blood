@@ -88,7 +88,7 @@ priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs 
 }
 
 /// Removes a cache; when it's a link, only what is in the folder it leads to.
-pub fn remove_cache(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+pub fn remove_cache(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return failed("It isn't there any more") }
     let real = real_path_of(a, l.place)
     let astray = leads_astray(a, l, real, is_link)
@@ -151,10 +151,6 @@ pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Proc
     if !head.ok { return .Err("Git couldn't say which commit it's at") }
     t.commit = head.out.trim()
     let .Some(spare) = spare_in(a.env, path) else { return .Err("Something changed in it just now, or git couldn't say") }
-    // Somebody's own version of a file git was told not to look at: no status will ever tell.
-    let listed = ask_git(a.env, path, ["ls-files", "-v", "-z"], 60)
-    if !listed.ok { return .Err("Git couldn't list its files") }
-    for f in unwatched_files(listed.out) { if !(is_there("$path/$f") is .Some(yes) && !yes) { return .Err("Git was told not to look at ${last_name(f)}, which may have changes") } }
     t.spare = spare.clone()
     .Ok(t)
 }
@@ -169,7 +165,7 @@ pub fn keeping_ref(r: Record) -> str { "refs/drainula/${r.at}-${r.n}" }
 priv const HANDFUL: u64 = 100
 
 /// Removes a worktree with git, never with `--force`. `size` is what it held.
-pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     // An empty old value means that it mustn't exist yet.
     if !tell_git(a.env, t.repository, ["update-ref", r.kept_by.clone(), t.commit.clone(), ""], 20).ok { return failed("Git couldn't set its commit aside") }
     let put_back: u64 = 0

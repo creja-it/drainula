@@ -1,0 +1,167 @@
+/// Questions macOS answers by itself, without starting a program.
+namespace drainula
+
+/// Where a path really leads.
+@derive(Eq, Show)
+pub struct Spot {
+    /// The path as the disk spells it: links followed, letters in the case and the form they have there.
+    pub path: str
+    pub dev: u32
+    pub inode: u64
+    pub is_folder: bool
+    /// The space a file takes; 0 for a folder.
+    pub bytes: u64
+}
+
+pub shareable service Disk {
+    /// `.None` when there's nothing, or it can't be reached.
+    fn look_up(path: str) -> Option<Spot>
+    /// Reads one folder of the disk `dev`. `.None` when it can't be opened: `gone` tells apart one
+    /// that isn't there any more.
+    fn read_folder(dev: u32, at: Place, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Folder>
+    /// The entries of the folder at `path` a walk for projects needs. `.None` when it couldn't be read
+    /// whole, and `gone` when it isn't there any more.
+    fn list_names(path: str, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Vec<Entry>>
+    /// Where disks that aren't of this Mac are mounted. It never waits for them.
+    fn far_folders() -> Vec<str>
+    /// The bytes free and in all of the disk `path` is on.
+    fn space(path: str) -> Option<(u64, u64)>
+    /// How many of the processor's cores are the fast ones.
+    fn fast_cores() -> u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Wanted { count: u16 = 5, reserved: u16 = 0, common: u32, volume: u32 = 0, folder: u32 = 0, file: u32 = 0, fork: u32 = 0 }
+
+pub shareable extern service MacCalls {
+    @target(os = "macos") fn getattrlist(path: std.ffi.CStr, mut wanted: Wanted, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlist"
+    @target(os = "macos") fn getattrlistbulk(fd: i32, mut wanted: Wanted, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+    @target(os = "macos") fn getfsstat(mut into: [u8], flags: i32) -> i32 fails { std.os.Errno } = "getfsstat"
+    @target(os = "macos") fn statfs(path: std.ffi.CStr, mut into: [u8]) -> i32 fails { std.os.Errno } = "statfs"
+    @target(os = "macos") fn sysctlbyname(name: std.ffi.CStr, mut value: u32, mut size: u64, new_value: u64, new_size: u64) -> i32 fails { std.os.Errno } = "sysctlbyname"
+}
+
+/// What was answered, the disk, the kind, the number and the whole path; of a file, its space.
+priv const SPOT_COMMON: u32 = 0x8A00000A
+priv const SPOT_FILE: u32 = 4
+priv const SPOT_SIZE: u64 = 1200
+/// Big enough for most folders in one go, small enough to stay in the processor's cache.
+pub const BUFFER: u64 = 65536
+/// An entry with the longest name there can be is shorter.
+priv const LONGEST: u64 = 1200
+priv const DONT_WAIT: i32 = 2
+
+pub layer MacDisk: Disk needs { MacCalls, std.os.Libc } {
+    fn look_up(path: str) -> Option<Spot> {
+        let data = std.bytes.Bytes.zeroed(SPOT_SIZE)
+        let w = Wanted { common: SPOT_COMMON, file: SPOT_FILE }
+        try { provide { std.mem.Arena } { let _ = MacCalls.getattrlist(std.ffi.CStr.from_str(path)?, mut w, mut data.slice_mut(0, SPOT_SIZE), 0)? } } catch {
+            std.os.Errno { .. } | std.Malformed { .. } => return .None
+        }
+        read_spot(data.view_of())
+    }
+
+    fn read_folder(dev: u32, at: Place, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Folder> {
+        // By number, through the folder macOS keeps for it.
+        let dir = try { std.os.DirFd.open_dir("/.vol/$dev/${at.inode}")? } catch { std.os.Errno { code } => {
+            gone = code == std.os.ENOENT
+            return .None
+        } }
+        defer std.os.DirFd.close_quiet(move dir)
+        let f = Folder {}
+        let w = Wanted { common: ENTRY_COMMON, folder: ENTRY_FOLDER, file: ENTRY_FILE }
+        while true {
+            let count = try { MacCalls.getattrlistbulk(dir.borrow().raw_fd(), mut w, mut buffer.slice_mut(0, BUFFER), 0)? } catch { std.os.Errno { .. } => {
+                f.partial = true
+                break
+            } }
+            if count <= 0 { break }
+            let used = read_entries(buffer.view_of(), count.to_u64(), dev, mut f)
+            // All were seen, and there was room for more: asking again would only say so.
+            if f.partial || (f.entries >= at.entries && used + LONGEST < BUFFER) { break }
+        }
+        .Some(f)
+    }
+
+    fn list_names(path: str, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Vec<Entry>> {
+        let dir = try { std.os.DirFd.open_dir(path)? } catch { std.os.Errno { code } => {
+            gone = code == std.os.ENOENT
+            return .None
+        } }
+        defer std.os.DirFd.close_quiet(move dir)
+        let all: Vec<Entry> = []
+        let w = Wanted { common: NAME_COMMON }
+        while true {
+            let count = try { MacCalls.getattrlistbulk(dir.borrow().raw_fd(), mut w, mut buffer.slice_mut(0, BUFFER), 0)? } catch { std.os.Errno { .. } => return .None }
+            if count <= 0 { break }
+            if !read_names(buffer.view_of(), count.to_u64(), mut all) { return .None }
+        }
+        .Some(all)
+    }
+
+    fn far_folders() -> Vec<str> {
+        let data = std.bytes.Bytes.zeroed(MOUNT_SIZE * 128)
+        let count = try { MacCalls.getfsstat(mut data.slice_mut(0, MOUNT_SIZE * 128), DONT_WAIT)? } catch { std.os.Errno { .. } => 0 }
+        read_far_folders(data.view_of(), std.num.max(count, 0).to_u64())
+    }
+
+    fn space(path: str) -> Option<(u64, u64)> {
+        let data = std.bytes.Bytes.zeroed(MOUNT_SIZE)
+        try { provide { std.mem.Arena } { let _ = MacCalls.statfs(std.ffi.CStr.from_str(path)?, mut data.slice_mut(0, MOUNT_SIZE))? } } catch {
+            std.os.Errno { .. } | std.Malformed { .. } => return .None
+        }
+        read_space(data.view_of())
+    }
+
+    fn fast_cores() -> u64 {
+        let n: u32 = 0
+        let size: u64 = 4
+        let _ = try MacCalls.sysctlbyname(c"hw.perflevel0.physicalcpu", mut n, mut size, 0, 0)
+        n.to_u64()
+    }
+}
+
+/// Reads what `getattrlist` wrote. The path is told by where it starts, counted from there, and how long it is.
+priv fn read_spot(data: [u8]) -> Option<Spot> {
+    let len = std.bytes.load_u32_le(data, 0).to_u64()
+    if len < 48 || std.bytes.load_u32_le(data, 4) & SPOT_COMMON != SPOT_COMMON { return .None }
+    let from = 40 + std.bytes.load_u32_le(data, 40).to_u64()
+    let to = from + std.bytes.load_u32_le(data, 44).to_u64()
+    if to > data.len() || to <= from + 1 { return .None }
+    let is_folder = std.bytes.load_u32_le(data, 28) == 2
+    let path = std.bytes.to_str(data[from..to - 1]) ?? ""
+    if !path.starts_with("/") { return .None }
+    let bytes = if is_folder || std.bytes.load_u32_le(data, 16) & SPOT_FILE == 0 { 0u64 } else { std.bytes.load_u64_le(data, 48) }
+    .Some(Spot { path, dev: std.bytes.load_u32_le(data, 24), inode: std.bytes.load_u64_le(data, 32), is_folder, bytes })
+}
+
+/// Whether `path` leads to a disk that isn't of this Mac. A question about it could wait for ever, so it
+/// has to be asked by a program with a time limit. The links on the way are read one by one, and
+/// nothing is asked past the point where another disk begins.
+pub fn leads_far(path: str) -> bool needs { std.sys.Fs, Disk } {
+    let far = Disk.far_folders()
+    if far.is_empty() { return false }
+    let left = path.clone()
+    for _ in 0..40u64 {
+        for f in far { if is_inside(left, f) { return true } }
+        let .Some(next) = first_link(left, far) else { return false }
+        left = next
+    }
+    // Links that go round and round lead nowhere; whoever asks will be told so.
+    false
+}
+
+/// `path` with the first link on its way replaced by where it points.
+priv fn first_link(path: str, far: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let at: u64 = 1
+    while at <= path.len() {
+        let rest = path[at..].clone()
+        let end = if first_at(rest, "/") is .Some(slash) { at + slash } else { path.len() }
+        let here = path[0..end].clone()
+        for f in far { if is_inside(here, f) { return .None } }
+        let to = try { std.sys.Fs.read_link(here)? } catch { std.sys.IoError { .. } => "" }
+        if !to.is_empty() { return .Some(std.path.normalize("${std.path.join(folder_of(here), to)}${path[end..]}")) }
+        at = end + 1
+    }
+    .None
+}

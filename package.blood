@@ -3,7 +3,8 @@ Package {
     version: "0.1.0"
     entry: "drainula.main"
     caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
-    // Only for deleting by folder handles, in src/mac/drain.blood.
-    ffi: Ffi {}
+    // Questions to macOS that would otherwise take a program each: see src/mac/disk.blood. The
+    // calls of libc that Blood knows by itself, for src/mac/drain.blood, need no name here.
+    ffi: Ffi { symbols: ["getattrlist", "getattrlistbulk", "getfsstat", "statfs", "sysctlbyname"] }
     deps: [Dep { name: "toml", source: .Blood }]
 }

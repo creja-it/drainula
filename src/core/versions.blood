@@ -260,11 +260,11 @@ priv fn read_span(text: str) -> Option<Span> {
     while at < text.len() {
         if text.byte(at) == ' ' { at += 1; continue }
         let start = at
-        while at < text.len() && is_sign(text.byte(at)) { at += 1 }
+        while at < text.len() && is_comparison(text.byte(at)) { at += 1 }
         let sign = text[start..at].clone()
         while at < text.len() && text.byte(at) == ' ' { at += 1 }
         start = at
-        while at < text.len() && text.byte(at) != ' ' && !is_sign(text.byte(at)) { at += 1 }
+        while at < text.len() && text.byte(at) != ' ' && !is_comparison(text.byte(at)) { at += 1 }
         let .Some((n, open)) = read_numbers(text[start..at]) else { return .None }
         let lo: Vec<u64> = []
         let hi: Vec<u64> = []
@@ -304,7 +304,7 @@ priv fn read_span(text: str) -> Option<Span> {
     .Some(s)
 }
 
-priv fn is_sign(c: u8) -> bool { c == '<' || c == '>' || c == '=' || c == '~' || c == '^' || c == '!' }
+priv fn is_comparison(c: u8) -> bool { c == '<' || c == '>' || c == '=' || c == '~' || c == '^' || c == '!' }
 
 /// The numbers of `v22.1.x`, and whether the rest is left open. What follows them, as in
 /// `3.13.0rc1`, is left out.
@@ -348,7 +348,7 @@ pub fn read_node(text: str) -> Wants {
 pub fn read_node_file(text: str) -> Wants {
     for line in text.lines() {
         let s = line.split("#")[0].trim()
-        if s.is_empty() || (s.contains("=") && !is_sign(s.byte(0))) { continue }
+        if s.is_empty() || (s.contains("=") && !is_comparison(s.byte(0))) { continue }
         return read_node(s)
     }
     .Unclear
@@ -481,12 +481,12 @@ pub fn read_fvm(text: str) -> Vec<Wants> {
     let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => return [.Unclear] }
     let v = std.json.Doc.to_value(doc)
     let all: Vec<Wants> = []
-    for key in ["flutter", "flutterSdkVersion"] { if v.get_view(key) is .Some(x) { all.push(named(x)) } }
-    if v.get_view("flavors") is .Some(flavors) && flavors is .Object { values, .. } { for i in 0..std.buf.len(values) { all.push(named(std.buf.get(values, i))) } }
+    for key in ["flutter", "flutterSdkVersion"] { if v.get_view(key) is .Some(x) { all.push(named_by(x)) } }
+    if v.get_view("flavors") is .Some(flavors) && flavors is .Object { values, .. } { for i in 0..std.buf.len(values) { all.push(named_by(std.buf.get(values, i))) } }
     if all.is_empty() { [.Unclear] } else { all }
 }
 
-priv fn named(v: std.json.Value) -> Wants {
+priv fn named_by(v: std.json.Value) -> Wants {
     if v.as_str() is .Some(s) && !s.trim().is_empty() { .Named { name: s.trim() } } else { .Unclear }
 }
 
@@ -604,18 +604,20 @@ pub fn read_wants(name: str, text: str) -> Vec<Wants> {
 /// A file that may ask for a version, and the project it's in.
 pub struct VersionFile { pub path: str, pub project: str }
 
-/// A file that may say a version, given the name of an entry of the folder `at`; or "". Those deeper
+/// A file that may say a version, given an entry of the folder `at`; or "". Those deeper
 /// are named from here, where the walk may not go: what is closed to it, and what is too deep.
-pub fn version_file(at: str, name: str, is_folder: bool) -> str {
-    if is_folder {
-        return match name {
+pub fn version_file(at: str, e: Entry) -> str {
+    // A link is neither a file nor a folder, and may lead to either.
+    if !e.is_file {
+        let deeper = match e.name {
             "gradle" => "$at/gradle/wrapper/gradle-wrapper.properties"
             ".fvm" => "$at/.fvm/fvm_config.json"
-            ".venv" | "venv" => "$at/$name/pyvenv.cfg"
+            ".venv" | "venv" => "$at/${e.name}/pyvenv.cfg"
             _ => ""
         }
+        if !deeper.is_empty() { return deeper }
     }
-    if tool_of_file(name) is .Some(_) && name != "gradle-wrapper.properties" { "$at/$name" } else { "" }
+    if !e.is_folder && tool_of_file(e.name) is .Some(_) && e.name != "gradle-wrapper.properties" { "$at/${e.name}" } else { "" }
 }
 
 /// Everything a version's verdict depends on.

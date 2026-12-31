@@ -244,7 +244,7 @@ def worktrees():
 
     # Refused, whoever asks and however it's spelled.
     made_up = [
-        W("new-file"), W("new-commit"), W("locked"), W("hidden"), f"worktree:{api}", f"worktree:{h.dev}", f"worktree:{h.home}", "worktree:/", "worktree:", "worktree",
+        W("new-file"), W("new-commit"), W("locked"), f"worktree:{api}", f"worktree:{h.dev}", f"worktree:{h.home}", "worktree:/", "worktree:", "worktree",
         f"worktree:{h.trees}/../api/plain", f"worktree:{h.trees}/./plain", f"worktree:{h.trees}/plain/", f"worktree:{h.home}/link/plain", f"worktree:{h.trees}/PLAIN", f"worktree:{h.root}/unseen",
         f"worktree:{h.trees}/plain/lib", W("nobody"), h.trees, "/", "..", "cache:all", f"cache:{h.home}", f"cache:project-builds:{api}", f"cache:npm:{h.home}", W("away"),
     ]
@@ -252,10 +252,10 @@ def worktrees():
     looked = h.clean(*[x for i in made_up for x in ("--looked", i)], code=1, where="made-up ids")
     for i in made_up:
         check(looked[i]["t"] == "refused" and looked[i]["why"], f"refused: {i}: {looked[i]}")
-    for n, why in (("new-file", "1 file has"), ("new-commit", "1 commit is"), ("locked", "locked"), ("hidden", "not to look at a.txt"), ("away", "isn't connected")):
+    for n, why in (("new-file", "1 file has"), ("new-commit", "1 commit is"), ("locked", "locked"), ("away", "isn't connected")):
         h.expect(looked, W(n), "refused", why)
     same(before, h.picture(), "refused ids")
-    for id, why in ((W("lockfile"), "Only lockfiles"), (W("env"), ".env.local"), (W("now-look"), ".env.local"), (W("orphan"), "gone")):
+    for id, why in ((W("lockfile"), "Only lockfiles"), (W("env"), ".env.local"), (W("now-look"), ".env.local"), (W("hidden"), "a.txt"), (W("orphan"), "gone")):
         check(why in h.expect(h.clean(id, code=1), id, "refused", "Look first: ")["why"], f"{id} says {why}")
 
     # Something changes between the judgement and git's removal, even if git was told to be quiet about it.

@@ -25,9 +25,9 @@ priv struct Ask {
 /// Files in the home folder that count for every project under it.
 priv const HOME_FILES: [str; 6] = [".nvmrc", ".node-version", ".python-version", ".fvmrc", "rust-toolchain", "rust-toolchain.toml"]
 
-/// The finds about the versions of tools. `worktrees` are all those git knows, also where the walk
-/// didn't go.
-pub fn find_versions(a: Around, w: Walked, worktrees: Vec<str>) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+/// The finds about the versions of tools. `listed` has all the worktrees git knows, also where the
+/// walk didn't go.
+pub fn find_versions(a: Around, w: Walked, listed: Listed) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
     let lines: Vec<Line> = []
     let all: Vec<Installed> = []
     for t in TOOLS {
@@ -40,7 +40,7 @@ pub fn find_versions(a: Around, w: Walked, worktrees: Vec<str>) -> Vec<Line> nee
     if all.is_empty() { return lines }
 
     let far: Vec<str> = []
-    for p in worktrees { if !w.worktrees.contains(p) && !w.repositories.contains("$p/.git") { far.push(p.clone()) } }
+    for p in listed.paths { if !w.worktrees.contains(p) && !w.repositories.contains("$p/.git") { far.push(p.clone()) } }
     let beyond = walk([], far)
     let files: Vec<VersionFile> = []
     for name in HOME_FILES { files.push(VersionFile { path: "${a.home}/$name", project: "your home folder" }) }
@@ -55,13 +55,14 @@ pub fn find_versions(a: Around, w: Walked, worktrees: Vec<str>) -> Vec<Line> nee
     // The versions are compared by where they really are.
     for x in mut asks { if x.wants is .At { path } { x.wants = .At { path: std.sys.Fs.resolve(path) ?? path.clone() } } }
 
-    let closed = w.closed + beyond.closed
+    // A worktree that can't be reached, or that git couldn't name, may ask for any of them too.
+    let closed = w.closed + beyond.closed + listed.silent + listed.failed.len()
     for i in all { lines.push(look_at_version(a, i, all, asks, closed, !(i.tool is .Rust) || rustup.again)) }
     lines
 }
 
 /// The versions in one folder, and whether there are some that couldn't be listed.
-priv fn installed_in(a: Around, t: Tool, s: Store) -> (Vec<Installed>, bool) needs { std.sys.Process, std.sys.Fs } {
+priv fn installed_in(a: Around, t: Tool, s: Store) -> (Vec<Installed>, bool) needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<Installed> = []
     let folder = "${a.home}/${s.folder}"
     let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => return (all, !(kind is .NotFound)) }
@@ -144,7 +145,7 @@ priv fn own_asks(home: str, rustup: Rustup) -> Vec<Ask> needs { std.sys.Fs } {
 
 priv fn Installed.is_wanted_by(i: Installed, x: Ask) -> bool { i.tool == x.tool && is_wanted(x.wants, i.tool, i.version, i.names, i.real) }
 
-priv fn look_at_version(a: Around, i: Installed, all: Vec<Installed>, asks: Vec<Ask>, closed: u64, again: bool) -> Line needs { std.sys.Process, std.sys.Fs } {
+priv fn look_at_version(a: Around, i: Installed, all: Vec<Installed>, asks: Vec<Ask>, closed: u64, again: bool) -> Line needs { std.sys.Process, std.sys.Fs, Disk } {
     let t = i.tool.facts()
     let siblings = all.filter { o => o.tool == i.tool && o.store.folder == i.store.folder }
     let f = VersionFacts {

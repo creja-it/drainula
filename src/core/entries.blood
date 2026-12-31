@@ -1,0 +1,134 @@
+/// What macOS says of the entries of a folder when it's asked for many at a time.
+namespace drainula
+
+/// A folder by its number, which is enough to open it: however deep it is, there's no path to keep.
+@derive(Copy, Eq, Show)
+pub struct Place { pub inode: u64, pub entries: u64 }
+
+/// A file with more than one name. It takes its space once, whatever its names in a find.
+@derive(Copy, Eq, Show)
+pub struct Linked { pub inode: u64, pub bytes: u64 }
+
+/// What a folder holds, without what is in the folders in it.
+@derive(Eq, Show)
+pub struct Folder {
+    /// Space taken on disk by its files, but for those in `linked`.
+    pub bytes: u64 = 0
+    pub entries: u64 = 0
+    pub folders: Vec<Place> = []
+    pub linked: Vec<Linked> = []
+    /// Something in it couldn't be read.
+    pub partial: bool = false
+}
+
+/// What is asked for each entry: what of it was answered, the error, the name, the disk, the kind and
+/// the number. The name isn't used, but macOS refuses to answer without it.
+pub const ENTRY_COMMON: u32 = 0xA200000B
+/// Of a folder, how many entries it has and whether another disk is mounted on it.
+pub const ENTRY_FOLDER: u32 = 6
+/// Of a file, how many names it has and the space it takes.
+pub const ENTRY_FILE: u32 = 5
+
+priv const HAS_ERROR: u32 = 0x20000000
+/// Without the error, which only comes when there is one.
+priv const ALWAYS: u32 = 0x8200000B
+priv const IS_FOLDER: u32 = 2
+
+/// Adds to `f` the `count` entries in `data`, of a folder on the disk `dev`. Other disks mounted
+/// inside don't count, and aren't entered. How many bytes of `data` were used is what it returns.
+pub fn read_entries(data: [u8], count: u64, dev: u32, mut f: Folder) -> u64 {
+    let start: u64 = 0
+    for _ in 0..count {
+        // Each entry says how long it is; one that makes no sense ends the reading.
+        if start + 24 > data.len() { f.partial = true; return start }
+        let len = std.bytes.load_u32_le(data, start).to_u64()
+        if len < 24 || start + len > data.len() { f.partial = true; return start }
+        read_entry(data[start..start + len], dev, mut f)
+        start += len
+    }
+    start
+}
+
+priv fn read_entry(e: [u8], dev: u32, mut f: Folder) {
+    f.entries += 1
+    let common = std.bytes.load_u32_le(e, 4)
+    // After the lengths come the answers, one after the other, in the order of their bits.
+    if common & HAS_ERROR != 0 || common & ALWAYS != ALWAYS || e.len() < 56 { f.partial = true; return }
+    if std.bytes.load_u32_le(e, 32) != dev { return }
+    let kind = std.bytes.load_u32_le(e, 36)
+    let inode = std.bytes.load_u64_le(e, 40)
+    if kind == IS_FOLDER {
+        if std.bytes.load_u32_le(e, 12) & ENTRY_FOLDER != ENTRY_FOLDER { f.partial = true; return }
+        let entries = std.bytes.load_u32_le(e, 48).to_u64()
+        if entries > 0 && std.bytes.load_u32_le(e, 52) == 0 { f.folders.push(Place { inode, entries }) }
+        return
+    }
+    if std.bytes.load_u32_le(e, 16) & ENTRY_FILE != ENTRY_FILE || e.len() < 60 { f.partial = true; return }
+    let bytes = std.bytes.load_u64_le(e, 52)
+    if std.bytes.load_u32_le(e, 48) > 1 { f.linked.push(Linked { inode, bytes }) } else { f.bytes += bytes }
+}
+
+/// What a walk for projects needs to know of an entry: its name and kind, and nothing that has to be
+/// looked for elsewhere on the disk.
+pub const NAME_COMMON: u32 = 0x80000009
+
+@derive(Eq, Show)
+pub struct Entry { pub name: str, pub is_folder: bool, pub is_file: bool }
+
+/// Adds the entries in `data` to `all`, without the files a walk has no use for: they're most of
+/// them. `false` when they can't be read to the end.
+pub fn read_names(data: [u8], count: u64, mut all: Vec<Entry>) -> bool {
+    let start: u64 = 0
+    for _ in 0..count {
+        if start + 36 > data.len() { return false }
+        let len = std.bytes.load_u32_le(data, start).to_u64()
+        let from = start + 24 + std.bytes.load_u32_le(data, start + 24).to_u64()
+        let to = from + std.bytes.load_u32_le(data, start + 28).to_u64()
+        // The length counts the zero at the end.
+        if len < 36 || start + len > data.len() || to > start + len || to < from + 2 || std.bytes.load_u32_le(data, start + 4) != NAME_COMMON { return false }
+        let kind = std.bytes.load_u32_le(data, start + 32)
+        let name = data[from..to - 1]
+        let is_file = kind == 1
+        if !is_file || is_sign(name) { all.push(Entry { name: std.text.from_utf8_lossy(name), is_folder: kind == IS_FOLDER, is_file }) }
+        start += len
+    }
+    true
+}
+
+/// Whether a file with this name says what the folder it's in is.
+priv fn is_sign(name: [u8]) -> bool {
+    if name == b".git" { return true }
+    // Few names begin like those of `build_folders` and `tool_of_file`.
+    let first = name[0]
+    if first != 'p' && first != 'n' && first != 'C' && first != 'b' && first != 's' && first != '.' && first != 'w' && first != 'r' { return false }
+    let text = std.text.from_utf8_lossy(name)
+    !build_folders(text).is_empty() || tool_of_file(text) is .Some(_)
+}
+
+/// The folders of `mounts` that aren't on a disk of this Mac, and may keep whoever asks waiting for
+/// ever. `mounts` is what `getfsstat` wrote, `count` disks in all.
+pub fn read_far_folders(mounts: [u8], count: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 0..count {
+        let at = i * MOUNT_SIZE
+        if at + MOUNT_SIZE > mounts.len() { return all }
+        if std.bytes.load_u32_le(mounts, at + 64) & IS_LOCAL != 0 { continue }
+        let name = mounts[at + 88..at + 88 + 1024]
+        let end = name.find_byte(0, name.len(), 0)
+        all.push(std.text.from_utf8_lossy(name[0..end]))
+    }
+    all
+}
+
+/// The bytes free for whoever asks and in all, in what `statfs` wrote of a disk.
+pub fn read_space(disk: [u8]) -> Option<(u64, u64)> {
+    if disk.len() < MOUNT_SIZE { return .None }
+    let block = std.bytes.load_u32_le(disk, 0).to_u64()
+    let total = std.bytes.load_u64_le(disk, 8)
+    if block == 0 || total == 0 { return .None }
+    .Some((std.bytes.load_u64_le(disk, 24) * block, total * block))
+}
+
+/// `struct statfs` and its flags: the folder starts at byte 88, the flags at 64.
+pub const MOUNT_SIZE: u64 = 2168
+priv const IS_LOCAL: u32 = 0x1000

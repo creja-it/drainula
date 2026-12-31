@@ -96,8 +96,8 @@ test "Flutter, Gradle, Blood and the NDK" {
 }
 
 test "files that count" {
-    assert version_file("/p", ".nvmrc", false) == "/p/.nvmrc" && version_file("/p", "README.md", false) == "" && version_file("/p", "src", true) == ""
-    assert version_file("/p", "gradle", true) == "/p/gradle/wrapper/gradle-wrapper.properties" && version_file("/p", ".venv", true) == "/p/.venv/pyvenv.cfg"
+    assert in_p(".nvmrc", .File) == "/p/.nvmrc" && in_p(".nvmrc", .Symlink) == "/p/.nvmrc" && in_p(".nvmrc", .Dir) == "" && in_p("README.md", .File) == "" && in_p("src", .Dir) == ""
+    assert in_p("gradle", .Dir) == "/p/gradle/wrapper/gradle-wrapper.properties" && in_p("gradle", .Symlink) == in_p("gradle", .Dir) && in_p("gradle", .File) == "" && in_p(".venv", .Dir) == "/p/.venv/pyvenv.cfg"
     for name in ["workspace.blood", "gradle-wrapper.properties", ".fvmrc", "package.json", "pyvenv.cfg", "rust-toolchain", "build.gradle.kts"] { assert tool_of_file(name) is .Some(_) && read_wants(name, "?").len() <= 1 }
 }
 
@@ -116,3 +116,5 @@ test "verdicts on versions" {
     for f in [VersionFacts { doubt: "?", ..free_version() }, VersionFacts { comparable: false, ..free_version() }, VersionFacts { link: "mine", ..free_version() }, VersionFacts { again: false, ..free_version() }] { assert judge_version(gradle, f).verdict == .Look }
     assert judge_version(node, VersionFacts { packages: 2, ..free_version() }).why.ends_with("2 npm packages installed in it would go with it")
 }
+
+priv fn in_p(name: str, kind: std.sys.FileKind) -> str { version_file("/p", Entry { name: name.clone(), is_folder: kind is .Dir, is_file: kind is .File }) }

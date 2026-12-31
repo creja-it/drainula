@@ -57,6 +57,8 @@ test "answers are read however they arrive" {
     assert told(read_ai_answer("{\"type\":\"result\",\"is_error\":false,\"result\":\"done\",\"structured_output\":$bare}")) == good
     assert told(read_ai_answer("{\"type\":\"result\",\"is_error\":false,\"result\":${std.json.encode("Here:\n```json\n$bare\n```")}}")) == good
     assert told(read_ai_answer("Sure!\n```json\n$bare\n```\nEnjoy")) == good
+    assert told(read_ai_answer("warning: {odd}\nUpdated {keep.folders}, \"{\" too:\n```json\n$bare\n```\nSee {docs}.")) == good
+    assert told(read_ai_answer("{\"level\":\"info\"}\n$bare\n")) == good
     assert told(read_ai_answer("{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}")) == "failed: Not logged in"
     assert told(read_ai_answer("{\"question\":\"Which?\",\"options\":[\"a\",\"a\",\"b\",\"c\",\"d\"],\"edits\":[],\"why\":\"\"}")) == "? Which? a/b/c"
     for text in ["", "no", "{", "} {", "{\"edits\":3}", "[]", "{\"type\":\"result\",\"result\":\"I'd rather not\"}", bare[0..40].clone()] { assert read_ai_answer(text) is .Unreadable }

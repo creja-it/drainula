@@ -116,8 +116,40 @@ pub fn read_ai_answer(text: str) -> AiAnswer {
 }
 
 priv fn object_in(text: str) -> Option<std.json.Value> {
-    let (from, to) = match (first_at(text, "{"), last_at(text, "}")) { (.Some(a), .Some(b)) if a < b => (a, b), _ => return .None }
-    try { .Some(std.json.Value.parse(text[from..to + 1])?) } catch { std.json.Bad { .. } => .None }
+    let last: Option<std.json.Value> = .None
+    let i: u64 = 0
+    let tries: u64 = 0
+    while i < text.len() && tries < AI_BRACES {
+        if text.byte(i) != '{' { i += 1; continue }
+        tries += 1
+        let next = i + 1
+        if end_of_object(text, i) is .Some(end) && json_in(text[i..end]) is .Some(v) {
+            next = end
+            for name in ["edits", "question", "result", "structured_output"] { if v.get_view(name) is .Some(_) { last = .Some(v.clone()) } }
+        }
+        i = next
+    }
+    last
+}
+/// An answer has a few braces around it, not thousands: each may be read to the end of the text.
+priv const AI_BRACES: u64 = 200
+
+priv fn json_in(text: str) -> Option<std.json.Value> { try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None } }
+
+/// Where the object that opens at `from` is closed, not counting the braces in its texts.
+priv fn end_of_object(text: str, from: u64) -> Option<u64> {
+    let deep: u64 = 0
+    let quoted = false
+    let i = from
+    while i < text.len() {
+        let b = text.byte(i)
+        if quoted { if b == '\\' { i += 1 } else if b == '"' { quoted = false } }
+        else if b == '"' { quoted = true }
+        else if b == '{' { deep += 1 }
+        else if b == '}' { deep -= 1; if deep == 0 { return .Some(i + 1) } }
+        i += 1
+    }
+    .None
 }
 
 priv fn read_ai_object(doc: std.json.Value) -> AiAnswer {

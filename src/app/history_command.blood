@@ -39,7 +39,7 @@ priv fn cut_short(x: Record) -> str needs { std.sys.Fs } {
 priv fn has_aside(x: Record) -> bool { !x.aside.is_empty() && x.state != FAILED }
 priv fn aside_text(x: Record) -> str { "commits it had left behind are kept in ${std.text.join(x.aside, ", ")}" }
 
-pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, Disk } {
+pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, Disk } {
     let wanted: Option<u64> = if args.len() == 1 { number(args[0]) } else { .None }
     let .Some(n) = wanted else { return r.fail_with(MISUSED, "usage: drainula restore N [--json], with N as in drainula history") }
     let fd = try { open_history(home)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) }
@@ -48,7 +48,7 @@ pub fn restore_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sy
     let found: Option<Record> = .None
     for x in h.records { if x.n == n { found = .Some(x.clone()) } }
     let .Some(x) = found else { return r.fail_with(REFUSED, "the history has no $n") }
-    let done = try { restore_worktree(tools_environment(home), x)? } catch { RestoreError { msg } => return r.fail_with(REFUSED, msg) }
+    let done = try { restore_worktree(settle(home, Config {}), x)? } catch { RestoreError { msg } => return r.fail_with(REFUSED, msg) }
     // It's there whatever the history says; the next reader is only told less.
     let noted = try { add_record(fd, Record { state: RESTORED.clone(), why: done.why.clone(), ..x.clone() })?; true } catch { HistoryError { .. } => false }
     if r.json { out("{\"ok\":true,\"n\":$n,\"place\":${std.json.encode(x.place)},\"branch\":${std.json.encode(done.branch)},\"commit\":${std.json.encode(x.commit)},\"why\":${std.json.encode(done.why)},\"aside\":${std.json.encode(x.aside)}}") }

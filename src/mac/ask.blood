@@ -58,7 +58,8 @@ pub fn ask_in_pieces(env: Vec<str>, program: str, args: [str], seconds: u64, hea
     std.sys.in_dir(mut c, "/")
     std.sys.timeout(mut c, seconds * SECOND)
     c.env = .Some(env.clone())
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    // In a group of its own, as `ask` does: a Ctrl-C is for us, and mustn't cut an answer short.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(c, options)? } catch { std.sys.IoError { .. } => return false }
     let whole = false
     let piece = std.bytes.Bytes.new()

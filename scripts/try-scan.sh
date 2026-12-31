@@ -244,6 +244,9 @@ wait
 # A git that knows everything but which commits are nowhere else.
 mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* && " $* " != *" --exec-path "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
 PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
+# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one.
+mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
+PATH="$T/own-group:$PATH" "$BIN" scan --json > "$OUT/own-group"
 /usr/bin/sqlite3 "$DB" "ALTER TABLE orchestration_v2_projection_runtime_requests RENAME COLUMN status TO state"
 "$BIN" scan --json > "$OUT/t3-changed"
 rm -f "$DB"*; echo "not a database" > "$DB"; "$BIN" scan --json > "$OUT/t3-garbage"
@@ -358,6 +361,7 @@ check(not any(l["verdict"] == "goes" for l in g.values()), "no-lsof: nothing goe
 g = other("no-git", "Git couldn't list"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), "no-git: no worktree goes"); expect(g, pushed, "stays", "couldn't", "no-git")
 found = [l for i, l in g.items() if "/tables-trees/" in i]; check(found and all(l["verdict"] == "stays" and "which branch" in l["why"] for l in found), "no-git: a branch only git knows is unknown")
 g = other("half-git", ""); expect(g, "worktree:" + W + "left-one", "stays", "left commits behind", "half-git"); expect(g, pushed, "goes", "", "half-git")
+expect(other("own-group", ""), pushed, "goes", "", "own-group")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")

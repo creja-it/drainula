@@ -112,7 +112,7 @@ priv fn split_maker(text: str) -> (str, str) {
 
 priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
 
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 /// Numbers with dots between them, and where they end.
 priv fn leading_numbers(text: str) -> (Vec<u64>, u64) {
@@ -194,10 +194,12 @@ pub fn superseded(names: Vec<str>, by_model: bool) -> Vec<Old> {
             old.push(Old { name: a.clone(), sure: false })
             continue
         }
+        // Given out before its version was finished, it can't be told apart from any other.
+        if !build.is_empty() && read_build(build) is .None { continue }
         let replaced = false
         for b in names {
             let (other, newer, newer_build) = if by_model { model_and_version(b) } else { ("", b.clone(), "") }
-            if other != model || !is_version(newer) { continue }
+            if other != model || !is_version(newer) || (!newer_build.is_empty() && read_build(newer_build) is .None) { continue }
             let (x, y) = (read_version(version), read_version(newer))
             // The build only tells apart two of the same version.
             let same = x.plain && y.plain && compare(x.numbers, y.numbers) == 0

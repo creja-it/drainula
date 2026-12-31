@@ -50,6 +50,8 @@ test "ignored files that look like somebody's" {
 }
 
 priv fn sure() -> Inside { Inside { unpushed: .Some(0), changes: .Some(Changes {}), only_here: .Some([]), hidden: .Some([]), behind: .Some(Behind {}) } }
+test "nobody knows whether a merge is halfway" { assert judge_worktree(Outside { halfway_unknown: true, ..calm() }, .Some(sure())) == stays("Git couldn't say whether something is halfway") }
+
 test "what is in a folder and isn't of it keeps it" {
     assert stays_for(Holds {}) is .None
     for (h, why) in [(Holds { worktree: .None }, "whether another worktree"), (Holds { worktree: .Some("/w/x/build/y"), disk: .None }, "worktree is inside it: /w/x/build/y"), (Holds { disk: .None }, "whether another disk"), (Holds { disk: .Some("/w/x/d") }, "inside it: /w/x/d")] {

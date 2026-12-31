@@ -218,6 +218,8 @@ pub struct Outside {
     pub repository_gone: bool = false
     /// `A rebase`, or "".
     pub halfway: str = ""
+    /// Git couldn't say.
+    pub halfway_unknown: bool = false
     pub holds: Holds = Holds {}
 }
 
@@ -268,6 +270,7 @@ pub fn stays_outside(o: Outside) -> Option<Judgement> {
     let .Some(m) = o.idle_minutes else { return .Some(stays("The disk couldn't say when it was last touched")) }
     if m < o.wait_minutes { return .Some(stays("Touched less than ${wait_text(o.wait_minutes)} ago")) }
     if !o.halfway.is_empty() { return .Some(stays("${o.halfway} is halfway")) }
+    if o.halfway_unknown { return .Some(stays("Git couldn't say whether something is halfway")) }
     stays_for(o.holds)
 }
 

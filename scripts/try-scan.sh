@@ -8,6 +8,7 @@
 set -euo pipefail
 
 BIN=${1:-"$(cd "$(dirname "$0")/.." && pwd)/dist/drainula"}
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/try-scan.sh"
 [ -x "$BIN" ] || { echo "build it first: blood build drainula.main -o dist/drainula" >&2; exit 2; }
 T=$(cd "$(mktemp -d)" && pwd -P)
 PIDS="$T/pids"; touch "$PIDS"
@@ -191,7 +192,7 @@ dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $
 echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
 V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8 2.1.10-beta.1; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
-D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPhone17,1 27.2 (24B100)" "$D/iPhone17,1 27.2.1 (24B156)" "$D/iPhone17,2 27.0 (24A5279h)" "$D/iPhone17,2 27.0 (24A331)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
+D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPhone17,1 27.2 (24B100)" "$D/iPhone17,1 27.2.1 (24B156)" "$D/iPhone17,2 27.0 (24A5279h)" "$D/iPhone17,2 27.0 (24A331)" "$D/iPhone17,3 27.2 (24C100)" "$D/iPhone17,3 27.3 (24D5034f)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
 
 # ---- programs -----------------------------------------------------------------------------------
 cat > "$T/files-mcp.py" <<'P'
@@ -289,13 +290,27 @@ wait
 # A git that knows everything but which commits are nowhere else.
 mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
 PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
-# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one.
-mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
+# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one. A
+# shell is between the two.
+mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p "$(/bin/ps -o ppid= -p $PPID)")" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
 PATH="$T/own-group:$PATH" "$BIN" scan --json > "$OUT/own-group"
 /usr/bin/sqlite3 "$DB" "ALTER TABLE orchestration_v2_projection_runtime_requests RENAME COLUMN status TO state"
 "$BIN" scan --json > "$OUT/t3-changed"
 rm -f "$DB"*; echo "not a database" > "$DB"; "$BIN" scan --json > "$OUT/t3-garbage"
 rm -f "$DB"*; "$BIN" scan --json > "$OUT/no-t3"
+
+# A network disk that doesn't answer, with a cache on it. It wakes up after a minute, and the scan can't
+# have waited for that.
+mkdir -p "$HOME/.cache"; ln -s "$T/net/uv" "$HOME/.cache/uv"
+"$PY" - "$BIN" "$T" "$OUT/dead-disk" "$(dirname "$SCRIPT")" <<'P'
+import subprocess, sys, time
+sys.path.insert(0, sys.argv[4]); sys.dont_write_bytecode = True
+from dead_disk import dead_disk
+with dead_disk(sys.argv[2] + "/net"), open(sys.argv[3], "w") as out:
+    began = time.time()
+    subprocess.run([sys.argv[1], "scan", "--json"], stdout=out, check=True)
+    open(sys.argv[2] + "/dead-seconds", "w").write(str(time.time() - began))
+P
 
 "$PY" - "$OUT" "$T" <<'P'
 import json, os, sys
@@ -357,6 +372,7 @@ for id, verdict, why in [
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2 (24B100)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2.1 (24B156)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A5279h)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A331)", None, ""),
+    ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,3 27.2 (24C100)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,3 27.3 (24D5034f)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
     ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),
@@ -417,6 +433,11 @@ g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for
 expect(g, program("server")["id"], "look", "serve a page; launchd couldn't say", "no-launchctl")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")
+# macOS remembers for a while what the disk said, so lsof may answer; when it doesn't, nothing goes.
+g = finds(load("dead-disk")); expect(g, "cache:uv", "stays", "doesn't answer", "dead-disk"); expect(g, dirty, "stays", "1 file", "dead-disk")
+silent = '"lsof couldn\'t say where' in open(out + "/dead-disk", encoding="utf-8").read(); expect(g, pushed, *(("look", "lsof") if silent else ("goes", "")), "dead-disk")
+check(not silent or not any(l["verdict"] == "goes" for l in g.values()), "dead-disk: nothing goes when lsof is silent")
+took = float(open(T + "/dead-seconds").read()); check(took < 50, f"dead-disk: the scan took {took:.0f} seconds")
 print(f"scan: {checks} checks, {bad} failed")
 sys.exit(1 if bad else 0)
 P

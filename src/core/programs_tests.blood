@@ -125,3 +125,12 @@ test "simulators" {
     assert runs_simulator(root, "AB-1") && !runs_simulator(root, "C") && !runs_simulator(root, "")
     assert judge_simulator(false).verdict == .Look && judge_simulator(true).verdict == .Stays
 }
+
+test "every reason to look at a program is told" {
+    let f = ProgramFacts { hours: 9, wait_hours: 6, jobs_known: false, talking: .None }
+    assert judge_program(.Mcp, f).why == "launchd couldn't say whether it's one of its own; lsof couldn't say whether another program is talking to it"
+    f.talking = .Some(true)
+    assert judge_program(.DevServer, f).why == "What started it is gone, but it may still serve a page and another program is talking to it; launchd couldn't say whether it's one of its own"
+    f.jobs_known = true
+    assert judge_program(.Mcp, f).why == "What started it is gone, but another program is talking to it"
+}

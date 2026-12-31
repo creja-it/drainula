@@ -15,6 +15,13 @@ pub struct Judgement { pub verdict: Verdict, pub why: str }
 
 pub fn goes(why: str) -> Judgement { Judgement { verdict: .Goes, why: why.clone() } }
 pub fn look(why: str) -> Judgement { Judgement { verdict: .Look, why: why.clone() } }
+/// All the reasons to look, `first` before `then`. The same reasons always give the same words: what
+/// somebody agreed to is compared with what is true when it's about to go.
+pub fn look_at_all(first: Vec<str>, then: Vec<str>) -> Judgement {
+    let all = first.clone()
+    for why in then { all.push(why.clone()) }
+    look(std.text.join(all, "; "))
+}
 pub fn stays(why: str) -> Judgement { Judgement { verdict: .Stays, why: why.clone() } }
 
 pub const RUNNING: str = "running"

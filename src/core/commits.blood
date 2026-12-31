@@ -33,6 +33,8 @@ priv fn read_graph(text: str) -> Option<Graph> {
         let .Some(end) = first_at(line, "\0") else { return .None }
         let names = line[0..end].clone().trim().split(" ")
         if names[0].len() < 40 { return .None }
+        // Asked in more than one go, some come again.
+        if g.at.contains(names[0]) { continue }
         let here = g.at.len()
         g.at.insert(names[0].clone(), here)
         named.push(line[0..end].clone())
@@ -95,6 +97,77 @@ pub fn read_pasts(text: str, heads: Vec<str>) -> Option<Vec<Past>> {
         let seen = if past.merged.is_empty() { any.clone() } else { Vec.filled(size, false) }
         past.unpushed = .Some(mark(g, at, mut seen))
         all.push(past)
+    }
+    .Some(all)
+}
+
+/// Commits only git's own folder for a worktree still names: they go with it.
+@derive(Eq, Show)
+pub struct Behind {
+    /// Those that no other of them comes after. Whoever keeps these keeps them all.
+    pub tips: Vec<str> = []
+    /// How many there are, with those before the tips.
+    pub count: u64 = 0
+}
+
+/// Everything known about a worktree from the questions asked about its whole repository.
+pub struct Heard {
+    pub past: Option<Past> = .None
+    pub behind: Option<Behind> = .None
+}
+
+/// `git log` with this, some commits, and `ALL_SHARED`, in the main repository, prints those that no
+/// branch, tag, remote or stash holds, now or in its log. The worktrees' own `HEAD`, refs and logs
+/// don't count: each of them may go. A commit that isn't there any more is passed over.
+pub const LEFT_LOG: [str; 6] = ["-c", "log.showSignature=false", "log", "--ignore-missing", "--single-worktree", "--format=%H %P%x00"]
+pub const ALL_SHARED: [str; 3] = ["--not", "--all", "--reflog"]
+
+/// The commits named in one of git's logs of where a ref has been: `OLD NEW who, when<tab>why`.
+pub fn read_logged(text: str) -> Vec<str> {
+    let all: Set<str> = Set.new<str>()
+    for line in text.lines() {
+        let names = line.split(" ")
+        if names.len() < 3 { continue }
+        for i in 0..2u64 { if is_commit_name(names[i]) { all.insert(names[i].clone()) } }
+    }
+    let sorted: Vec<str> = []
+    for name in all.items_view() { sorted.push(name.clone()) }
+    sorted.sort()
+    sorted
+}
+
+/// Whether it's the whole name of a commit, and not the zeros that stand for none.
+pub fn is_commit_name(word: str) -> bool {
+    if word.len() != 40 && word.len() != 64 { return false }
+    let some = false
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+        if c != '0' { some = true }
+    }
+    some
+}
+
+/// What each worktree would take with it, from the commits its folder names and what git printed
+/// about all of them. `.None` if it can't be read.
+pub fn read_behind(text: str, named: Vec<Vec<str>>) -> Option<Vec<Behind>> {
+    let .Some(g) = read_graph(text) else { return .None }
+    let size = g.parents.len()
+    let all: Vec<Behind> = []
+    for names in named {
+        let b = Behind {}
+        let own: Vec<u64> = []
+        // Not in the list: something else holds it.
+        for name in names { if g.at.lookup(name) is .Some(at) { own.push(at) } }
+        if own.is_empty() { all.push(b); continue }
+        let before = Vec.filled(size, false)
+        let seen = Vec.filled(size, false)
+        for at in own {
+            for p in g.parents[at] { let _ = mark(g, p, mut before) }
+            b.count += mark(g, at, mut seen)
+        }
+        for name in names { if g.at.lookup(name) is .Some(at) && !before[at] { b.tips.push(name.clone()) } }
+        all.push(b)
     }
     .Some(all)
 }

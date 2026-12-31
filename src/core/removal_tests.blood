@@ -63,3 +63,10 @@ test "a history from before some of its fields" {
     let one = std.json.encode(new_record(1, 5, found_line(CACHE, "cache:x", "x", "/x", goes(""))))
     assert read_history(one.replace(",\"aside\":[]", "")).records.len() == 1 && one.contains("aside")
 }
+
+test "why git doesn't remove a worktree, without the names it tells" {
+    assert why_not_removed("fatal: '/w/secret' contains modified or untracked files, use --force to delete it\n") == "it says that something in it isn't committed"
+    assert why_not_removed("fatal: cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first").ends_with("it's locked")
+    assert why_not_removed("fatal: working trees containing submodules cannot be moved or removed").ends_with("submodules")
+    assert !why_not_removed("fatal: '/w/secret': odd").contains("secret")
+}

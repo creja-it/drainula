@@ -1,14 +1,21 @@
-/// Walks the folders with projects, once, for repositories, worktrees and build folders.
+/// Walks the folders with projects, once, for repositories, worktrees, build folders and the files
+/// that ask for a version of a tool.
 namespace drainula
 
 pub struct Walked {
     /// Folders whose `.git` file says they're worktrees.
     pub worktrees: Vec<str> = []
+    /// Folders that were walked and have a repository of their own.
+    pub checkouts: Vec<str> = []
     /// Where repositories keep what is git's, each once.
     pub repositories: Vec<str> = []
     pub builds: Vec<str> = []
-    /// Folders that couldn't be read.
+    pub files: Vec<VersionFile> = []
+    /// Folders that couldn't be read, with those of `mounts`: what is in them, nobody knows.
     pub closed: u64 = 0
+    /// Folders where a disk that isn't of this Mac is mounted, which weren't entered: it could keep the
+    /// walk waiting for ever. One the owner names is walked, if it answered.
+    pub mounts: Vec<str> = []
 }
 
 priv const DEPTH: u64 = 5
@@ -18,11 +25,12 @@ pub const WIDTH: u64 = 4
 /// How many folders a task reads before it takes others.
 priv const TOGETHER: u64 = 64
 
-priv struct Step { path: str, builds: bool }
-priv struct Seen { next: Vec<Step>, worktree: str, repository: str, builds: Vec<str>, closed: bool }
+/// `project` is the name of the repository around it, or "".
+priv struct Step { path: str, builds: bool, project: str = "" }
+priv struct Seen { next: Vec<Step>, worktree: str, checkout: str = "", repository: str, builds: Vec<str>, files: Vec<VersionFile>, closed: bool, mounts: Vec<str> }
 
 /// `looks` are the owner's folders, `agents` those where only worktrees are looked for.
-pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std.tasks.Tasks, Disk } {
+pub fn walk(a: Around, looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
     let w = Walked {}
     let level: Vec<Step> = []
     // One folder may be inside another of the list: it's walked by itself, and only once.
@@ -34,14 +42,17 @@ pub fn walk(looks: Vec<str>, agents: Vec<str>) -> Walked needs { std.sys.Fs, std
         let parts = std.tasks.for_n_bounded((now.len() + TOGETHER - 1) / TOGETHER, WIDTH) { k => {
             let buffer = std.bytes.Bytes.zeroed(BUFFER)
             let some: Vec<Seen> = []
-            for i in k * TOGETHER..std.num.min((k + 1) * TOGETHER, now.len()) { some.push(see(now[i], roots, depth < DEPTH, mut buffer)) }
+            for i in k * TOGETHER..std.num.min((k + 1) * TOGETHER, now.len()) { some.push(see(a, now[i], roots, depth < DEPTH, mut buffer)) }
             some
         } }
         for part in parts { for seen in part {
             if !seen.worktree.is_empty() { w.worktrees.push(seen.worktree.clone()) }
+            if !seen.checkout.is_empty() { w.checkouts.push(seen.checkout.clone()) }
             if !seen.repository.is_empty() && !w.repositories.contains(seen.repository) { w.repositories.push(seen.repository.clone()) }
             for b in seen.builds { w.builds.push(b.clone()) }
+            for f in seen.files { w.files.push(f.clone()) }
             if seen.closed { w.closed += 1 }
+            for m in seen.mounts { w.closed += 1; w.mounts.push(m.clone()) }
             for s in seen.next { level.push(s.clone()) }
         } }
     }
@@ -54,8 +65,8 @@ priv fn is_closed_to_walks(name: str) -> bool {
 }
 
 /// `deeper` when the folders in it will be walked too.
-priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Fs, Disk } {
-    let s = Seen { next: [], worktree: "", repository: "", builds: [], closed: false }
+priv fn see(a: Around, at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes) -> Seen needs { std.sys.Process, std.sys.Fs, Disk } {
+    let s = Seen { next: [], worktree: "", repository: "", builds: [], files: [], closed: false, mounts: [] }
     let gone = false
     let .Some(entries) = Disk.list_names(at.path, mut buffer, mut gone) else {
         // It may have gone since its parent was read.
@@ -66,27 +77,60 @@ priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes
     let wanted: Vec<str> = []
     for e in entries {
         if e.name == ".git" {
-            if e.is_folder { s.repository = "${at.path}/.git" }
+            if e.is_folder {
+                s.repository = "${at.path}/.git"
+                s.checkout = at.path.clone()
+            }
             else if e.is_file {
-                match read_git_file(text_of("${at.path}/.git"), at.path) {
-                    .Worktree(dir) => {
+                match git_file_of(a.env, a.far, at.path) {
+                    .None => { s.closed = true; inside = false }
+                    .Some(.Worktree(dir)) => {
                         s.worktree = at.path.clone()
                         s.repository = common_folder(dir)
                         // What is in a worktree goes with it, and mustn't be counted twice.
                         inside = false
                     }
-                    .Main(dir) => s.repository = dir.clone()
-                    .Submodule | .Unreadable => {}
+                    .Some(.Main(dir)) => {
+                        s.repository = dir.clone()
+                        s.checkout = at.path.clone()
+                    }
+                    .Some(.Submodule) | .Some(.Unreadable) => {}
                 }
             }
         }
         for name in build_folders(e.name) { wanted.push(name.clone()) }
     }
+    let project = if s.repository.is_empty() { at.project.clone() } else { repository_name(s.repository) }
     for e in entries {
+        let file = version_file(at.path, e)
+        if !file.is_empty() { s.files.push(VersionFile { path: file, project: if project.is_empty() { last_name(at.path) } else { project.clone() } }) }
         if inside && wanted.contains(e.name) && !e.is_file && !s.builds.contains("${at.path}/${e.name}") { s.builds.push("${at.path}/${e.name}") }
-        if deeper && e.is_folder && !is_closed_to_walks(e.name) && !roots.contains("${at.path}/${e.name}") { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
+        let path = "${at.path}/${e.name}"
+        if !deeper || !e.is_folder || is_closed_to_walks(e.name) || roots.contains(path) { continue }
+        if e.is_mount && !is_own_disk(path) { s.mounts.push(path) } else { s.next.push(Step { path, builds: inside, project: project.clone() }) }
     }
     s
+}
+
+/// Whether the disk mounted at `path` is surely one of this Mac. Asked when it's met: it may have come
+/// after the scan began, and one that comes only when somebody goes in isn't there yet.
+priv fn is_own_disk(path: str) -> bool needs { Disk } {
+    for m in Disk.mounts() ?? [] { if m.path == path { return m.is_local } }
+    false
+}
+
+/// What the `.git` file of `folder` says. Git's own folder for a worktree says where the rest of the
+/// repository is: one without that is a submodule's, whatever it's called. `.None` when the repository
+/// is on a disk that isn't of this Mac and doesn't answer: nothing else can be asked about it.
+pub fn git_file_of(env: Vec<str>, far: Vec<str>, folder: str) -> Option<GitFile> needs { std.sys.Process, std.sys.Fs } {
+    // Anything else could wait for ever: a pipe does, until somebody writes in it.
+    if !(try { std.sys.Fs.stat("$folder/.git")?.kind is .File } catch { std.sys.IoError { .. } => false }) { return .Some(.Unreadable) }
+    let said = read_git_file(text_of("$folder/.git"), folder)
+    let dir = match said { .Worktree(d) | .Main(d) => d.clone(), .Submodule | .Unreadable => return .Some(said.clone()) }
+    let there = is_there_in_time(env, far, dir)
+    if there is .None && leads_far(dir, far) { return .None }
+    if said is .Worktree(_) && there is .Some(yes) && yes && is_there("$dir/commondir") is .Some(whole) && !whole { return .Some(.Submodule) }
+    .Some(said.clone())
 }
 
 /// The folder a repository shares among its worktrees, from git's folder for one of them.

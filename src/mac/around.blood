@@ -8,13 +8,15 @@ pub struct Around {
     pub env: Vec<str>
     /// The git to start, as `find_git` said.
     pub git: str = "git"
-    /// Where disks that aren't of this Mac are mounted, as `Disk.far_folders` said at the start.
+    /// Where disks that aren't of this Mac are mounted, as `far_folders` said at the start.
     pub far: Vec<str>
     pub config: Config
     /// `keep.folders`, with the paths also as the disk spells them.
     pub keep: Vec<str>
     /// `look.folders`, those that exist, as the disk spells them.
     pub looks: Vec<str>
+    /// The folders agents make worktrees in, the same way.
+    pub agents: Vec<str>
     pub now: u64
     /// The user whose programs these are.
     pub user: u64 = 0
@@ -29,24 +31,33 @@ pub struct Around {
     /// The folders T3 Code's threads are using. `.None` when it's there and couldn't say.
     pub threads: Option<Vec<str>> = .None
     pub warnings: Vec<str> = []
+    /// Folders with projects that couldn't be reached. What is in them nobody knows.
+    pub closed: u64 = 0
 }
 
 /// What is known without asking any program.
 pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)
-    let far = Disk.far_folders()
+    let far = far_folders()
     let home = find_path(env, far, home_path) ?? home_path.clone()
     let looks: Vec<str> = []
+    let agents: Vec<str> = []
     let warnings: Vec<str> = []
-    for f in folders_in_force(config, home) {
+    let closed: u64 = 0
+    let wanted: Vec<(str, bool)> = [(f.clone(), false) for f in folders_in_force(config, home)]
+    for f in AGENT_FOLDERS { wanted.push(("~/$f", true)) }
+    for (f, is_agents) in wanted {
         let path = expand_home(f, home)
-        let there = is_there_in_time(env, far, path)
-        if there is .None && leads_far(path, far) { warnings.push("$f is on a disk that doesn't answer") }
-        if !(there is .Some(yes) && yes) { continue }
-        let real = find_path(env, far, path) ?? path.clone()
-        if !looks.contains(real) { looks.push(real) }
+        match reach(env, far, path) {
+            .Missing => {}
+            .At { path: real } => if is_agents { if !agents.contains(real) { agents.push(real.clone()) } } else if !looks.contains(real) { looks.push(real.clone()) }
+            .Broken | .Shut => {
+                closed += 1
+                warnings.push(if leads_far(path, far) { "$f is on a disk that doesn't answer" } else { "$f couldn't be read" })
+            }
+        }
     }
-    Around { home: home.clone(), env: env.clone(), far: far.clone(), config: config.clone(), keep: keep_patterns(env, far, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
+    Around { closed, agents, home: home.clone(), env: env.clone(), far: far.clone(), config: config.clone(), keep: keep_patterns(env, far, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
 }
 
 /// What is running, and what the programs that may be finds are doing: `may_be_finds` when there are any.
@@ -56,18 +67,20 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     let (r, jobs, talks) = all {
         ask_programs(a)
         ask(a.env, "/", "launchctl", ["list"], 20)
-        ask(a.env, "/", "lsof", ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
+        ask_lsof_whole(a.env, ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
     }
     if jobs.ok { r.jobs = .Some(read_jobs(jobs.out)) }
     let pids: Vec<str> = []
     if r.programs is .Some(programs) { for pid in candidates(programs, r.user, if r.jobs is .Some(j) { j.clone() } else { [] }) { pids.push("$pid") } }
     r.may_be_finds = !pids.is_empty()
     if !r.may_be_finds { return r }
+    // Who didn't answer once would only keep us waiting again.
+    let .Some(connections) = talks else { return r }
     // `lsof` takes long to tell what everybody has open, and a moment to tell where a few are working.
-    r.folders = read_folders(ask(a.env, "/", "lsof", ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30).out)
+    r.folders = read_folders(ask_lsof_whole(a.env, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30) ?? "")
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
     // when it has just shown that it works.
-    if r.folders.len() > 0 && talks.trouble.is_empty() && talks.complaint.trim().is_empty() { r.talks = .Some(read_connections(talks.out)) }
+    if r.folders.len() > 0 && is_all_fields(connections) { r.talks = .Some(read_connections(connections)) }
     r
 }
 
@@ -91,7 +104,7 @@ pub fn ask_programs(a: Around) -> Running needs { std.sys.Process } {
 /// goes on, so its status means little.
 pub fn ask_open(a: Around) -> Vec<str> needs { std.sys.Process } {
     let all = Opens.new(std.sys.Process.pid().to_u64())
-    let whole = ask_in_pieces(a.env, "lsof", LSOF, 30, { piece => all.hear(piece) })
+    let whole = ask_lsof(a.env, LSOF, 30, { piece => all.hear(piece) })
     if whole { all.paths() } else { [] }
 }
 
@@ -124,7 +137,11 @@ pub fn folders_in_force(config: Config, home: str) -> Vec<str> needs { std.sys.F
     let seen: Vec<u64> = []
     for f in USUAL_FOLDERS {
         // `~/Code` and `~/code` are the same folder on most Macs.
-        let s = try { std.sys.Fs.stat(std.path.join(home, f[2..].clone()))? } catch { std.sys.IoError { .. } => continue }
+        let s = try { std.sys.Fs.stat(std.path.join(home, f[2..].clone()))? } catch { std.sys.IoError { kind, .. } => {
+            // Whoever needs it will find that it can't be read.
+            if !(kind is .NotFound) { all.push(f.clone()) }
+            continue
+        } }
         if seen.contains(s.inode) { continue }
         seen.push(s.inode)
         all.push(f.clone())
@@ -158,7 +175,7 @@ pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.
     if !a.ok && is_there("$db-wal") is .Some(open) && !open { a = ask_t3(env, "file:${uri_path(db)}?mode=ro&immutable=1") }
     if !a.ok { return .None }
     let .Some(paths) = read_t3_paths(a.out) else { return .None }
-    let far = Disk.far_folders()
+    let far = far_folders()
     let all: Vec<str> = []
     for p in paths { all.push(find_path(env, far, p) ?? p.clone()) }
     .Some(all)

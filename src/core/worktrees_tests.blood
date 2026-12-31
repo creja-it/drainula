@@ -10,6 +10,9 @@ test ".git files" {
     assert read_git_file("gitdir: /d/modules/api/.git/worktrees/x", "/w/x") == .Worktree("/d/modules/api/.git/worktrees/x")
     assert read_git_file("gitdir: ./.bare", "/r/api") == .Main("/r/api/.bare")
     assert read_git_file("gitdir: /r/.git/worktrees/x \r\n", "/w/x ") == .Worktree("/r/.git/worktrees/x ") && read_git_file("gitdir: /r/a \n", "/w") == .Main("/r/a ")
+    // One of a worktree of a bare repository.
+    assert read_git_file("gitdir: /r/api.git/worktrees/x/modules/worktrees/lib", "/w/x/worktrees/lib") == .Submodule
+    assert read_git_file("gitdir: /r/worktrees/api.git/worktrees/x", "/w/x") == .Worktree("/r/worktrees/api.git/worktrees/x")
     assert read_git_file("", "/w") == .Unreadable && read_git_file("hello", "/w") == .Unreadable
 }
 
@@ -29,17 +32,16 @@ test "only a main branch counts as one" {
 }
 
 test "git status" {
-    let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? build/x.o\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
-    assert c == Changes { theirs: 5, locks: 1, ignored: [".env", "node_modules/"], spare: [
-        Spare { path: "pubspec.lock", is_new: false }, Spare { path: "lib/a.g.dart", is_new: true }, Spare { path: "build/x.o", is_new: true },
+    let c = read_status(" M src/a.blood\0?? new file.txt\0 M pubspec.lock\0?? lib/a.g.dart\0?? .next/x.js\0 D build/make.sh\0?? nested/\0?? build/\0!! .env\0!! node_modules/\0")
+    assert c == Changes { theirs: 5, locks: ["pubspec.lock"], ignored: [".env", "node_modules/"], spare: [
+        Spare { path: "pubspec.lock", is_new: false }, Spare { path: "lib/a.g.dart", is_new: true }, Spare { path: ".next/x.js", is_new: true },
     ] }
     assert read_status("") == Changes {}
 }
 
 test "what a build writes, and what it doesn't" {
-    for p in [".env", "a/.env", "Package.swift", "rebuild/a.c", "x.log", "a.dart", "Cargo.lock", ".DS_Store"] { assert !is_generated(p, false) }
-    for p in ["lib/a.freezed.dart", "a/build/b", ".dart_tool/x", ".next/x", "a/node_modules/b/c"] { assert is_generated(p, false) }
-    assert !is_generated("build/make.sh", true) && is_generated("lib/a.g.dart", true)
+    for p in [".env", "a/.env", "Package.swift", "rebuild/a.c", "x.log", "a.dart", "Cargo.lock", ".DS_Store", "build/make.sh", "tools/build/new-feature.ts"] { assert !is_generated(p) }
+    for p in ["lib/a.freezed.dart", ".dart_tool/x", ".next/x", "a/node_modules/b/c"] { assert is_generated(p) }
 }
 
 test "ignored files that look like somebody's" {
@@ -48,6 +50,19 @@ test "ignored files that look like somebody's" {
 }
 
 priv fn sure() -> Inside { Inside { unpushed: .Some(0), changes: .Some(Changes {}), only_here: .Some([]), hidden: .Some([]), behind: .Some(Behind {}) } }
+test "nobody knows whether a merge is halfway" { assert judge_worktree(Outside { halfway_unknown: true, ..calm() }, .Some(sure())) == stays("Git couldn't say whether something is halfway") }
+
+test "what is in a folder and isn't of it keeps it" {
+    assert stays_for(Holds {}) is .None
+    for (h, why) in [(Holds { worktree: .None }, "whether another worktree"), (Holds { worktree: .Some("/w/x/build/y"), disk: .None }, "worktree is inside it: /w/x/build/y"), (Holds { disk: .None }, "whether another disk"), (Holds { disk: .Some("/w/x/d") }, "inside it: /w/x/d")] {
+        assert stays_for(h) is .Some(j) && j.verdict == .Stays && j.why.contains(why)
+        assert judge_worktree(Outside { holds: h.clone(), ..calm() }, .None).why.contains(why)
+        assert judge_worktree(Outside { holds: h.clone(), repository_gone: true, ..calm() }, .None).verdict == .Stays
+        assert judge_cache(.Goes, true, CacheFacts { holds: h.clone() }).why.contains(why)
+        assert judge_cache(.Look, false, CacheFacts { holds: h.clone(), known: false }).verdict == .Stays
+    }
+}
+
 priv fn calm() -> Outside { Outside { busy: .Some(false), idle_minutes: .Some(120), wait_minutes: 120 } }
 priv fn said(o: Outside, g: Inside) -> str {
     let j = judge_worktree(o, .Some(g.clone()))
@@ -57,7 +72,7 @@ priv fn said(o: Outside, g: Inside) -> str {
 test "stays, in its order" {
     // Everything holds at once; each step is then taken away, and the next one must decide.
     let o = Outside { kept: true, busy: .Some(true), thread: .Yes, locked: true, main_branch: "main", idle_minutes: .Some(119), wait_minutes: 120, halfway: "A rebase" }
-    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: 1 }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]), behind: .Some(Behind {}) }
+    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: ["b/yarn.lock", "a.lock"] }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]), behind: .Some(Behind {}) }
     assert said(o, g) == "stays Your configuration keeps it"
     o.kept = false
     assert said(o, g) == "stays A program is working in it"
@@ -78,13 +93,13 @@ test "stays, in its order" {
     assert said(o, g) == "stays 2 commits are on no remote and in no main branch"
     g.merged = "main"
     assert said(o, g) == "stays 1 file has changes that aren't committed"
-    g.changes = .Some(Changes { locks: 1 })
+    g.changes = .Some(Changes { locks: ["b/yarn.lock", "a.lock"] })
     assert said(o, g) == "stays Hm"
     // From here on nothing says stays, and all the reasons to look are told: first what would be lost.
     g.doubt = ""
     let ignored = "Git ignores .env, and the main checkout doesn't have the same"
     let hidden = "Git was told not to look at a.txt, and there are changes there"
-    let locks = "Only lockfiles changed: 1"
+    let locks = "Only lockfiles changed: a.lock, b/yarn.lock"
     let lsof = "lsof couldn't say whether a program is working in it"
     let threads = "T3 Code couldn't say whether a thread is using it"
     assert said(o, g) == "look $ignored; $hidden; $locks; $lsof; $threads"
@@ -104,7 +119,7 @@ test "stays, in its order" {
     g.unpushed = .Some(0)
     g.behind = .Some(Behind { tips: ["a"], count: 3 })
     assert said(o, g) == "goes Its work is on the remote, but 3 commits it left behind are nowhere else"
-    g.changes = .Some(Changes { locks: 1 })
+    g.changes = .Some(Changes { locks: ["b/yarn.lock", "a.lock"] })
     o.busy = .None
     assert said(o, g) == "look $locks; 3 commits it left behind are nowhere else; $lsof"
     g.changes = .Some(Changes {})
@@ -144,9 +159,10 @@ test "what T3 Code answers" {
 
 test "files git was told not to look at" {
     let text = "H 100644 aa 0\ta.txt\0h 100755 bb 0\tb c.txt\0S 100644 cc 0\td/è\0s 100644 dd 0\te\0"
-    let .Some(all) = read_hidden(text) else { assert false; return }
+    let .Some(Unseen { hidden: all, inner }) = read_unseen("${text}H 160000 ee 0\tlibs/a sub\0") else { assert false; return }
+    assert inner == ["libs/a sub"]
     assert all.len() == 3 && all[0] == Hidden { path: "b c.txt", mode: "100755", hash: "bb" } && all[1].path == "d/è" && all[2].path == "e"
-    assert read_hidden("") == .Some([]) && read_hidden("H 100644 aa 0 a.txt\0") is .None
+    assert read_unseen("") == .Some(Unseen {}) && read_unseen("H 100644 aa 0 a.txt\0") is .None
 }
 
 test "the commits of worktrees" {

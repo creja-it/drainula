@@ -148,6 +148,22 @@ pub fn is_commit_name(word: str) -> bool {
     some
 }
 
+/// Reads what git said of `names`, two lines for each: whether it's there, and the commit it leads to
+/// when it's a tag. "" stands for one that isn't there any more, so nobody can lose it. One that leads
+/// to no commit is left out. `.None` if it can't be read.
+pub fn read_leads(text: str, names: Vec<str>) -> Option<Map<str, str>> {
+    let lines = text.lines()
+    if lines.len() != names.len() * 2 { return .None }
+    let all = Map.new<str, str>()
+    for i in 0..names.len() {
+        let (itself, commit) = (lines[i * 2].clone(), lines[i * 2 + 1].clone())
+        if itself == "${names[i]} missing" { all.insert(names[i].clone(), "") }
+        else if itself != names[i] { return .None }
+        else if is_commit_name(commit) { all.insert(names[i].clone(), commit) }
+    }
+    .Some(all)
+}
+
 /// What each worktree would take with it, from the commits its folder names and what git printed
 /// about all of them. `.None` if it can't be read.
 pub fn read_behind(text: str, named: Vec<Vec<str>>) -> Option<Vec<Behind>> {

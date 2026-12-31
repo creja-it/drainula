@@ -5,12 +5,22 @@ namespace drainula
 pub struct Answer {
     /// It ran, in time, and said it went well.
     pub ok: bool
+    /// What it ended with; `.None` when there's no answer at all.
+    pub code: Option<i64> = .None
     pub out: str = ""
     /// What it complained about. It may hold names of files, never shown.
     pub complaint: str = ""
     /// Why there is no answer at all, in plain words, or "".
     pub trouble: str = ""
 }
+
+/// Whether it said no, as git does: with a 1 and without a word. Anything else that isn't `ok` is a
+/// question without an answer.
+pub fn Answer.is_no(a: Answer) -> bool { a.code == .Some(1) && a.complaint.trim().is_empty() }
+
+/// The most a program ends with on its own, git's complaint about a command. A shell adds the number of
+/// the signal that stopped it to 128.
+priv const LAST_CODE: i64 = 129
 
 pub const SECOND: u64 = 1000000000
 
@@ -37,7 +47,10 @@ pub fn ask(env: Vec<str>, folder: str, program: str, args: [str], seconds: u64) 
     c.env = .Some(env.clone())
     try {
         let std.sys.Output { status, stdout, stderr, .. } = std.sys.Process.run_status(c)?
-        Answer { ok: status is .Code { code } && code == 0, out: move stdout, complaint: move stderr }
+        // Stopped halfway, what it said so far isn't an answer.
+        let .Code { code } = status else { return Answer { ok: false, trouble: "${last_name(program)} was stopped" } }
+        if code.to_i64() > LAST_CODE { return Answer { ok: false, trouble: "${last_name(program)} was stopped" } }
+        Answer { ok: code == 0, code: .Some(code.to_i64()), out: move stdout, complaint: move stderr }
     } catch {
         std.sys.IoError { kind, .. } => {
             let trouble = match kind {
@@ -50,10 +63,14 @@ pub fn ask(env: Vec<str>, folder: str, program: str, args: [str], seconds: u64) 
     }
 }
 
-/// Asks `program` for more than should be kept: `heard` is called with each piece of the answer. Says
-/// whether it came to the end in time.
-pub fn ask_in_pieces(env: Vec<str>, program: str, args: [str], seconds: u64, heard: |[u8]| -> ()) -> bool needs { std.sys.Process } {
-    let c = std.sys.command(program)
+/// Asks `lsof`, which may tell more than should be kept: `heard` is called with each piece of the answer,
+/// complaints included, which begin with `lsof`. Says whether it came to its end, and in time. It ends
+/// with a 1 also when all is well.
+pub fn ask_lsof(env: Vec<str>, args: [str], seconds: u64, heard: |[u8]| -> ()) -> bool needs { std.sys.Process } {
+    // It asks every disk, and on a dead one it can't even be killed. The shell can: `lsof` is left
+    // behind, and nobody waits for it.
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", "\"$$@\" 2>&1 & wait $$!", "sh", "lsof"] { std.sys.arg(mut c, a) }
     for a in args { std.sys.arg(mut c, a) }
     std.sys.in_dir(mut c, "/")
     std.sys.timeout(mut c, seconds * SECOND)
@@ -76,7 +93,13 @@ pub fn ask_in_pieces(env: Vec<str>, program: str, args: [str], seconds: u64, hea
         std.sys.IoChild.abort(move child)
         return false
     }
-    try { std.sys.IoChild.close_exit(move child)? is .Code { .. } } catch { std.sys.IoError { .. } => false }
+    try { std.sys.IoChild.close_exit(move child)? is .Code { code } && code <= 1 } catch { std.sys.IoError { .. } => false }
+}
+
+/// The same, for a short answer. `.None` when it didn't come to its end.
+pub fn ask_lsof_whole(env: Vec<str>, args: [str], seconds: u64) -> Option<str> needs { std.sys.Process } {
+    let all = std.bytes.Bytes.new()
+    if ask_lsof(env, args, seconds, { piece => all.push_bytes(piece) }) { .Some(std.text.from_utf8_lossy(all.view_of())) } else { .None }
 }
 
 /// Settings that keep git from running somebody's programs, or writing, while it only has to look:
@@ -113,12 +136,13 @@ pub fn find_git(env: Vec<str>, far: Vec<str>) -> str needs { std.sys.Process, st
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, Disk.far_folders(), path) ?? path.clone() }
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, far_folders(), path) ?? path.clone() }
 
 /// The same for who already knows the disks that aren't of this Mac; `.None` when nothing is there,
 /// or the disk it leads to doesn't say.
 pub fn find_path(env: Vec<str>, far: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     if !leads_far(path, far) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
+    if is_there_in_time(env, far, path) is .None { return .None }
     // The shell goes there, and not whoever starts it: we'd wait with it, without a limit.
     let a = ask(env, "/", "/bin/sh", ["-c", "cd -- \"$$1\" && exec /bin/pwd -P", "sh", path.clone()], 5)
     // It may be a file.
@@ -135,8 +159,43 @@ pub fn is_there(path: str) -> Option<bool> needs { std.sys.Fs } {
 /// The same, for a path that may lead to a disk that isn't of this Mac: a dead one would never answer.
 pub fn is_there_in_time(env: Vec<str>, far: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
     if !leads_far(path, far) { return is_there(path) }
-    let a = ask(env, "/", "/bin/test", ["-e", path.clone()], 5)
+    // Who waits for a dead disk can't even be killed, and we'd wait for its end. The shell can, and
+    // whoever it started is left behind, holding nothing of ours.
+    let a = ask(env, "/", "/bin/sh", ["-c", "/bin/test -e \"$$1\" >/dev/null 2>&1 & wait $$!", "sh", path.clone()], 5)
     if a.trouble.is_empty() { .Some(a.ok) } else { .None }
+}
+
+/// Where a path leads.
+@derive(Eq, Show)
+pub enum Reach {
+    At { path: str },
+    /// Nothing has this name.
+    Missing,
+    /// A link on the way leads nowhere, as when its disk isn't connected.
+    Broken,
+    /// It can't be looked into, or its disk doesn't answer.
+    Shut,
+}
+
+/// Follows a path without ever waiting for a disk that doesn't answer, and tells apart the ways of not
+/// getting there: only `Missing` says that there's nothing.
+pub fn reach(env: Vec<str>, far: Vec<str>, path: str) -> Reach needs { std.sys.Process, std.sys.Fs, Disk } {
+    if is_there_in_time(env, far, path) is .None { return .Shut }
+    if find_path(env, far, path) is .Some(real) { return .At { path: real } }
+    // The last part of it that is there: a link, if that's what is wrong.
+    let at = path.clone()
+    while at.len() > 1 {
+        // A link here to another disk is ours to look at, and where that disk begins isn't.
+        let above = folder_of(at)
+        let ours = !leads_far(above, far) && !far.contains(std.path.join(std.sys.Fs.resolve(above) ?? "", last_name(at)))
+        let .Some(yes) = (if ours { is_there(at) } else { is_there_in_time(env, far, at) }) else { return .Shut }
+        if yes { break }
+        at = above
+    }
+    if find_path(env, far, at) is .Some(_) { return .Missing }
+    let to = if leads_far(at, far) { at.clone() } else { std.sys.Fs.resolve(at) ?? "" }
+    let end: Option<bool> = if to.is_empty() { .None } else { is_there_in_time(env, far, to) }
+    if end is .Some(yes) && !yes { .Broken } else { .Shut }
 }
 
 /// The text of a file, or "" when it can't be read.

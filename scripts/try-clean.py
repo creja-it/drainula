@@ -215,7 +215,7 @@ def worktrees():
     at_start = h.git(api, "rev-parse", "HEAD")
 
     def generate(path):
-        for f in ("lib/a.g.dart", "lib/[a].g.dart", "build/x/new.o", "lib/new [b]*.g.dart"):
+        for f in ("lib/a.g.dart", "lib/[a].g.dart", ".next/x/new.js", "lib/new [b]*.g.dart"):
             write(f"{path}/{f}", "generated\n")
         os.remove(f"{path}/lib/b.g.dart")
         h.git(path, "add", "lib/new [b]*.g.dart")
@@ -291,8 +291,8 @@ def worktrees():
     h.hook("remove-race-lock", f"{GIT} -C '{api}' worktree lock '{p['race-lock']}'")
     # The reference is made after the judgement: whoever commits right then is noticed.
     ends = h.clean(W("race-file"), W("race-both"), W("race-lock"), code=1)
-    h.expect(ends, W("race-file"), "failed", "didn't want to")
-    h.expect(ends, W("race-lock"), "failed", "didn't want to")
+    h.expect(ends, W("race-file"), "failed", "it says that something in it isn't committed")
+    h.expect(ends, W("race-lock"), "failed", "it says that it's locked")
     h.expect(ends, W("race-both"), "partly", "5 generated files and lockfiles were put back")
     check(read(f"{p['race-file']}/just now.txt") == "mine\n" and read(f"{p['race-both']}/just now.txt") == "mine\n", "a file of the last moment is still there")
     # Git's own lock keeps everybody out of it, unless somebody takes that away.
@@ -410,7 +410,7 @@ def restoring():
     restore("npm", 1, "isn't a worktree")
     with open(h.history, "a") as f:
         for n, key in ((70, "place"), (71, "repository")):
-            f.write(json.dumps({**h.records()[0], "n": n, "place": f"{h.trees}/far", key: "/Volumes/A disk that is away/x"}) + "\n")
+            f.write(json.dumps({**h.records()[0], "n": n, "state": "gone", "place": f"{h.trees}/far", key: "/Volumes/A disk that is away/x"}) + "\n")
     restore(70, 1, "isn't connected")
     restore(71, 1, "isn't connected")
     restore("99", 1, "has no 99")
@@ -495,13 +495,13 @@ def caches():
     write(f"{small}/build/x")
     outside = {p: (os.lstat(p).st_ino, read(p)) for p in (precious, f"{other}/next to it", f"{inside}/theirs", f"{whole}/theirs")}
 
-    gradle = f"cache:gradle:{h.home}/.gradle/caches"
+    gradle = "cache:gradle"
     builder = start(h, f"{h.root}", "flutter_tools.snapshot build", script="flutter_tools.snapshot", args=["build", "apk"])
     h.expect(h.clean(gradle, "cache:npm", code=1), gradle, "refused", "build is running")
     stop(builder)
     user = start(h, f"{L}/Caches/ms-playwright", "quiet")
     refused = {
-        "cache:playwright": "program", "cache:cocoapods": "configuration", "cache:homebrew": "more than a cache", "cache:huggingface": "Look first", f"cache:npm:{npm}": "doesn't find", "cache:gradle": "doesn't find",
+        "cache:playwright": "program", "cache:cocoapods": "configuration", "cache:homebrew": "more than a cache", "cache:huggingface": "Look first", f"cache:npm:{npm}": "doesn't find", f"cache:gradle:{h.home}/.gradle/caches": "doesn't find",
         f"cache:gradle:{h.home}/.gradle": "doesn't find", f"cache:claude-versions:{versions}/2.1.10": "doesn't find", f"cache:claude-versions:{versions}/../versions/2.1.9": "doesn't find", f"cache:project-builds:{small}/build": "doesn't find",
         f"cache:project-builds:{app}": "doesn't find", f"cache:project-builds:{app}/../small/build": "doesn't find",
     }
@@ -536,8 +536,9 @@ def caches():
     check(3000000 < ends["cache:npm"]["bytes"] < 9000000 and ends[build]["bytes"] >= 60 << 20, "how much came free")
     check(os.path.islink(f"{L}/Developer/Xcode/DerivedData") and os.listdir(f"{other}/DerivedData") == [], "a cache behind a link is emptied, and the link stays")
 
-    uv = h.expect(h.clean(*h.seen("cache:uv"), "cache:chrome-model", code=1), "cache:uv", "partly", "Another disk")
-    check(not there(f"{h.home}/.cache/uv/one") and uv["total"] >= uv["bytes"] > 0, "a disk inside a cache stays, the rest goes")
+    ends = h.clean(*h.looked(["cache:uv"]), "cache:chrome-model", code=1)
+    h.expect(ends, "cache:uv", "refused", "disk is mounted inside")
+    check(there(f"{h.home}/.cache/uv/one"), "a cache with a disk inside stays whole")
     check(not there(f"{model}/a") and there(f"{model}/b/protected") and h.records()[-1]["state"] == "partly", "a cache that goes in part says so")
     check(outside == {p: (os.lstat(p).st_ino, read(p)) for p in outside}, "nothing on another disk or behind a link was touched")
     stop(user)
@@ -716,6 +717,164 @@ def interruptions():
     check(words.returncode == 1 and "gone     api / c" in words.stdout and "refused  worktree:/nowhere" in words.stdout, f"in words: {words.stdout}")
 
 
+# ---- versions of tools ---------------------------------------------------------------------------
+def versions():
+    h = Home("versions")
+    api = h.repository()
+    dists, nodes = f"{h.home}/.gradle/wrapper/dists", f"{h.home}/.nvm/versions/node"
+    G, N = (lambda v: f"cache:gradle-versions:{dists}/gradle-{v}-bin"), (lambda v: f"cache:node-versions:{nodes}/v{v}")
+    for v in ("7.0", "7.1", "7.2", "8.0", "9.0"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    for v in ("20.1.0", "22.1.0"):
+        write(f"{nodes}/v{v}/bin/node")
+    ask = lambda folder, v: write(f"{folder}/gradle/wrapper/gradle-wrapper.properties", f"distributionUrl=https\\://example.com/gradle-{v}-bin.zip\n")
+    ask(api, "8.0")
+    f = h.scan()
+    for id, verdict in ((G("7.0"), "goes"), (G("7.1"), "goes"), (G("7.2"), "goes"), (G("8.0"), "stays"), (G("9.0"), "stays"), (N("20.1.0"), "look")):
+        check(f.get(id, {}).get("verdict") == verdict, f"scan: {id} {verdict}, got {f.get(id)}")
+
+    # After the scan a project that wasn't there begins to ask for one.
+    ask(f"{h.dev}/new", "7.1")
+    refused = {G("8.0"): "Used by api", G("9.0"): "newest", G("7.1"): "Used by new", N("20.1.0"): "Look first", G("6.0"): "doesn't find", f"cache:gradle-versions:{dists}": "doesn't find", f"cache:gradle-versions:{dists}/../dists/gradle-7.0-bin": "doesn't find", "cache:gradle-versions": "doesn't find"}
+    before = h.picture()
+    ends = h.clean(*refused, code=1, where="versions that stay")
+    for id, why in refused.items():
+        h.expect(ends, id, "refused", why)
+    h.expect(h.clean("--looked", G("7.1"), "whatever", code=1, where="looked at one in use"), G("7.1"), "refused", "Used by new")
+    same(before, h.picture(), "versions that stay")
+
+    goes = [f"{dists}/gradle-7.0-bin", f"{nodes}/v20.1.0"]
+    before = h.picture(*goes)
+    ends = h.clean(G("7.0"), *h.seen(N("20.1.0")), code=0, where="versions that go")
+    for id, path in zip((G("7.0"), N("20.1.0")), goes):
+        h.expect(ends, id, "gone")
+        check(not there(path), f"{path} is gone")
+    same(before, h.picture(*goes), "versions that go")
+
+    # Three more: the projects are looked at once for all, and again right before each goes. Of git
+    # only the worktrees are asked.
+    h.tree("one")
+    for v in ("5.0", "5.1", "5.2"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    write(f"{h.root}/asks/git", f'#!/bin/bash\necho "$*" >> "{h.root}/git-asked"\nexec "{SHIMS}/git" "$@"\n')
+    os.chmod(f"{h.root}/asks/git", 0o755)
+    ends = h.clean(G("5.0"), G("5.1"), G("5.2"), code=0, path=f"{h.root}/asks", where="many versions")
+    asked = read(f"{h.root}/git-asked").splitlines()
+    check(all(l["t"] == "gone" for l in ends.values()) and len(asked) == 4 and all("worktree list" in l for l in asked), f"what git was asked for three versions: {asked}")
+    # A project that begins to ask for one while another goes is still heard.
+    for v in ("5.0", "5.1"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    late = f"{h.dev}/late/gradle/wrapper"
+    h.hook("lsof", f"mkdir -p '{late}' && echo 'distributionUrl=https\\://example.com/gradle-5.1-bin.zip' > '{late}/gradle-wrapper.properties'", turn=4)
+    ends = h.clean(G("5.0"), G("5.1"), code=1, where="asked for at the last moment")
+    h.expect(ends, G("5.0"), "gone")
+    h.expect(ends, G("5.1"), "refused", "Used by late")
+
+
+def sdks():
+    h = Home("sdks")
+    api = h.repository()
+    fvm, nvm, pyenv = f"{h.home}/fvm/versions", f"{h.home}/.nvm", f"{h.home}/.pyenv"
+    F, N, P = (lambda v: f"cache:flutter-versions:{fvm}/{v}"), (lambda v: f"cache:node-versions:{nvm}/versions/node/v{v}"), (lambda v: f"cache:python-versions:{pyenv}/versions/{v}")
+    # What the SDKs are cloned from, and FVM's way: each with a repository of its own.
+    source = f"{h.root}/flutter"
+    h.git(h.root, "init", "-q", source)
+    write(f"{source}/.gitignore", "/bin/cache/\n")
+    write(f"{source}/bin/flutter")
+    h.git(source, "add", "-A")
+    h.git(source, "commit", "-qm", "one")
+    for v in ("3.0.0", "3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.9.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0", "1.0.0", "1.1.0"):
+        h.git(h.root, "clone", "-q", source, f"{fvm}/{v}")
+        write(f"{fvm}/{v}/bin/cache/dart")
+    write(f"{fvm}/3.1.0/bin/flutter", "patched\n")
+    h.commit(f"{fvm}/3.2.0")
+    write(f"{fvm}/3.3.0/bin/flutter", "patched\n")
+    h.git(f"{fvm}/3.3.0", "stash", "-q")
+    write(f"{fvm}/3.4.0/.git/HEAD", "broken\n")
+    # Changes that git was told not to talk about, for all repositories or for this one.
+    h.git(h.root, "config", "--global", "status.showUntrackedFiles", "no")
+    h.git(h.root, "config", "--global", "core.excludesFile", write(f"{h.home}/ignored", "*.patch\n"))
+    write(f"{fvm}/2.1.0/lib/mine.dart")
+    write(f"{fvm}/2.2.0/mine.patch")
+    write(f"{fvm}/2.3.0/notes")
+    write(f"{fvm}/2.3.0/.git/info/exclude", "notes\n")
+    h.git(f"{fvm}/2.4.0", "update-index", "--assume-unchanged", "bin/flutter")
+    write(f"{fvm}/2.4.0/bin/flutter", "patched\n")
+    # Without it this one would be broken.
+    h.git(f"{fvm}/2.5.0", "worktree", "add", "-q", f"{h.root}/of 2.5.0", "-b", "mine")
+    # What isn't of the SDK, where the SDK itself keeps things that git ignores.
+    guest = f"{fvm}/1.0.0/bin/cache/guest"
+    h.git(api, "worktree", "add", "-q", "-b", "guest", guest)
+    disk(h, "inside", f"{fvm}/1.1.0/bin/cache/disk")
+    # nvm and pyenv are clones themselves, and what they install is inside.
+    for at, sign, versions in ((f"{nvm}", "bin/node", ("versions/node/v20.1.0", "versions/node/v22.1.0")), (pyenv, "bin/python3", ("versions/3.10.1", "versions/3.12.1"))):
+        h.git(h.root, "clone", "-q", source, at)
+        for v in versions:
+            write(f"{at}/{v}/{sign}")
+    # A folder of versions that somebody keeps in a repository, and one version that is a link there.
+    mine = f"{h.root}/dotfiles"
+    h.git(h.root, "init", "-q", mine)
+    for v in ("1.80.0", "1.90.0"):
+        write(f"{mine}/toolchains/{v}-aarch64-apple-darwin/bin/rustc")
+    os.makedirs(f"{h.home}/.rustup")
+    os.symlink(f"{mine}/toolchains", f"{h.home}/.rustup/toolchains")
+    write(f"{mine}/3.6.0/bin/flutter")
+    os.symlink(f"{mine}/3.6.0", f"{fvm}/3.6.0")
+    rust = f"cache:rust-versions:{h.home}/.rustup/toolchains/1.80.0-aarch64-apple-darwin"
+
+    found = h.scan()
+    for id, verdict, why in (*((F(f"2.{i}.0"), "look", "Somebody changed it: git has 1 file") for i in (1, 2, 3, 4)), (F("2.5.0"), "look", "worktrees"), (F("3.0.0"), "look", "No project"), (F("3.1.0"), "look", "Somebody changed it: git has 1 file"), (F("3.2.0"), "look", "commits that are nowhere else"), (F("3.3.0"), "look", "commits that are nowhere else"), (F("3.4.0"), "look", "Git couldn't say"), (F("3.9.0"), "stays", "newest"), (N("20.1.0"), "look", ""), (P("3.10.1"), "look", ""), (rust, "look", "")):
+        l = found.get(id, {"verdict": "nothing", "why": ""})
+        check(l["verdict"] == verdict and why in l["why"], f"scan: {id}: wanted {verdict} {why!r}, got {l['verdict']}: {l['why']}")
+    check("Somebody" not in found[F("3.0.0")]["why"] and "nowhere" not in found[F("3.0.0")]["why"], "one that nobody touched isn't said to be changed")
+    check(F("3.6.0") not in found, "a version that is a link isn't a find")
+
+    before = h.picture()
+    looked = lambda i: ("--looked", i, found[i]["why"] if i in found else "whatever")
+    ends = h.clean(*looked(rust), *looked(F("1.0.0")), *looked(F("1.1.0")), *looked(F("3.6.0")), *looked(F("3.4.0")), F("3.1.0"), code=1, where="sdks that stay")
+    h.expect(ends, rust, "refused", "git repository")
+    h.expect(ends, F("1.0.0"), "refused", "A worktree of another repository is inside it")
+    h.expect(ends, F("1.1.0"), "refused", "Another disk is mounted inside it")
+    h.expect(ends, F("3.6.0"), "refused", "doesn't find")
+    h.expect(ends, F("3.4.0"), "refused", "having looked doesn't change that")
+    h.expect(ends, F("3.1.0"), "refused", "Look first: Somebody changed it")
+    # Patched after somebody looked.
+    write(f"{fvm}/3.5.0/bin/flutter", "patched\n")
+    h.expect(h.clean(*looked(F("3.5.0")), code=1), F("3.5.0"), "refused", "Look again, it isn't the reason you saw: Somebody changed it")
+    same(before, h.picture() | {f"{fvm}/3.5.0/bin/flutter": before[f"{fvm}/3.5.0/bin/flutter"]}, "sdks that stay")
+
+    goes = {F("3.0.0"): f"{fvm}/3.0.0", N("20.1.0"): f"{nvm}/versions/node/v20.1.0", P("3.10.1"): f"{pyenv}/versions/3.10.1"}
+    before = h.picture(*goes.values())
+    ends = h.clean(*[x for i in goes for x in looked(i)], code=0, where="sdks that go")
+    for id, path in goes.items():
+        h.expect(ends, id, "gone")
+        check(not there(path), f"{path} is gone")
+    same(before, h.picture(*goes.values()), "sdks that go")
+
+    # What couldn't be read may ask for any of them, and nobody can agree to that.
+    shut = write(f"{h.dev}/shut/.nvmrc", "20\n")
+    write(f"{nvm}/versions/node/v20.1.0/bin/node")
+    write(f"{pyenv}/versions/3.10.1/bin/python3")
+    for path, id in ((shut, N("20.1.0")), (os.path.dirname(shut), P("3.10.1")), (write(f"{nvm}/alias/mine", "22\n"), N("20.1.0"))):
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        os.chmod(path, 0)
+        l = h.scan()[id]
+        check(l["verdict"] == "look" and "couldn't be read" in l["why"], f"scan: {path} is closed: {l}")
+        end = h.expect(h.clean("--looked", id, l["why"], code=1, where=f"{path} is closed"), id, "refused", "couldn't be read")
+        check("having looked doesn't change that" in end["why"] and end["verdict"] == "", f"nobody can agree to it: {end}")
+        os.chmod(path, mode)
+        os.remove(path) if os.path.isfile(path) else shutil.rmtree(path)
+    check(there(f"{nvm}/versions/node/v20.1.0") and there(f"{pyenv}/versions/3.10.1"), "and they're still there")
+
+    # An alias that leads nowhere is only a doubt, or nothing could ever go.
+    fnm = f"{h.home}/.local/share/fnm"
+    os.makedirs(f"{fnm}/aliases")
+    os.symlink(f"{fnm}/node-versions/v1.0.0/installation", f"{fnm}/aliases/gone")
+    l = h.scan()[N("20.1.0")]
+    check(l["verdict"] == "look" and "couldn't" not in l["why"], f"scan: an alias that leads nowhere: {l}")
+    h.expect(h.clean("--looked", N("20.1.0"), l["why"], code=0, where="an alias that leads nowhere"), N("20.1.0"), "gone")
+
+
 # ---- links, and folders that aren't what they seem -----------------------------------------------
 def deep(path, levels, each=lambda i, at: None):
     """A chain of folders longer than a path can be written."""
@@ -768,7 +927,7 @@ def links():
     write(f"{model}/x")
     theirs = [write(f"{h.root}/theirs-{i}/file") for i in range(3)]
     for id, at, put in (
-        (f"cache:gradle:{gradle}", gradle, f"ln -s '{h.root}/theirs-0' '{gradle}'"),
+        ("cache:gradle", gradle, f"ln -s '{h.root}/theirs-0' '{gradle}'"),
         ("cache:derived-data", data, f"ln -s '{h.root}/theirs-1' '{data}'"),
         ("cache:chrome-model", model, f"mv '{h.root}/theirs-2' '{model}'"),
     ):
@@ -817,7 +976,7 @@ def consent():
     big(f"{app}/build/big", 60)
     program = start(h, h.root, "", script="files-mcp.py")
     h.age(*p.values())
-    running, model, gradle, build = f"running:{program}:{OLD + 5}", "cache:huggingface", f"cache:gradle:{h.home}/.gradle/caches", f"cache:project-builds:{app}/build"
+    running, model, gradle, build = f"running:{program}:{OLD + 5}", "cache:huggingface", "cache:gradle", f"cache:project-builds:{app}/build"
 
     # A question that fails is never something to agree to, though the scan says to look.
     db = f"{h.home}/.t3/userdata/statev2.sqlite"
@@ -908,10 +1067,11 @@ def moments():
     # more generated file changes no judgement, and is seen only by reading again.
     h.hook("read-env-late", f"echo SECRET > '{p['env-late']}/.env.local'; touch -t 202601010000 '{p['env-late']}'")
     h.hook("judge-file-late", f"echo generated > '{p['file-late']}/lib/another.g.dart'", turn=2)
+    h.expect(h.clean(W("stale"), "--dry-run", code=1), W("stale"), "refused", stale)
     ends = h.clean(W("env-late"), W("file-late"), W("stale"), code=1)
     h.expect(ends, W("env-late"), "refused", "Look first: Git ignores .env.local")
     h.expect(ends, W("file-late"), "refused", "Something changed")
-    h.expect(ends, W("stale"), "refused", "HEAD.lock")
+    h.expect(ends, W("stale"), "refused", stale)
     check(read(f"{p['env-late']}/.env.local") == "SECRET\n" and there(f"{p['file-late']}/lib/another.g.dart") and there(stale), "what came between the judgements is still there")
     check(not there(f"{api}/.git/worktrees/env-late/HEAD.lock") and there(f"{p['stale']}/a.txt"), "git's lock is given back, and only by who took it")
     check(h.records() == [], "and none of them is in the history")
@@ -966,13 +1126,20 @@ def moments():
     time.sleep(0.3)
     os.close(r)
     check(run.wait(60) == 1 and there(f"{p['unheard']}/a.txt") and len(h.records()) == count, "what nobody heard about isn't removed")
+    # In words nothing is said when it starts, and who reads goes away while it's judged.
+    h.hook("lsof", f"touch '{h.root}/judging'; sleep 0.5")
+    run = h.run("clean", W("unheard"), wait=False)
+    until(lambda: there(f"{h.root}/judging"), "the judgement")
+    run.stdout.close()
+    check(run.wait(60) == 1 and there(f"{p['unheard']}/a.txt") and len(h.records()) == count, "nor in words")
+    run.stderr.close()
 
 
 # ---- commits left behind, and a removal cut short ------------------------------------------------
 def aftermath():
     h = Home("after")
     api, tables = h.repository(), h.repository("tables", "--ref-format=reftable")
-    names = ["behind", "cut", "cut-moved", "cut-locked", "cut-behind", "not mine", "space "]
+    names = ["behind", "cut", "cut-moved", "cut-locked", "cut-behind", "not mine", "space ", "stays"]
     p = {n: h.tree(n, f"b{i}") for i, n in enumerate(names)}
     p["in-tables"] = h.tree("in-tables", detached=True, of="tables")
     p["tables-behind"] = h.tree("tables-behind", of="tables")
@@ -989,12 +1156,24 @@ def aftermath():
         h.git(p[n], "checkout", "-q", branch[n])
         return out
     branch = {n: h.git(p[n], "branch", "--show-current") for n in p}
-    for n in ("behind", "tables-behind"):
+    for n in ("behind", "tables-behind", "stays"):
         lost[n] = leave(n)
+    p["tables-stale"] = h.tree("tables-stale", of="tables")
+    stale = write(f"{tables}/.git/worktrees/tables-stale/reftable/tables.list.lock", "")
+    write(f"{p['stays']}/lib/a.g.dart", "generated\n")
     # One that seems old and isn't there is dropped by git itself, when it tidies up after a commit.
     h.age(*(p[n] for n in p if n != "not mine"))
     h.hook("remove-in-tables", f"cd '{p['in-tables']}'; {GIT} commit -q --allow-empty -m late; echo $? > '{h.root}/tried'")
-    ids = [W(n) for n in p if n != "not mine"]
+    for how in (["--dry-run"], []):
+        h.expect(h.clean(W("tables-stale"), *how, code=1), W("tables-stale"), "refused", stale)
+    os.remove(stale)
+    # It's still there with all it names, though generated files were put back: no reference is left, and
+    # nobody says there is.
+    h.hook("remove-stays", f"echo mine > '{p['stays']}/mine.txt'")
+    h.expect(h.clean(W("stays"), code=1), W("stays"), "partly", "isn't committed")
+    r = h.records()[-1]
+    check(r["kept_by"] == "" and r["aside"] == [] and h.git(api, "for-each-ref", "refs/drainula") == "" and "kept in" not in h.run("history").stdout, f"what stays names no reference: {r}")
+    ids = [W(n) for n in p if n not in ("not mine", "stays", "tables-stale")]
     ends = h.clean(*ids, code=0)
     for i in ids:
         h.expect(ends, i, "gone")
@@ -1018,6 +1197,7 @@ def aftermath():
         nonlocal n
         n += 1
         h.git(api, "worktree", "add", "-q", p[name], branch[name])
+        os.utime(f"{api}/.git/worktrees/{name}/gitdir", (OLD, OLD))
         tell()
         shutil.rmtree(p[name])
         with open(h.history, "a") as f:
@@ -1051,6 +1231,160 @@ def titles():
     check(alive(pid) and "quitting" in subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout, "another title isn't another program")
 
 
+# ---- made again, moved, and made again -----------------------------------------------------------
+def again():
+    h = Home("again")
+    api = h.repository()
+    names = ["twice", "refused", "v1", "stale"]
+    p = {n: h.tree(n) for n in names}
+    # Git has them under another spelling than the disk: a folder above is a link now, or changed case.
+    for n, was, now in (("behind-link", "wt", "moved"), ("other-case", "Mixed", "mixed")):
+        h.git(api, "worktree", "add", "-q", "-b", n, f"{h.dev}/{was}/{n}", "origin/main")
+        os.rename(f"{h.dev}/{was}", f"{h.dev}/{now}-")
+        os.rename(f"{h.dev}/{now}-", f"{h.dev}/{now}")
+        p[n] = f"{h.dev}/{now}/{n}"
+    os.symlink("moved", f"{h.dev}/wt")
+    # A tag called as a branch, on another commit.
+    h.git(api, "tag", "v1", h.git(api, "commit-tree", "-m", "other", "HEAD^{tree}"))
+    h.age(*p.values())
+    W = lambda n: f"worktree:{p[n]}"
+    entry = lambda n: f"{api}/.git/worktrees/{n}"
+    listed = lambda: h.git(api, "worktree", "list", "--porcelain")
+    def restore(n, code, wanted=""):
+        r = h.run("restore", str(n), "--json")
+        a = json.loads(r.stdout)
+        check(r.returncode == code and wanted in a.get("error", ""), f"restore {n}: wanted {code} {wanted!r}, got {r.returncode} {a}")
+        return a
+    def stage(at):
+        write(f"{at}/a.txt", "staged\n")
+        h.git(at, "add", "a.txt")
+        write(f"{at}/a.txt", "and more\n")
+    def kept(at, name, what):
+        check(subprocess.run([GIT, "-C", at, "status", "--porcelain"], capture_output=True, text=True).stdout == "MM a.txt\n" and there(entry(name)) and not there(p[name]), f"{what}: what was staged is still there, and nothing was made")
+    def note(number, **fields):
+        """One more line about the thing with this number, as if the history had ended there."""
+        with open(h.history, "a") as f:
+            f.write(json.dumps({**next(r for r in h.records() if r["n"] == number), **fields}) + "\n")
+
+    # Made again, worked in, and moved by hand: the entry is of a worktree somebody uses.
+    h.expect(h.clean(W("twice"), code=0), W("twice"), "gone")
+    gone = h.records()[0]
+    check(restore(1, 0)["branch"] == "twice" and h.records()[0]["kept_by"] == "", "made again, and nothing keeps its commit any more")
+    stage(p["twice"])
+    os.rename(p["twice"], f"{h.trees}/twice moved")
+    before = listed()
+    restore(1, 1, "once already")
+    kept(f"{h.trees}/twice moved", "twice", "made again twice")
+    # The same when the history couldn't say that it had been made again.
+    note(1, **gone)
+    restore(1, 1, "made there after")
+    kept(f"{h.trees}/twice moved", "twice", "made again, without its line")
+
+    # It never went, and was moved since. Then the same with a cleaning cut short before git was asked.
+    h.hook("remove-refused", f"{GIT} -C '{api}' worktree lock '{p['refused']}'")
+    h.expect(h.clean(W("refused"), code=1), W("refused"), "failed", "it says that it's locked")
+    h.git(api, "worktree", "unlock", p["refused"])
+    r = h.records()[-1]
+    check(r["kept_by"] == "" and r["aside"] == [] and h.git(api, "for-each-ref", "refs/drainula") == "", f"what didn't go names no reference: {r}")
+    stage(p["refused"])
+    os.rename(p["refused"], f"{h.trees}/refused moved")
+    restore(2, 1, "because it wasn't removed")
+    kept(f"{h.trees}/refused moved", "refused", "never removed")
+    note(2, state="started")
+    restore(2, 1, f"it's at {h.trees}/refused moved")
+    kept(f"{h.trees}/refused moved", "refused", "moved after a cleaning cut short")
+    # On another disk it has another number.
+    shutil.copytree(f"{h.trees}/refused moved", f"{h.root}/copy")
+    shutil.rmtree(f"{h.trees}/refused moved")
+    restore(2, 1, "staged")
+    kept(f"{h.root}/copy", "refused", "moved to another disk")
+    # Another worktree got the name of the entry.
+    h.git(api, "worktree", "remove", "--force", p["refused"])
+    h.git(api, "worktree", "add", "-q", "--detach", f"{h.root}/other/refused", "origin/main")
+    check(restore(2, 0)["branch"] == "refused" and there(f"{h.root}/other/refused/a.txt") and there(entry("refused")), "another worktree with its name is left alone")
+
+    # Cut short for real: the folder goes, and git can't finish. The one above it goes too when it's
+    # empty: then git finds the entry only as it wrote it.
+    for n in ("stale", "behind-link", "other-case"):
+        name = h.git(p[n], "rev-parse", "--git-dir")
+        h.hook(f"remove-{n}", f"rm -rf '{p[n]}'; rmdir '{os.path.dirname(p[n])}'; echo busy > '{name}/locked'")
+        h.expect(h.clean(W(n), code=0), W(n), "gone", "Git still lists it")
+        os.remove(f"{name}/locked")
+        n_ = h.records()[-1]["n"]
+        others = [x for x in listed().split("\n\n") if f"/{n}\n" not in x]
+        a = restore(n_, 0)
+        check(a.get("branch") == n and h.git(p[n], "status", "--porcelain") == "" and h.git(p[n], "branch", "--show-current") == n, f"{n}: back on its branch: {a}")
+        check([x for x in listed().split("\n\n") if f"/{n}\n" not in x] == others and len(re.findall(f"(?m)^worktree .*/{n}$", listed())) == 1, f"{n}: listed once, and the others as before")
+
+    # Git gives the branch, whatever a tag is called.
+    at = h.git(p["v1"], "rev-parse", "HEAD")
+    h.clean(W("v1"), code=0)
+    a = restore(h.records()[-1]["n"], 0)
+    check(a["branch"] == "v1" and h.git(p["v1"], "symbolic-ref", "HEAD") == "refs/heads/v1" and h.git(p["v1"], "rev-parse", "HEAD") == at and h.git(p["v1"], "status", "--porcelain") == "", f"a branch and a tag with one name: {a}")
+
+
+# ---- something else inside -----------------------------------------------------------------------
+def nested():
+    h = Home("nested")
+    api = h.repository()
+    names = ["outer", "sources", "mounted", "cloned", "late-tree", "late-disk", "host"]
+    with open(f"{api}/.gitignore", "a") as f:
+        f.write("/build/\n")
+    write(f"{api}/pubspec.yaml")
+    write(f"{api}/tools/build/index.ts")
+    h.git(api, "add", "-A")
+    h.git(api, "commit", "-qm", "build")
+    h.git(api, "push", "-q", "origin", "main")
+    p = {n: h.tree(n) for n in names}
+    W = lambda n: f"worktree:{p[n]}"
+    def inner(at, name):
+        h.git(api, "worktree", "add", "-q", "-b", name, at, "origin/main")
+        return write(f"{at}/work.txt", "mine\n")
+    mine = [inner(f"{p['outer']}/build/inner", "inner"), inner(f"{api}/build/wt", "wt"), write(f"{p['sources']}/tools/build/new-feature.ts", "mine\n")]
+    h.git(api, "worktree", "lock", f"{p['outer']}/build/inner")
+    big(f"{api}/build/big", 60)
+    mine.append(write(f"{disk(h, 'photos', p['mounted'] + '/build/disk')}/one.jpg", "mine\n"))
+    # A submodule that somebody cloned by hand, with a commit of its own.
+    sub = f"{p['cloned']}/libs/sub"
+    h.git(h.root, "clone", "-q", f"{h.root}/api.git", sub)
+    h.git(p["cloned"], "add", "libs/sub")
+    h.git(p["cloned"], "commit", "-qm", "sub")
+    h.git(p["cloned"], "push", "-q", "origin", "HEAD:refs/heads/with-sub")
+    h.git(api, "fetch", "-q")
+    h.git(sub, "checkout", "-q", "-b", "mine")
+    h.commit(sub)
+    h.git(sub, "checkout", "-q", "main")
+    # Worktrees of another repository, deep in what is built and in a cache.
+    other = h.repository("other")
+    for i, at in enumerate((f"{p['host']}/build/a/b/guest", f"{h.home}/.gradle/caches/a/guest")):
+        h.git(other, "worktree", "add", "-q", "-b", f"guest-{i}", at, "origin/main")
+        mine.append(write(f"{at}/work.txt", "mine\n"))
+    npm = f"{h.home}/.npm/_cacache"
+    write(f"{npm}/x")
+    mine.append(write(f"{disk(h, 'inside', npm + '/disk')}/two.jpg", "mine\n"))
+    h.age(*p.values(), f"{p['outer']}/build/inner", f"{api}/build/wt")
+    whys = {i: l["why"] for i, l in h.scan().items()}
+    cannot = {W("outer"): "worktree is inside", W("sources"): "aren't committed", W("mounted"): "disk is mounted inside", W("cloned"): "submodules", f"cache:project-builds:{api}/build": "worktree is inside", "cache:npm": "disk is mounted inside", W("host"): "of another repository", "cache:gradle": "of another repository"}
+    before = h.picture()
+    for how in (["--dry-run"], []):
+        ends = h.clean(*[x for i in cannot for x in ("--looked", i, whys.get(i, "?") or "?")], *how, code=1, where=f"with something else inside {how}")
+        for id, why in cannot.items():
+            h.expect(ends, id, "refused", why)
+    same(before, h.picture(), "with something else inside")
+    check(all(read(f) == "mine\n" for f in mine) and h.records() == [], "work inside something else is still there")
+
+    # It comes after both judgements, just before git is asked to remove it.
+    late, image = f"{p['late-tree']}/build/inner", f"{h.root}/late.dmg"
+    subprocess.run(["hdiutil", "create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "late", image], check=True)
+    os.makedirs(f"{p['late-disk']}/build/disk")
+    h.age(p["late-tree"], p["late-disk"])
+    h.hook("ref-api", f"{GIT} -C '{api}' worktree add -q -b late '{late}' origin/main; echo mine > '{late}/work.txt'")
+    h.expect(h.clean(W("late-tree"), code=1), W("late-tree"), "failed", "worktree is inside")
+    h.hook("ref-api", f"hdiutil attach -quiet -nobrowse -mountpoint '{p['late-disk']}/build/disk' '{image}'; echo mine > '{p['late-disk']}/build/disk/three.jpg'")
+    h.expect(h.clean(W("late-disk"), code=1), W("late-disk"), "failed", "disk is mounted inside")
+    check(read(f"{late}/work.txt") == read(f"{p['late-disk']}/build/disk/three.jpg") == "mine\n", "nor is what came at the last moment touched")
+
+
 def scenario(f):
     try:
         f()
@@ -1059,7 +1393,7 @@ def scenario(f):
 
 
 began = time.time()
-threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, programs, interruptions, links, consent, moments, aftermath, titles)]
+threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, sdks, programs, interruptions, links, consent, moments, aftermath, titles, again, nested)]
 for t in threads:
     t.start()
 for t in threads:

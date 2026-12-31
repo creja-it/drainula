@@ -15,6 +15,7 @@ test ".git files" {
 test "names" {
     assert repository_name("/a/api/.git") == "api" && repository_name("/a/api/.bare") == "api" && repository_name("/a/api.git") == "api"
     assert read_branch("ref: refs/heads/a/b\n") == "a/b" && read_branch("1234abcd\n") == ""
+    assert read_branch("ref: refs/heads/.invalid\n") == "" && is_reftable("ref: refs/heads/.invalid\n") && !is_reftable("ref: refs/heads/a\n")
 }
 
 test "git worktree list" {
@@ -62,6 +63,9 @@ test "stays, in its order" {
     o.thread = .Unknown
     assert said(o, g).starts_with("stays It's locked")
     o.locked = false
+    o.branch_unknown = true
+    assert said(o, g) == "stays Git couldn't say which branch it's on"
+    o.branch_unknown = false
     assert said(o, g) == "stays It's on main, a main branch"
     o.main_branch = ""
     assert said(o, g) == "stays Touched less than 2 hours ago"

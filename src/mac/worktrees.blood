@@ -97,7 +97,7 @@ priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str,
     let named: Vec<Vec<str>> = []
     let asked: Set<str> = Set.new<str>()
     for (path, dir) in folders {
-        let .Some(names) = named_in(common, dir) else { continue }
+        let .Some(names) = named_in(a, common, dir) else { continue }
         for name in names { asked.insert(name.clone()) }
         paths.push(path.clone())
         named.push(names.clone())
@@ -124,17 +124,28 @@ priv const AT_ONCE: u64 = 4000
 
 /// The commits git's own folder for a worktree names, but for those that surely stay: where it is now,
 /// which is judged by itself, and what the log of its branch has too. `.None` when they can't be read.
-priv fn named_in(common: str, dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
+    let head = text_of("$dir/HEAD").trim()
+    if is_reftable(head) { return named_in_tables(a, dir) }
     let all: Set<str> = Set.new<str>()
     let .Some(origin) = file_text("$dir/ORIG_HEAD") else { return .None }
     if is_commit_name(origin.trim()) { all.insert(origin.trim()) }
     if !gather("$dir/logs", true, mut all) || !gather("$dir/refs", false, mut all) { return .None }
-    let head = text_of("$dir/HEAD").trim()
     let kept: Set<str> = Set.new<str>()
     if head.starts_with("ref: refs/heads/") { for name in read_logged(text_of("$common/logs/${head[5..]}")) { kept.insert(name.clone()) } } else { kept.insert(head) }
     let names: Vec<str> = []
     for name in all.items_view() { if !kept.contains(name) { names.push(name.clone()) } }
     names.sort()
+    .Some(names)
+}
+
+/// The same for a repository that keeps its refs and logs in tables, which only git can read.
+priv fn named_in_tables(a: Around, dir: str) -> Option<Vec<str>> needs { std.sys.Process } {
+    let log = ask_git(a.env, dir, ["log", "--walk-reflogs", "--format=%H", "HEAD"], 30)
+    let refs = ask_git(a.env, dir, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"], 30)
+    if !log.ok || !refs.ok { return .None }
+    let names: Vec<str> = []
+    for text in [log.out, refs.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
     .Some(names)
 }
 
@@ -177,7 +188,9 @@ pub fn look_at_worktree(a: Around, path: str) -> Option<Line> needs { std.sys.Pr
 pub fn look_with(a: Around, path: str, known: Option<Heard>) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .None }
     let common = common_folder(dir)
-    let branch = read_branch(text_of("$dir/HEAD"))
+    let gone = is_there(dir) is .Some(there) && !there
+    let on: Option<str> = if gone { .Some("") } else { branch_of(a, path, dir) }
+    let branch = (on ?? "").clone()
     let o = Outside {
         kept: kept_by(a.keep, path, a.home) is .Some(_)
         busy: a.is_busy(path)
@@ -187,12 +200,30 @@ pub fn look_with(a: Around, path: str, known: Option<Heard>) -> Option<Line> nee
         main_branch: if is_main_branch(branch) { branch.clone() } else { "" }
         idle_minutes: idle_minutes(a.now, path, dir)
         wait_minutes: a.config.worktree_minutes
-        repository_gone: is_there(dir) is .Some(there) && !there
+        repository_gone: gone
+        branch_unknown: on is .None
     }
     for (file, what) in HALFWAY { if !(is_there("$dir/$file") is .Some(yes) && !yes) { o.halfway = what.clone() } }
+    if !gone && o.halfway.is_empty() && is_reftable(text_of("$dir/HEAD")) {
+        // Two of those files are in the tables too.
+        for (file, what) in HALFWAY { if file.ends_with("_HEAD") && ask_git(a.env, path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
+    }
     let git: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common, known ?? Heard {})) }
     let name = "${repository_name(common)} / ${if branch.is_empty() { last_name(path) } else { branch }}"
     .Some(found_line(WORKTREE, "worktree:$path", name, path, judge_worktree(o, git)))
+}
+
+/// The branch the worktree at `path` is on, or "" when it's on none; `.None` when nobody could say.
+/// `dir` is git's own folder for it.
+pub fn branch_of(a: Around, path: str, dir: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let head = text_of("$dir/HEAD")
+    if head.trim().is_empty() { return .None }
+    if !is_reftable(head) { return .Some(read_branch(head)) }
+    // On no branch it answers `HEAD`. `symbolic-ref` would only fail, as when it doesn't work.
+    let g = ask_git(a.env, path, ["rev-parse", "--symbolic-full-name", "HEAD"], 20)
+    let name = g.out.trim()
+    if g.ok && name == "HEAD" { return .Some("") }
+    if g.ok && name.starts_with("refs/heads/") { .Some(name[11..].clone()) } else { .None }
 }
 
 priv fn uses_folder(all: Vec<str>, path: str) -> bool {
@@ -203,7 +234,7 @@ priv fn uses_folder(all: Vec<str>, path: str) -> bool {
 /// Since the newest of the folder, the index and the log of HEAD. The last two may not exist.
 priv fn idle_minutes(now: u64, path: str, dir: str) -> Option<u64> needs { std.sys.Fs } {
     let newest: i64 = 0
-    for file in [path.clone(), "$dir/index", "$dir/logs/HEAD"] {
+    for file in [path.clone(), "$dir/index", "$dir/logs/HEAD", "$dir/reftable/tables.list"] {
         let t = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { kind, .. } => {
             if kind is .NotFound && file != path { continue }
             return .None

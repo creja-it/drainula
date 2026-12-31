@@ -59,11 +59,16 @@ pub fn read_heads(text: str) -> Vec<(str, str)> {
     all
 }
 
-/// The branch in a `HEAD` file, or "" when it's detached.
+/// The branch in a `HEAD` file, or "" when it's detached or kept somewhere else: only `branch_of` can
+/// tell these two apart.
 pub fn read_branch(head: str) -> str {
     let h = head.trim()
-    if h.starts_with("ref: refs/heads/") { h[16..].clone() } else { "" }
+    if h.starts_with("ref: refs/heads/") && !is_reftable(head) { h[16..].clone() } else { "" }
 }
+
+/// Whether the repository keeps its refs in tables, going by a `HEAD` file: then it only holds the
+/// name of a branch there can't be.
+pub fn is_reftable(head: str) -> bool { head.trim() == "ref: refs/heads/.invalid" }
 
 /// The main branches work may have been merged into.
 pub const MAIN_BRANCHES: [str; 8] = [
@@ -174,6 +179,8 @@ pub struct Outside {
     pub busy: Option<bool>
     pub thread: ThreadUse = .No
     pub locked: bool = false
+    /// Nobody could say which branch it's on: it may be a main one.
+    pub branch_unknown: bool = false
     /// The main branch it's on, or "".
     pub main_branch: str = ""
     /// Minutes since something moved in it; `.None` when the disk couldn't say.
@@ -208,6 +215,7 @@ pub fn stays_outside(o: Outside) -> Option<Judgement> {
     if o.busy is .Some(b) && b { return .Some(stays("A program is working in it")) }
     if o.thread is .Yes { return .Some(stays("A T3 Code thread is using it")) }
     if o.locked { return .Some(stays("It's locked with git worktree lock")) }
+    if o.branch_unknown { return .Some(stays("Git couldn't say which branch it's on")) }
     if !o.main_branch.is_empty() { return .Some(stays("It's on ${o.main_branch}, a main branch")) }
     let .Some(m) = o.idle_minutes else { return .Some(stays("The disk couldn't say when it was last touched")) }
     if m < o.wait_minutes { return .Some(stays("Touched less than ${wait_text(o.wait_minutes)} ago")) }

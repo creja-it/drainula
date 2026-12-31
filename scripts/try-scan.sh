@@ -110,6 +110,13 @@ git -C "$DEV/bare" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin
 git -C "$DEV/bare" worktree add -q "$DEV/bare/main" main 2>/dev/null
 git -C "$DEV/bare" worktree add -q "$DEV/bare/feature" -b feature origin/main 2>/dev/null
 
+# A repository that keeps its refs in tables: the files in git's folder say nothing.
+git init -q --ref-format=reftable "$DEV/tables"; cd "$DEV/tables"; echo a > a.txt; git add a.txt; git commit -qm one; git checkout -q --detach
+git worktree add -q "$DEV/tables-trees/on-main" main 2>/dev/null
+for n in in-main picking moved-on; do git worktree add -q "$DEV/tables-trees/$n" -b "$n" main 2>/dev/null; done
+git worktree add -q "$DEV/tables-trees/left" --detach main 2>/dev/null; lonely "$DEV/tables-trees/left"; git -C "$DEV/tables-trees/left" checkout -q --detach main
+lonely "$DEV/tables-trees/moved-on"; git -C "$DEV/tables-trees/picking" cherry-pick main >/dev/null 2>&1 || true
+
 # ---- build folders ------------------------------------------------------------------------------
 big() { mkdir -p "$1"; dd if=/dev/zero of="$1/big" bs=1m count=60 2>/dev/null; }
 project() { git init -q "$DEV/$1"; printf '%s' "${2-build/
@@ -216,9 +223,9 @@ C
 
 # ---- old dates ----------------------------------------------------------------------------------
 OLD=202601010000
-for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/bare/main "$DEV"/bare/feature; do
+for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/tables-trees/* "$DEV"/bare/main "$DEV"/bare/feature; do
   g=$(sed 's/^gitdir: //' "$f/.git"); touch -h -t $OLD "$f"
-  for i in index logs/HEAD; do [ ! -e "$g/$i" ] || touch -t $OLD "$g/$i"; done
+  for i in index logs/HEAD reftable/tables.list; do [ ! -e "$g/$i" ] || touch -t $OLD "$g/$i"; done
 done
 touch "$W/fresh" "$W/orphan-fresh" "$DEV/api/.git/worktrees/fresh-index/index"
 
@@ -283,11 +290,14 @@ for name, (verdict, why) in trees.items(): expect(f, "worktree:" + W + name, ver
 for path, verdict, why in [
     ("solo-trees/in-main", "goes", "in main"), ("solo-trees/only-here", "stays", "1 commit is"), ("super-trees/with-sub", "stays", "submodules"),
     ("bare/main", "stays", "main branch"), ("bare/feature", "goes", "on the remote"),
+    ("tables-trees/on-main", "stays", "main branch"), ("tables-trees/in-main", "goes", "in main"), ("tables-trees/moved-on", "stays", "1 commit is"),
+    ("tables-trees/picking", "stays", "A cherry-pick"), ("tables-trees/left", "goes", "but 1 commit it left behind is"),
     ("api", None, ""), ("super", None, ""), ("super/libs/sub", None, ""), ("super-trees/with-sub/libs/sub", None, ""), ("bare", None, ""), ("modules/solo", None, ""),
 ]: expect(f, "worktree:" + D + path, verdict, why)
 expect(f, "worktree:" + T + "/side", "stays", "Touched")
-check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 6, "whole: no other worktree")
+check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 11, "whole: no other worktree")
 check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "whole: the name says repository and branch")
+check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main", "whole: the branch is in the tables")
 
 for id, verdict, why in [
     ("npm", "goes", ""), ("gradle:" + H + "/.gradle/caches", "goes", ""), ("gradle:" + H + "/.gradle/wrapper/dists", "goes", ""), ("derived-data", "goes", ""),
@@ -346,6 +356,7 @@ expect(other("no-t3", ""), "worktree:" + W + "t3-used", "goes", "", "no-t3")
 g = other("no-lsof", "lsof"); expect(g, pushed, "look", "lsof", "no-lsof"); expect(g, "worktree:" + W + "many-reasons", "look", REASONS + "; lsof couldn't", "no-lsof"); expect(g, dirty, "stays", "1 file", "no-lsof")
 check(not any(l["verdict"] == "goes" for l in g.values()), "no-lsof: nothing goes")
 g = other("no-git", "Git couldn't list"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), "no-git: no worktree goes"); expect(g, pushed, "stays", "couldn't", "no-git")
+found = [l for i, l in g.items() if "/tables-trees/" in i]; check(found and all(l["verdict"] == "stays" and "which branch" in l["why"] for l in found), "no-git: a branch only git knows is unknown")
 g = other("half-git", ""); expect(g, "worktree:" + W + "left-one", "stays", "left commits behind", "half-git"); expect(g, pushed, "goes", "", "half-git")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")

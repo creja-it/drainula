@@ -68,7 +68,7 @@ A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and 
 1. `keep.folders` matches → `stays`
 2. a program works inside it, or runs from it → `stays`. If `lsof` failed or said nothing → `look`
 3. a T3 Code thread is using it (running, waiting, queued, or with a question pending in `~/.t3/userdata/statev2.sqlite`, opened read-only) → `stays`. The database exists but any query fails → `look`. Without a `-wal` file next to it (T3 Code is closed) it's read as `immutable`: read-only `sqlite3` can't open it otherwise
-4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`
+4. locked with `git worktree lock`, or on a main branch (with a bare repository it's the main checkout) → `stays`. So does one whose branch nobody could say. A repository with its refs in tables (`reftable`) has only `refs/heads/.invalid` in `HEAD`: there git is asked for the branch, for what is halfway and for the logs
 5. touched less than `wait.worktree_minutes` ago (the folder, and `index` and `logs/HEAD` in its git folder) → `stays`
 6. its repository is gone → `look`: git can't say what's inside
 7. a rebase, merge, cherry-pick, revert or bisect is halfway → `stays`

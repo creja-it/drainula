@@ -106,7 +106,7 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 | `codex-versions` | in `~/.codex/packages/standalone/releases`, all but the newest and the one `current` points to | `goes` |
 | `project-builds` | `build`, `.dart_tool`, `.next`, `target` folders of the projects in `look.folders`, over 50 MB | `goes` |
 
-One version is older than another only when both are finished: `1.0.0` and `1.0.0-beta.1` can't be told apart for certain, so both stay. Symbols of a device go by the version of the system, and by its build (`24B156`) only when that's the same.
+One version is older than another only when both are finished: `1.0.0` and `1.0.0-beta.1` can't be told apart for certain, so both stay. Symbols of a device go by the version of the system, and by its build (`24B156`) only when that's the same. Those of a beta (`24D5034f`) neither go nor take the place of others.
 A name with more than one folder is one find per folder, and so is every old version and every build folder: `cache:NAME:PATH` is always the very folder that goes.
 A build folder is a find only if git ignores it and has no file of it under control: some projects keep their sources in `build`. Git is asked without minding the case, from the top of the repository down: on most Macs the `build` on disk may be what git tracks as `Build`. `keep.folders` counts here too.
 Those inside a worktree aren't finds: they go with it, and would be counted twice.

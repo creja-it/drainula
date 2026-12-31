@@ -191,7 +191,7 @@ dd if=/dev/zero of="$G/holes" bs=1 count=1 seek=90000000 2>/dev/null; for i in $
 echo x > "$HOME/.npm/_cacache/x"; echo x > "$HOME/.npm/_cacache/closed/x"; chmod 000 "$HOME/.npm/_cacache/closed"
 mkdir "$HOME/.dartServer"; echo x > "$HOME/.dartServer/x"; chmod 000 "$HOME/.dartServer"
 V="$HOME/.local/share/claude/versions"; mkdir -p "$V"; for v in 2.1.9 2.1.10 2.1.8 2.1.10-beta.1; do echo "$v" > "$V/$v"; done; ln -s "$V/2.1.8" "$HOME/.local/bin/claude"
-D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPhone17,1 27.2 (24B100)" "$D/iPhone17,1 27.2.1 (24B156)" "$D/iPhone17,2 27.0 (24A5279h)" "$D/iPhone17,2 27.0 (24A331)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
+D="$L/Developer/Xcode/iOS DeviceSupport"; mkdir -p "$D/iPhone16,1 27.2 (24B1)" "$D/iPhone16,1 27.10 (24C1)" "$D/iPhone17,1 27.2 (24B100)" "$D/iPhone17,1 27.2.1 (24B156)" "$D/iPhone17,2 27.0 (24A5279h)" "$D/iPhone17,2 27.0 (24A331)" "$D/iPhone17,3 27.2 (24C100)" "$D/iPhone17,3 27.3 (24D5034f)" "$D/iPad8,1 17.0 (21A1)" "$D/16.0 (20A1)"
 
 # ---- programs -----------------------------------------------------------------------------------
 cat > "$T/files-mcp.py" <<'P'
@@ -357,6 +357,7 @@ for id, verdict, why in [
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.2 (24B1)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone16,1 27.10 (24C1)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2 (24B100)", "goes", ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,1 27.2.1 (24B156)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A5279h)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,2 27.0 (24A331)", None, ""),
+    ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,3 27.2 (24C100)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPhone17,3 27.3 (24D5034f)", None, ""),
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
     ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),

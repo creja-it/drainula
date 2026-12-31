@@ -6,7 +6,7 @@
 [Blood](https://github.com/anomalyco/blood), that finds programs nobody is using any more, finished git
 worktrees and heavy caches, says why each one can go, and removes only what you choose.
 
-![The first page: 34.8 GB can go tonight, plus about 6 GB of memory](docs/images/tonight.png)
+![The first page: 33.5 GB can go tonight, plus about 6 GB of memory](docs/images/tonight.png)
 
 *Not released yet: there's nothing to download, but you can [build it](#install). The pictures show made-up projects.*
 
@@ -16,9 +16,23 @@ worktrees and heavy caches, says why each one can go, and removes only what you 
 |---|---|
 | **Left running** | Dev servers, MCP servers, build daemons, headless browsers and simulators that outlived whoever started them. They hold memory. |
 | **Dead worktrees** | Git worktrees whose work is already on a remote or in a main branch. |
-| **Heavy caches** | Xcode DerivedData, Gradle, npm, CocoaPods and their friends, build folders git ignores, and old versions of tools. |
+| **Heavy caches** | Xcode DerivedData, Gradle, npm, CocoaPods and their friends, and build folders git ignores. |
+| **Old versions of tools** | The Node, Python, Rust, Flutter, Gradle, Android NDK, Blood, Claude Code and Codex versions that pile up after updates. |
 
 ![The worktrees page: what can go, what needs a look and what stays, each with its reason](docs/images/worktrees.png)
+
+A size that could only be read in part is shown as "at least", and one that couldn't be read at all as unknown.
+
+## Several versions of the same tool
+
+Drainula looks at what your projects ask for (`.nvmrc`, `.python-version`, `rust-toolchain.toml`,
+`gradle-wrapper.properties` and so on).
+
+- **A version a project uses is never touched.** Neither is the newest one, a default, or one that a program or a link leads to.
+- **A version nothing asks for is proposed.** For Gradle it's "Can go": it downloads a missing one by itself. For Node, Python, Rust, Flutter, the NDK and Blood it's "Look first", for you to tick.
+- Old copies of Claude Code and Codex can go; the newest and the one in use stay.
+
+![The caches page: Xcode and Gradle caches, then old versions of Gradle, Rust and Node with their reasons](docs/images/caches.png)
 
 ## Three verdicts
 
@@ -29,7 +43,8 @@ Every find has one, with the reason in plain words.
 - **Stays:** something is using it, or work would be lost. It can't be ticked, not in the window and not from the command line.
 
 In doubt it's never "Can go", and a question the Mac didn't answer is not a "no". Right before removing
-anything, Drainula judges it all over again.
+anything, Drainula judges it all over again. A worktree that went can be made again with **Bring back**, on the
+Worktrees page.
 
 ## What it never does
 
@@ -44,8 +59,8 @@ what git had: not the ignored files. Caches don't come back from Drainula; the t
 
 ## Install
 
-From source, for now. You need macOS 15 or later on Apple Silicon, the Xcode Command Line Tools and
-[Blood](https://github.com/anomalyco/blood#get-started) 0.0.26.
+From source, for now. You need an Apple Silicon Mac, the Xcode Command Line Tools and
+[Blood](https://github.com/anomalyco/blood#get-started) 0.0.26. It's written for macOS 27 (see [limits](#limits-honestly)).
 
 ```sh
 git clone https://github.com/creja-it/drainula && cd drainula
@@ -79,13 +94,19 @@ agents all pass the same checks.
 
 ## Set it up by words
 
-On the Setup page, describe how you work ("keep my release worktrees, leave the Node servers alone for a
-day") and your own `claude` or `codex` turns it into settings. It's sent what you wrote, the settings, and the
-names, kinds and sizes of what was found, never command lines, and the window says so before asking.
-It runs without tools and can never clean. You see every change and nothing is saved until you accept;
-a change that protects less than before starts switched off.
+On the Setup page, say how you work ("keep everything of acme, and give old branches a week") and your own
+**Claude Code** or **Codex** turns it into settings, on your own subscription. Drainula has no key, no account
+and no network code: it starts a program that's already on your Mac and signed in.
 
-All of this is optional: Drainula works fully without it.
+![The Setup page: three changes proposed by Claude Code, each with a switch, and nothing saved yet](docs/images/setup.png)
+
+- **Nothing is saved until you accept.** Each change has its own switch, one that protects less starts off, and **Undo** takes back what you accepted.
+- **What is sent:** what you wrote (and your answer, if it asks something back), your settings with your home as `~`, the kind, name and size of at most 40 finds of each kind, and Drainula's instructions. The window says so before asking.
+- **What isn't:** command lines, what is in your files, where a find is, or why it can go. The program adds what it always sends: Claude Code the empty folder it runs in, the system, the shell, the date and the model; **Codex your global `AGENTS.md`**, which it has no switch to leave out.
+- **What it can do:** propose settings. It can't clean or tick anything. Claude Code starts with no tools. Codex has no single switch for that: its shell and the features that reach outside are turned off by name, and its sandbox is read-only.
+- An app opened from the Finder has a short `PATH`, so Drainula also looks in the usual places, nvm's included. If the program needs Node and there's none, it says **NO NODE**.
+
+All of this is optional: everything can be set by hand.
 
 ## For coding agents
 
@@ -96,12 +117,27 @@ mkdir -p ~/.claude/skills/drainula     # or ~/.codex/skills/drainula
 cp /Applications/Drainula.app/Contents/Resources/SKILL.md ~/.claude/skills/drainula/
 ```
 
+## Speed
+
+Measured on one Mac with 3.7 million files in the folders Drainula looks at: a full look takes about
+22 seconds (47 s of CPU time), the engine uses 12.6 MB of memory, and the window opens in about 0.2 s and
+idles at 0.1% CPU. Your Mac and your folders will give other numbers.
+
 ## Limits, honestly
 
-- What git ignores in a worktree goes with it, apart from the files that make it "Look first". A file created in the instant between the last check and the removal goes too.
+**Not tried yet**
+
+- It's written for macOS 27 on Apple Silicon. The build asks for macOS 15 or later, but it has never run on an older one, or on Intel.
+- It isn't notarized.
+- Stopping real simulators, projects on network disks and the permission to use the Trash haven't been tried on a real setup.
+- Codex has never been tried with a real answer.
+
+**By design, or not solved**
+
+- What git ignores in a worktree goes with it, apart from the files that make it "Look first". **An ignored file created between the last check and the removal is lost.**
 - Sizes can promise more than you get: files copied by cloning share their space and are counted once for each copy. Memory shared between programs is counted more than once, hence "about".
-- It only sees projects in the folders it looks at (`look.folders`, plus the folders agents use), five levels deep. A project elsewhere doesn't count when judging whether a tool version is still needed.
-- Old versions of tools are read from what your projects ask for. Only Gradle's can be "Can go", since Gradle downloads a missing one by itself; the others that no project asks for wait for a look.
+- It only sees projects in the folders it looks at (`look.folders`, plus the folders agents use), five levels deep. A project elsewhere can't keep a version of a tool.
+- What projects ask for is read Drainula's own way, not each tool's, which is why most unused versions wait for a look.
 - An app opened from the Finder has a short `PATH`. If git needs a helper from elsewhere (Git LFS, say), it may not get an answer there, and then the worktree stays.
 - No uninstalling apps, no Docker volumes, nothing that needs `sudo`.
 
@@ -123,9 +159,9 @@ stopped and their memory back, not just disk, and you'd rather have it refuse th
 
 ## Uninstall
 
-Before deleting anything else, decide about the commits Drainula set aside. For each worktree it removed,
-it left a reference in that repository so that git wouldn't throw the commits away. `drainula history --json`
-names the repositories; in each one:
+**1. The commits set aside.** For each worktree it removed, Drainula left references in that repository, so
+that git wouldn't throw the commits away. `drainula history --json` names the repositories (`repository`).
+Do this before deleting the history. In each repository:
 
 ```sh
 git for-each-ref refs/drainula       # see them
@@ -134,18 +170,26 @@ git for-each-ref --format='delete %(refname)' refs/drainula | git update-ref --s
 
 After that git may discard commits nothing else holds, and `restore` can't bring them back.
 
-Then quit the app and remove it, the link and the skill if you added them, and its two folders:
+**2. The app and its files.** Quit it, then:
 
 ```sh
 rm -rf /Applications/Drainula.app
-rm -f ~/.local/bin/drainula
-rm -rf ~/.claude/skills/drainula ~/.codex/skills/drainula
-rm -rf ~/.config/drainula                              # settings ($XDG_CONFIG_HOME/drainula if you set it)
-rm -rf ~/Library/"Application Support"/Drainula        # history
+rm -f ~/.local/bin/drainula                             # if you linked the command
+rm -rf ~/.claude/skills/drainula ~/.codex/skills/drainula   # if you copied the skill
+rm -rf ~/.config/drainula                               # settings ($XDG_CONFIG_HOME/drainula if you set it)
+rm -rf ~/Library/"Application Support"/Drainula         # history.jsonl
+rm -rf "$TMPDIR"drainula.* "$TMPDIR"drainula-halfway    # what a window that was killed leaves behind
 ```
 
-Two things can be left elsewhere. A worktree whose repository was gone is in the Trash, named
-`… (Drainula …)`. And if `clean` was killed in the middle of a worktree, git may name a `HEAD.lock` to delete by hand.
+While it runs, the window keeps what it reads in a `drainula.*` folder of `$TMPDIR` (with a question for the
+AI, too) and removes it when it closes. `drainula-halfway` holds two numbers when it's closed during a drain,
+until it opens again.
+
+**3. What can be elsewhere.**
+
+- A worktree whose repository was gone is in the Trash, named `… (Drainula …)`.
+- If `clean` was killed in the middle of a worktree, git's folder for it keeps a `HEAD.lock` (or `reftable/tables.list.lock`): Drainula and git name the file, and you delete it by hand.
+- Worktrees you brought back stay: they're yours.
 
 ## Build
 

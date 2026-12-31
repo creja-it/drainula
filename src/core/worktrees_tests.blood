@@ -15,6 +15,7 @@ test ".git files" {
 test "names" {
     assert repository_name("/a/api/.git") == "api" && repository_name("/a/api/.bare") == "api" && repository_name("/a/api.git") == "api"
     assert read_branch("ref: refs/heads/a/b\n") == "a/b" && read_branch("1234abcd\n") == ""
+    assert read_branch("ref: refs/heads/.invalid\n") == "" && is_reftable("ref: refs/heads/.invalid\n") && !is_reftable("ref: refs/heads/a\n")
 }
 
 test "git worktree list" {
@@ -45,7 +46,7 @@ test "ignored files that look like somebody's" {
     for p in ["a.log", "env", "a.dbx", "keys", "a.env"] { assert !is_private_file(p) }
 }
 
-priv fn sure() -> Inside { Inside { unpushed: .Some(0), changes: .Some(Changes {}), only_here: .Some([]), hidden: .Some([]) } }
+priv fn sure() -> Inside { Inside { unpushed: .Some(0), changes: .Some(Changes {}), only_here: .Some([]), hidden: .Some([]), behind: .Some(Behind {}) } }
 priv fn calm() -> Outside { Outside { busy: .Some(false), idle_minutes: .Some(120), wait_minutes: 120 } }
 priv fn said(o: Outside, g: Inside) -> str {
     let j = judge_worktree(o, .Some(g.clone()))
@@ -55,7 +56,7 @@ priv fn said(o: Outside, g: Inside) -> str {
 test "stays, in its order" {
     // Everything holds at once; each step is then taken away, and the next one must decide.
     let o = Outside { kept: true, busy: .Some(true), thread: .Yes, locked: true, main_branch: "main", idle_minutes: .Some(119), wait_minutes: 120, halfway: "A rebase" }
-    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: 1 }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]) }
+    let g = Inside { unpushed: .Some(2), changes: .Some(Changes { theirs: 1, locks: 1 }), doubt: "Hm", only_here: .Some([".env"]), hidden: .Some(["a.txt"]), behind: .Some(Behind {}) }
     assert said(o, g) == "stays Your configuration keeps it"
     o.kept = false
     assert said(o, g) == "stays A program is working in it"
@@ -64,6 +65,9 @@ test "stays, in its order" {
     o.thread = .Unknown
     assert said(o, g).starts_with("stays It's locked")
     o.locked = false
+    o.branch_unknown = true
+    assert said(o, g) == "stays Git couldn't say which branch it's on"
+    o.branch_unknown = false
     assert said(o, g) == "stays It's on main, a main branch"
     o.main_branch = ""
     assert said(o, g) == "stays Touched less than 2 hours ago"
@@ -75,25 +79,42 @@ test "stays, in its order" {
     assert said(o, g) == "stays 1 file has changes that aren't committed"
     g.changes = .Some(Changes { locks: 1 })
     assert said(o, g) == "stays Hm"
-    // From here on nothing says stays, and the reasons to look come in their order.
+    // From here on nothing says stays, and all the reasons to look are told: first what would be lost.
     g.doubt = ""
-    assert said(o, g).starts_with("look lsof")
-    o.busy = .Some(false)
-    assert said(o, g).starts_with("look T3 Code")
-    o.thread = .No
-    assert said(o, g) == "look Only lockfiles changed: 1"
-    g.changes = .Some(Changes {})
-    assert said(o, g) == "look Git was told not to look at a.txt, and there are changes there"
-    g.hidden = .Some([])
-    assert said(o, g) == "look Git ignores .env, and the main checkout doesn't have the same"
+    let ignored = "Git ignores .env, and the main checkout doesn't have the same"
+    let hidden = "Git was told not to look at a.txt, and there are changes there"
+    let locks = "Only lockfiles changed: 1"
+    let lsof = "lsof couldn't say whether a program is working in it"
+    let threads = "T3 Code couldn't say whether a thread is using it"
+    assert said(o, g) == "look $ignored; $hidden; $locks; $lsof; $threads"
+    g.only_here = .None
+    assert said(o, g) == "look The files git ignores couldn't all be checked; $hidden; $locks; $lsof; $threads"
     g.only_here = .Some([])
+    assert said(o, g) == "look $hidden; $locks; $lsof; $threads"
+    g.hidden = .Some([])
+    o.thread = .No
+    assert said(o, g) == "look $locks; $lsof"
+    g.changes = .Some(Changes {})
+    assert said(o, g) == "look $lsof"
+    o.busy = .Some(false)
     assert said(o, g) == "goes Its work is in main"
+    g.behind = .Some(Behind { tips: ["a"], count: 1 })
+    assert said(o, g) == "goes Its work is in main, but 1 commit it left behind is nowhere else"
     g.unpushed = .Some(0)
+    g.behind = .Some(Behind { tips: ["a"], count: 3 })
+    assert said(o, g) == "goes Its work is on the remote, but 3 commits it left behind are nowhere else"
+    g.changes = .Some(Changes { locks: 1 })
+    o.busy = .None
+    assert said(o, g) == "look $locks; 3 commits it left behind are nowhere else; $lsof"
+    g.changes = .Some(Changes {})
+    o.busy = .Some(false)
+    g.behind = .Some(Behind {})
     assert said(o, g) == "goes Every commit is on the remote"
 }
 
 test "a repository that is gone" {
     assert judge_worktree(Outside { repository_gone: true, ..calm() }, .None) == look("Its repository is gone, so git can't say what's inside")
+    assert judge_worktree(Outside { repository_gone: true, busy: .None, ..calm() }, .None).why == "Its repository is gone, so git can't say what's inside; lsof couldn't say whether a program is working in it"
     assert judge_worktree(Outside { repository_gone: true, idle_minutes: .Some(1), ..calm() }, .None).verdict == .Stays
     assert judge_worktree(Outside { repository_gone: true, busy: .Some(true), ..calm() }, .None).verdict == .Stays
 }
@@ -105,6 +126,7 @@ test "a question git couldn't answer never lets it go" {
     assert judge_worktree(calm(), .Some(Inside { unpushed: .None, ..sure() })).verdict == .Stays
     assert judge_worktree(calm(), .Some(Inside { changes: .None, ..sure() })).verdict == .Stays
     assert judge_worktree(calm(), .Some(Inside { hidden: .None, ..sure() })).verdict == .Stays
+    assert judge_worktree(calm(), .Some(Inside { behind: .None, ..sure() })).verdict == .Stays
     assert judge_worktree(calm(), .Some(Inside { doubt: "Hm", ..sure() })) == stays("Hm")
     assert judge_worktree(calm(), .Some(Inside { only_here: .None, ..sure() })).verdict == .Look
 }

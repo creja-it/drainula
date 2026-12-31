@@ -153,10 +153,11 @@ pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgemen
     if !f.open_app.is_empty() { return stays("${f.open_app} is open") }
     if f.in_use { return stays("A program is using it") }
     if by_builds && f.building { return stays("A build is running") }
-    if !f.known { return look("The Mac couldn't say whether it's in use") }
+    let slow = "It comes back, but it may take long, or not be needed at all"
+    if !f.known { return look_at_all(if verdict is .Look { [slow] } else { [] }, ["The Mac couldn't say whether it's in use"]) }
     match verdict {
         .Goes => goes("It comes back by itself when it's needed")
-        .Look => look("It comes back, but it may take long, or not be needed at all")
+        .Look => look(slow)
         .Stays => stays("")
     }
 }
@@ -168,6 +169,29 @@ pub fn build_folders(marker: str) -> Vec<str> {
     if marker == "Cargo.toml" || marker == "pom.xml" { return ["target"] }
     if is_one_of(marker, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) { return ["build"] }
     []
+}
+
+/// How to ask git about the file or folder at `path`, counted from the top of its repository, and all
+/// that is in it, whatever the case git knows it under: the disk may say `build` for what git tracks
+/// as `Build`. Letters with accents have more forms than git compares, so anything may be in their
+/// place: at worst a folder is taken for one with sources.
+pub fn pathspecs(path: str) -> Vec<str> {
+    let p = std.bytes.Bytes.new()
+    let odd = false
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c >= 128 {
+            if !odd { p.push_byte('*') }
+            odd = true
+            continue
+        }
+        odd = false
+        if c == '*' || c == '?' || c == '[' || c == '\\' { p.push_byte('\\') }
+        p.push_byte(c)
+    }
+    let name = p.to_str() ?? "*"
+    // With a sign in it git takes the first as a whole name, so what is inside has to be asked too.
+    [":(top,icase)$name", ":(top,icase)$name/*"]
 }
 
 /// The bytes in what `du -sk` printed.

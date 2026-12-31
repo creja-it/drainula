@@ -416,11 +416,15 @@ pub fn judge_program(kind: ProgramKind, f: ProgramFacts) -> Judgement {
     if kind is .Daemon && f.building { return stays("A build is running") }
     if kind is .Daemon && f.studio_open { return stays("Android Studio is open") }
     let gone = if f.folder_gone { ", and the folder it works in is gone" } else { "" }
-    if kind is .DevServer { return look("What started it is gone$gone, but it may still serve a page") }
-    if kind is .Agent { return look("What started it is gone$gone, but it may be working on its own") }
-    if !f.jobs_known { return look("launchd couldn't say whether it's one of its own") }
-    let .Some(talking) = f.talking else { return look("lsof couldn't say whether another program is talking to it") }
-    if talking { return look("What started it is gone$gone, but another program is talking to it") }
+    let may: Vec<str> = []
+    if kind is .DevServer { may.push("it may still serve a page") }
+    if kind is .Agent { may.push("it may be working on its own") }
+    if f.talking is .Some(talking) && talking { may.push("another program is talking to it") }
+    let first: Vec<str> = if may.is_empty() { [] } else { ["What started it is gone$gone, but ${std.text.join(may, " and ")}"] }
+    let doubts: Vec<str> = []
+    if !f.jobs_known { doubts.push("launchd couldn't say whether it's one of its own") }
+    if f.talking is .None { doubts.push("lsof couldn't say whether another program is talking to it") }
+    if !first.is_empty() || !doubts.is_empty() { return look_at_all(first, doubts) }
     goes("What started it is gone$gone")
 }
 

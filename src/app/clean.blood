@@ -29,53 +29,42 @@ priv fn words_for(l: Line) -> str {
     }
 }
 
-/// Everything the scan would find by walking. Walked once, when the first id needs it: it only says
-/// which paths are finds, and each is then judged by itself.
-priv struct Places { worktrees: Vec<str>, builds: Vec<str> }
-
-priv const BUILD_ID: str = "cache:project-builds:"
-
-/// The configuration as it is now. Without it nobody knows what the owner wants to keep.
-priv fn config_now(home: str) -> Config needs { std.sys.Fs, std.sys.Env } fails { ConfigError } {
-    let path = config_path(home)
-    try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => fail ConfigError { msg: "$path: $msg" } }
-}
+/// What the scan would find by walking. Walked once, when the first id needs it, and the worktrees git
+/// knows are asked for at the first id of one: it only says which paths are finds, and each is then
+/// judged by itself.
+priv struct Places { walked: Option<Walked> = .None, worktrees: Option<Vec<str>> = .None }
 
 pub fn clean_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, Disk, std.os.Libc } {
     let .Some(order) = read_order(args) else { return r.fail_with(MISUSED, CLEAN_USAGE) }
-    let trouble = try { let _ = config_now(home)?; "" } catch { ConfigError { msg } => msg }
+    let trouble = try { let _ = load_config(home)?; "" } catch { ConfigError { msg } => msg }
     if !trouble.is_empty() { return r.fail_with(REFUSED, trouble) }
     // Watched before anything goes: from here on an interruption waits for the thing at hand.
     std.sys.Process.ignore_sigpipe()
     let signals = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch { std.sys.IoError { .. } => return r.fail_with(REFUSED, "couldn't get ready to be interrupted, so nothing was touched") }
     defer close_signals(move signals)
     let v = Voice { json: r.json }
-    // Held until the end: a second cleaning is refused.
-    let history: Option<std.os.Fd> = .None
-    if !order.dry {
-        let fd = try { open_history(home)? } catch { HistoryError { msg } => {
-            drop_fd(move history)
-            return r.fail_with(REFUSED, msg)
-        } }
-        drop_fd(std.mem.replace(mut history, .Some(move fd)))
+    // Held until the end: a second cleaning is refused. A rehearsal has none.
+    let history: Option<std.os.Fd> = if order.dry { .None } else {
+        .Some(try { open_history(home)? } catch { HistoryError { msg } => return r.fail_with(REFUSED, msg) })
     }
+    defer drop_fd(move history)
     clean_all(order, home, history, signals, mut v)
-    drop_fd(move history)
     if v.spotless { DONE } else { REFUSED }
 }
 
 priv fn drop_fd(move fd: Option<std.os.Fd>) needs { std.sys.Fs } { if move fd is .Some(f) { std.sys.Fs.close_quiet(move f) } }
 priv fn close_signals(move s: std.sys.SignalWatcher) needs { std.sys.Signals } { let _ = try std.sys.Signals.close(move s) }
 
-priv fn say_disk(home: str, mut v: Voice) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
-    let d = read_df(ask(tools_environment(home), "/", "df", ["-kP", home.clone()], 10).out)
-    if d is .Some((free, total)) { v.say(disk_line(free, total)) } else { v.say(warning_line("df couldn't say how much disk is free")) }
+priv fn say_disk(home: str, mut v: Voice) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, Disk } {
+    if disk_of(tools_environment(home), home) is .Some((free, total)) { v.say(disk_line(free, total)) } else { v.say(warning_line("The disk couldn't say how much of it is free")) }
 }
 
 /// `history` is `.None` when it's only a rehearsal.
 priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: std.sys.SignalWatcher, mut v: Voice) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, Disk, std.os.Libc } {
     say_disk(home, mut v)
-    let places: Option<Places> = .None
+    let places = Places {}
+    // The number of the next record: read from the history before the first one, and counted from there.
+    let next: Option<u64> = .None
     let stop = false
     for w in order.chosen {
         if !stop && try { std.sys.Signals.try_recv(signals)? is .Some(_) } catch { std.sys.IoError { .. } => true } { stop = true }
@@ -85,7 +74,7 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
             continue
         }
         v.say(id_line(STARTED, w.id, ""))
-        let l = clean_one(home, w, history, mut places, mut v)
+        let l = clean_one(home, w, history, mut next, mut places, mut v)
         if l.t != GONE && l.t != WOULD { v.spotless = false }
         v.say(l)
     }
@@ -93,41 +82,60 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
     v.say(done_line())
 }
 
+/// What an id is about.
+priv enum About { Simulator, Program { pid: u64 }, Worktree { path: str }, Build { path: str }, Cache, Nothing }
+
+priv fn about(id: str) -> About {
+    if id.starts_with(SIMULATOR_ID) { .Simulator }
+    else if pid_of(id) is .Some(pid) { .Program { pid } }
+    else if id.starts_with("$WORKTREE:") { .Worktree { path: id[WORKTREE.len() + 1..].clone() } }
+    else if id.starts_with(BUILD_ID) { .Build { path: id[BUILD_ID.len()..].clone() } }
+    else if id.starts_with("$CACHE:") { .Cache }
+    else { .Nothing }
+}
+
+priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } {
+    let (config, _) = load_config(home)?
+    look_around(home, config)
+}
+
 /// Looks for the find with this id as the scan would, and at nothing the scan wouldn't look at.
-priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
-    let found: Option<Line> = .None
-    if id.starts_with("running:sim:") {
-        let (all, _) = find_simulators(a)
-        for l in all { if l.id == id { found = .Some(l.clone()) } }
-    } else if pid_of(id) is .Some(pid) {
-        found = look_at_program(a, pid)
-    } else if id.starts_with("worktree:") || id.starts_with(BUILD_ID) {
-        if places is .None {
-            let walked = walk(a.looks, agent_folders(a))
-            let listed = list_worktrees(a, walked)
-            places = .Some(Places { worktrees: listed.paths.clone(), builds: walked.builds.clone() })
+priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+    let found: Option<Line> = match it {
+        .Simulator => {
+            let (all, _) = find_simulators(a)
+            let one: Option<Line> = .None
+            for l in all { if l.id == id { one = .Some(l.clone()) } }
+            one
         }
-        let .Some(p) = places else { return .None }
-        if id.starts_with(BUILD_ID) {
-            let path = id[BUILD_ID.len()..].clone()
-            if p.builds.contains(path) { found = look_at_build(a, path) }
-        } else {
-            let path = id[WORKTREE.len() + 1..].clone()
-            if p.worktrees.contains(path) { found = look_at_worktree(a, path) }
+        .Program { pid } => look_at_program(a, pid)
+        .Worktree { path } => {
+            if places.worktrees is .None {
+                let listed = list_worktrees(a, walked_in(a, mut places))
+                places.worktrees = .Some(listed.paths.clone())
+            }
+            if places.worktrees is .Some(all) && all.contains(path) { look_at_worktree(a, path) } else { .None }
         }
-    } else if id.starts_with("cache:") {
-        for l in find_caches(a) { if l.id == id { found = .Some(l.clone()) } }
+        .Build { path } => if walked_in(a, mut places).builds.contains(path) { look_at_build(a, path) } else { .None }
+        .Cache => look_at_cache(a, id)
+        .Nothing => .None
     }
     // To the letter: another start time is another program.
     if found is .Some(l) && l.id == id { .Some(l.clone()) } else { .None }
 }
 
-priv fn look_now(home: str) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } { look_around(home, config_now(home)?) }
+priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+    if places.walked is .Some(w) { return w.clone() }
+    let w = walk(a.looks, agent_folders(a))
+    places.walked = .Some(w.clone())
+    w
+}
 
 /// From the judgement to the end, for one thing. What comes back is its last line.
-priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: Option<Places>, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+    let it = about(w.id)
     let a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
-    let .Some(l) = find_now(a, w.id, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
+    let .Some(l) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
     let no = refusal(l, w.looked)
     if !no.is_empty() { return ending_line(NOT_TOUCHED, l, no, 0, 0) }
 
@@ -136,7 +144,7 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: 
     let is_tree = l.kind == WORKTREE
     if is_tree || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && history is .None) {
         let m = measure(a.env, l.id, l.place)
-        if !is_tree && w.id.starts_with(BUILD_ID) && m.why.is_empty() && m.bytes < PROJECT_FLOOR { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
+        if w.id.starts_with(BUILD_ID) && m.why.is_empty() && m.bytes < PROJECT_FLOOR { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
         size = m.bytes
     }
     let tree: Option<Tree> = .None
@@ -152,7 +160,7 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: 
     }
     if is_tree || w.id.starts_with(BUILD_ID) {
         a = try { look_now(home)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
-        let .Some(again) = find_now(a, w.id, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
+        let .Some(again) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
         l = again
         no = refusal(l, w.looked)
         if !no.is_empty() { return ending_line(NOT_TOUCHED, l, no, 0, size) }
@@ -160,15 +168,18 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: 
         // it was about them.
         if tree is .Some(before) {
             let same = match read_tree(a, l.place) {
-                .Ok(now) => is_same_tree(before, now)
+                .Ok(now) => before == now
                 .Err(_) => false
             }
             if !same { return ending_line(NOT_TOUCHED, l, "Something changed in it while it was being checked", 0, size) }
         }
     }
 
-    let known = try { records_in(fd)? } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, msg, 0, size) }
-    let r = new_record(known.next, a.now, l)
+    // Nobody else writes in it while it's ours.
+    let n = next ?? (try { records_in(fd)?.next } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, msg, 0, size) })
+    // What a failed writing left in the file is read again.
+    next = .None
+    let r = new_record(n, a.now, l)
     if tree is .Some(t) {
         r.repository = t.repository.clone()
         r.branch = t.branch.clone()
@@ -177,12 +188,15 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut places: 
     }
     try { add_record(fd, r)? } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, "$msg, so it wasn't touched", 0, size) }
 
-    let e = if tree is .Some(t) { if t.orphan { trash_worktree(a, l, r, size) } else { remove_worktree(a, l, t, r, size) } }
+    let e = if tree is .Some(t) { if t.orphan { trash_worktree(l, r, size) } else { remove_worktree(a, l, t, r, size) } }
         else if l.kind == CACHE { remove_cache(a, l) }
-        else if l.id.starts_with("running:sim:") { stop_simulator(a, l) }
+        else if l.id.starts_with(SIMULATOR_ID) { stop_simulator(a, l) }
         else { stop_program(a, l) }
     let after = Record { state: e.t.clone(), why: e.why.clone(), bytes: e.bytes, trash: e.trash.clone(), ..r.clone() }
-    try { add_record(fd, after)? } catch { HistoryError { msg } => {
+    try {
+        add_record(fd, after)?
+        next = .Some(n + 1)
+    } catch { HistoryError { msg } => {
         v.spotless = false
         v.say(warning_line("$msg: it doesn't say how ${l.name} ended"))
     } }

@@ -38,7 +38,8 @@ priv fn is_same_program(now: Program, judged: Program) -> bool { now.start == ju
 pub fn stop_program(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Clock } {
     let judged: Option<Program> = .None
     let programs: Vec<Program> = if a.programs is .Some(all) { all.clone() } else { [] }
-    for p in programs { if pid_of(l.id) is .Some(pid) && p.pid == pid { judged = .Some(p.clone()) } }
+    let .Some(pid) = pid_of(l.id) else { return failed(NOT_A_FIND) }
+    for p in programs { if p.pid == pid { judged = .Some(p.clone()) } }
     let .Some(p) = judged else { return failed(NOT_A_FIND) }
     let family = family_of(programs, p.pid)
     // The judgement took a second or so, and in that time a pid can end and be given to another.
@@ -53,8 +54,10 @@ pub fn stop_program(a: Around, l: Line) -> Ending needs { std.sys.Process, std.s
         if there { continue }
         // What it had started may live on.
         let orphans: u64 = 0
-        for x in read_programs(ask(a.env, "/", "ps", PS, 20).out) {
-            for old in programs { if old.pid == x.pid && old.pid != p.pid && family.contains(x.pid) && is_same_program(x, old) { orphans += 1 } }
+        if family.len() > 1 {
+            for x in read_programs(ask(a.env, "/", "ps", PS, 20).out) {
+                for old in programs { if old.pid == x.pid && old.pid != p.pid && family.contains(x.pid) && is_same_program(x, old) { orphans += 1 } }
+            }
         }
         return Ending { t: GONE.clone(), bytes: l.bytes, total: l.bytes, why: if orphans == 0 { "" } else { "${count_text(orphans, "program", "programs")} it had started still running" } }
     }
@@ -62,7 +65,7 @@ pub fn stop_program(a: Around, l: Line) -> Ending needs { std.sys.Process, std.s
 }
 
 pub fn stop_simulator(a: Around, l: Line) -> Ending needs { std.sys.Process } {
-    let udid = l.id[RUNNING.len() + 5..].clone()
+    let udid = l.id[SIMULATOR_ID.len()..].clone()
     let answer = ask(a.env, "/", "xcrun", ["simctl", "shutdown", udid], 60)
     let (on, trouble) = find_simulators(a)
     if !trouble.is_empty() { return failed("It was asked to shut down, and then $trouble") }
@@ -77,7 +80,7 @@ pub fn stop_simulator(a: Around, l: Line) -> Ending needs { std.sys.Process } {
 priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs { std.sys.Fs } {
     if is_too_wide(real, a.home, a.looks) { return "It leads to a folder that holds more than a cache" }
     // A build folder is inside its project by nature, unless it's a link.
-    if l.id.starts_with("cache:$PROJECT_BUILDS:") && !is_link { return "" }
+    if l.id.starts_with(BUILD_ID) && !is_link { return "" }
     let at = real.clone()
     while at.len() > 1 && !is_too_wide(at, a.home, a.looks) {
         let .Some(yes) = is_there("$at/.git") else { return "It couldn't be looked into" }
@@ -103,6 +106,7 @@ pub fn remove_cache(a: Around, l: Line) -> Ending needs { std.sys.Process, std.s
 // ---- worktrees -------------------------------------------------------------------------------------
 
 /// What has to be known about a worktree to remove it, and to make it again.
+@derive(Eq)
 pub struct Tree {
     /// Git's own folder for it.
     pub dir: str
@@ -154,8 +158,6 @@ pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Proc
     t.spare = spare.clone()
     .Ok(t)
 }
-
-pub fn is_same_tree(x: Tree, y: Tree) -> bool { x.dir == y.dir && x.repository == y.repository && x.orphan == y.orphan && x.branch == y.branch && x.commit == y.commit && x.spare == y.spare }
 
 /// Keeps the commit from git's own cleanup until the worktree is made again: a commit that only a
 /// remote branch holds is lost once that branch is deleted there and pruned here.
@@ -213,7 +215,7 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
 }
 
 /// Moves a worktree without a repository to the Trash: git can't say what is lost with it.
-pub fn trash_worktree(a: Around, l: Line, r: Record, size: u64) -> Ending needs { std.sys.Fs } {
+pub fn trash_worktree(l: Line, r: Record, size: u64) -> Ending needs { std.sys.Fs } {
     let to = r.trash.clone()
     try {
         std.sys.Fs.make_dir_all(folder_of(to))?

@@ -18,6 +18,8 @@ pub fn look(why: str) -> Judgement { Judgement { verdict: .Look, why: why.clone(
 pub fn stays(why: str) -> Judgement { Judgement { verdict: .Stays, why: why.clone() } }
 
 pub const RUNNING: str = "running"
+/// How the ids of simulators begin; the rest is the one Xcode gave it.
+pub const SIMULATOR_ID: str = "running:sim:"
 pub const WORKTREE: str = "worktree"
 pub const CACHE: str = "cache"
 

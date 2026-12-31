@@ -42,13 +42,12 @@ priv fn found(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } {
 
 pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
     if !args.is_empty() { return r.fail_with(MISUSED, "usage: drainula scan [--json]") }
-    let path = config_path(home)
     // Without the configuration nobody knows what the owner wants to keep, so there's no scan.
-    let config = try { parse_config(read_config_text(path)?, home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, "$path: $msg") }
+    let (config, _) = try { load_config(home)? } catch { ConfigError { msg } => return r.fail_with(REFUSED, msg) }
     let told = std.sync.Mutex.new(Told { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2), builds: Map.new<str, Line>() })
     say(told, step_line("Looking at what is running"))
     let base = settle(home, config)
-    if disk_of(base) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
+    if disk_of(base.env, base.home) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
 
     let workers = worker_count()
     let q = std.sync.Mutex.new(Queue.new())

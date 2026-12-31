@@ -142,6 +142,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let d = s.drain
     let disk = d.gone(true)
     let partly = d.partly()
+    let kept = d.kept()
     let memory = d.gone(false)
     amount(s, mut v)
     let skipped: u64 = 0
@@ -149,8 +150,8 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
     else if !partly.is_empty() { said.push("Nothing went completely. What is left is below, with why.") }
-    else if kept_all(d) && d.items.find_index({ i => !i.asks }) is .None { said.push("Nothing was removed.") }
-    else if kept_all(d) { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
+    else if kept.len() == d.items.len() && d.items.find_index({ i => !i.asks }) is .None { said.push("Nothing was removed.") }
+    else if kept.len() == d.items.len() { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
     let asks: u64 = 0
     for i in d.items { if i.asks { asks += 1 } }
     if asks > 0 { said.push(many(asks, "has a reason to look that you hadn't read. If it can go all the same, tick it in its list.", "have reasons to look that you hadn't read. If they can go all the same, tick them in their lists.")) }
@@ -164,7 +165,6 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
         space(mut v, "after", "Free now", size_or_not(d.after, s.looking()))
         line(mut v, "line2")
     }
-    let kept = d.kept()
     // Their place is there also while the history is being read, or the sheet would grow twice.
     let back = [i for i in 0..d.items.len() if d.items[i].end is .Gone && d.items[i].kind is .Worktree && (s.reading_past() || s.past_at(d.items[i].place) is .Some(_))]
     let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
@@ -194,21 +194,11 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             }
             if !kept.is_empty() { head(mut v, "kept-head", "COULDN'T GO · ${kept.len()}", true, 0.0) }
             for i in kept {
-                let item = d.items[i]
-                let why = if item.end is .Kept { why } { why.clone() } else { "" }
-                v.col("kept$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
-                    words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    every_reason(mut v, why, TOLD_WIDE, DIM)
-                }
+                let why = if d.items[i].end is .Kept { why } { why.clone() } else { "" }
+                told_row(mut v, "kept$i", d.items[i].name, why, edge)
             }
             if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
-            for i in noted {
-                let item = d.items[i]
-                v.col("noted$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
-                    words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    every_reason(mut v, item.note, TOLD_WIDE, DIM)
-                }
-            }
+            for i in noted { told_row(mut v, "noted$i", d.items[i].name, d.items[i].note, edge) }
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
             for i in back {
                 v.row("back$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
@@ -229,6 +219,14 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     answers(mut v) { mut v => button(mut v, "no", "Done", .Red, .Close) }
 }
 
+/// One of the drain and what there is to say about it.
+priv fn told_row(mut v: ui.View<Msg>, key: str, name: str, why: str, edge: f32) {
+    v.col(key, ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
+        words(mut v, "name", short(name, 68), 13.5, BONE)
+        every_reason(mut v, why, TOLD_WIDE, DIM)
+    }
+}
+
 /// Every reason whole, each from a line of its own: from here somebody decides what to do.
 priv fn every_reason(mut v: ui.View<Msg>, why: str, wide: u64, color: ui.Color) {
     let all = reasons(why)
@@ -244,8 +242,6 @@ priv fn tall_of(why: str, wide: u64) -> u64 {
     for one in reasons(why) { tall += 3 + broken(one, wide).len() * 16 }
     std.num.max(tall, 46)
 }
-
-priv fn kept_all(d: Drain) -> bool { d.kept().len() == d.items.len() }
 
 priv fn space(mut v: ui.View<Msg>, key: str, name: str, size: str) {
     v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>

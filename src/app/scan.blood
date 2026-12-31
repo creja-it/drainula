@@ -7,8 +7,8 @@ priv struct Told {
     steps: bool
     /// Everything said, for the summary; empty when it's told in JSON.
     lines: Vec<Line> = []
-    /// The finds to measure, once all are told: reading the disk for them sooner would make the others wait.
-    wishes: Vec<Wish> = []
+    /// The finds that can't go by themselves: they're measured after all are told.
+    later: Vec<Wish> = []
     /// Sizes of build folders, which aren't finds until it's known that they're big.
     builds: Map<str, Line>
 }
@@ -28,16 +28,16 @@ priv fn say(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } { told.
 priv const BUILD: str = "build:"
 /// They're measured first: whether they're finds depends on it.
 priv const BUILD_RANK: u64 = 0
+priv const GOES_RANK: u64 = 1
 
 /// Those that can go are measured before the others.
-priv fn rank_of(verdict: str) -> u64 { if verdict == Verdict.Goes.word() { 1 } else if verdict == Verdict.Look.word() { 2 } else { 3 } }
+priv fn rank_of(verdict: str) -> u64 { if verdict == Verdict.Goes.word() { GOES_RANK } else if verdict == Verdict.Look.word() { 2 } else { 3 } }
 
-/// Tells a find that has to be measured.
-priv fn found(told: std.sync.Mutex<Told>, l: Line) needs { std.sys.Stdio } {
-    told.with { mut all => {
-        all.say(l)
-        all.wishes.push(Wish { id: l.id.clone(), path: l.place.clone(), rank: rank_of(l.verdict) })
-    } }
+/// Tells a find, and then has it measured: its size never comes before it.
+priv fn found(told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, l: Line) needs { std.sys.Stdio } {
+    let w = Wish { id: l.id.clone(), path: l.place.clone(), rank: rank_of(l.verdict) }
+    say(told, l)
+    if w.rank > GOES_RANK { told.with { mut all => all.later.push(w.clone()) } } else { add_wish(q, ready, w) }
 }
 
 pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
@@ -55,10 +55,19 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     let ready = std.sync.Semaphore.new(0)
     // One permit for each build folder measured.
     let built = std.sync.Semaphore.new(0)
+    // One worker measures what can go while the rest is looked for; more would only slow that down.
+    let all_told = std.sync.Semaphore.new(0)
     let _ = all {
-        std.tasks.for_n_unordered(workers, workers) { _ => work(q, ready, workers, base.env) { size => heard(told, built, size) } }
+        std.tasks.for_n_unordered(workers, workers) { i => {
+            if i > 0 { all_told.acquire(1) }
+            work(q, ready, workers, base.env) { size => heard(told, built, size) }
+        } }
         {
             find_all(base, told, q, ready, built)
+            say(told, step_line("Measuring"))
+            let later = told.with { mut all => std.mem.take(mut all.later) }
+            for w in later { add_wish(q, ready, w) }
+            all_told.release(workers)
             close_queue(q, ready, workers)
         }
     }
@@ -102,7 +111,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         for w in a.warnings { say(told, warning_line(w)) }
 
         say(told, step_line("Looking at caches"))
-        for l in find_caches(a) { found(told, l) }
+        for l in find_caches(a) { found(told, q, ready, l) }
 
         say(told, step_line("Looking for worktrees"))
         let (walked, listed, env) = trees.join_ok()
@@ -111,7 +120,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
         if listed.silent > 0 { say(told, warning_line("${count_text(listed.silent, "worktree is", "worktrees are")} on a disk that doesn't answer")) }
         for name in listed.failed { say(told, warning_line("Git couldn't list the worktrees of $name")) }
         std.tasks.for_n_unordered(listed.paths.len(), WIDTH) { i => {
-            if look_with(a, listed.paths[i], listed.pasts.lookup(listed.paths[i])) is .Some(l) { found(told, l) }
+            if look_with(a, listed.paths[i], listed.pasts.lookup(listed.paths[i])) is .Some(l) { found(told, q, ready, l) }
         } }
 
         let (simulators, trouble) = judge_simulators(a, phones.join_ok())
@@ -130,9 +139,5 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
                 all.say(Line { id: l.id.clone(), ..size.clone() })
             } }
         } }
-
-        say(told, step_line("Measuring"))
-        let wishes = told.with { mut all => std.mem.take(mut all.wishes) }
-        for w in wishes { add_wish(q, ready, w) }
     }
 }

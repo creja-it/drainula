@@ -1,22 +1,33 @@
 namespace drainula
 
 test "orders" {
-    assert read_order(["a", "--looked", "b", "c", "--dry-run"]) == .Some(Order { chosen: [Choice { id: "a", looked: false }, Choice { id: "b", looked: true }, Choice { id: "c", looked: false }], dry: true })
+    assert read_order(["a", "--looked", "b", "Only this", "c", "--dry-run"]) == .Some(Order { chosen: [Choice { id: "a", seen: .None }, Choice { id: "b", seen: .Some("Only this") }, Choice { id: "c", seen: .None }], dry: true })
     // Said twice it's one thing, and having looked counts.
-    assert read_order(["a", "a", "--looked", "a"]) == .Some(Order { chosen: [Choice { id: "a", looked: true }], dry: false })
-    let bad: Vec<Vec<str>> = [[], ["--dry-run"], ["a", "--looked"], ["--looked", "--dry-run", "a"], ["a", "--dryrun"], ["a", "-n"], [""]]
+    assert read_order(["a", "a", "--looked", "a", "Hm", "a"]) == .Some(Order { chosen: [Choice { id: "a", seen: .Some("Hm") }], dry: false })
+    let bad: Vec<Vec<str>> = [[], ["--dry-run"], ["a", "--looked"], ["--looked", "a"], ["--looked", "a", ""], ["--looked", "a", "--dry-run"], ["--looked", "--dry-run", "a"], ["--looked", "a", "--looked", "b"], ["a", "--dryrun"], ["a", "-n"], [""]]
     for args in bad { assert read_order(args) is .None }
 }
 
 test "what may go" {
     let l = found_line(CACHE, "cache:x", "x", "/x", goes("It comes back"))
-    assert refusal(l, false) == ""
-    let needs_look = found_line(CACHE, "cache:x", "x", "/x", look("Hm"))
-    assert refusal(needs_look, false) == "Look first: Hm" && refusal(needs_look, true) == ""
+    assert refusal(l, .None) == "" && refusal(l, .Some("Hm")) == ""
+    let needs_look = found_line(CACHE, "cache:x", "x", "/x", look("Hm; it's big"))
+    assert refusal(needs_look, .None) == "Look first: Hm; it's big" && refusal(needs_look, .Some("Hm; it's big")) == ""
+    // Who agreed to one reason didn't agree to another, nor to one more.
+    for other in ["Hm", "hm; it's big", "Hm; it's big ", ""] { assert refusal(needs_look, .Some(other.clone())) == "Look again, it isn't the reason you saw: Hm; it's big" }
     // Whoever asks.
-    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("Kept")), true) == "Kept"
-    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("")), true) != ""
-    assert refusal(Line { verdict: "", ..l.clone() }, true) != ""
+    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("Kept")), .Some("Kept")) == "Kept"
+    assert refusal(found_line(CACHE, "cache:x", "x", "/x", stays("")), .Some("")) != ""
+    assert refusal(Line { verdict: "", ..l.clone() }, .Some("")) != ""
+}
+
+test "the command to copy" {
+    let l = found_line(CACHE, "cache:a b", "x", "/x", look("It's $HOME; `x`"))
+    let command = "drainula clean --looked 'cache:a b' 'It'\\''s $HOME; `x`'"
+    assert command_for(l.id, l.why) == command
+    for seen in [Option<str>.None, .Some("x")] { assert command_after(Line { why: refusal(l, seen), ..l.clone() }) == command }
+    assert command_after(l) == ""
+    assert shell_word("a\n'\u{1b}\\è") == "$'a\\x0a\\'\\x1b\\\\è'"
 }
 
 test "pids" {
@@ -46,4 +57,9 @@ test "disks" {
 test "branches in use" {
     let list = "worktree /r\0HEAD 1\0branch refs/heads/main\0\0"
     assert is_checked_out(list, "main") && !is_checked_out(list, "mai") && !is_checked_out(list, "")
+}
+
+test "a history from before some of its fields" {
+    let one = std.json.encode(new_record(1, 5, found_line(CACHE, "cache:x", "x", "/x", goes(""))))
+    assert read_history(one.replace(",\"aside\":[]", "")).records.len() == 1 && one.contains("aside")
 }

@@ -1,7 +1,7 @@
 /// `drainula clean`: judges each thing again and removes what may go, one at a time.
 namespace drainula
 
-pub const CLEAN_USAGE: str = "usage: drainula clean ID... [--looked ID]... [--dry-run] [--json]"
+pub const CLEAN_USAGE: str = "usage: drainula clean ID... [--looked ID WHY]... [--dry-run] [--json], with WHY the reason to look, as the scan says it"
 
 /// Tells how it goes. When nobody is reading any more the owner has closed the window, which is as
 /// good as asking to stop.
@@ -24,7 +24,10 @@ priv fn words_for(l: Line) -> str {
         "gone" => "gone     $name, $size$why"
         "would" => "would go $name, $size$why"
         "partly" => "partly   $name, $size of ${size_text(l.total)}$why"
-        "refused" | "failed" | "left" => "${l.t}${std.text.repeat(" ", 9 - l.t.len())}$name$why"
+        "refused" | "failed" | "left" => {
+            let command = command_after(l)
+            "${l.t}${std.text.repeat(" ", 9 - l.t.len())}$name$why${if command.is_empty() { "" } else { "\n         $command" }}"
+        }
         _ => ""
     }
 }
@@ -74,6 +77,11 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
             continue
         }
         v.say(id_line(STARTED, w.id, ""))
+        // Found out only by saying it.
+        if !v.heard {
+            v.spotless = false
+            continue
+        }
         let l = clean_one(home, w, history, mut next, mut places, mut v)
         if l.t != GONE && l.t != WOULD { v.spotless = false }
         v.say(l)
@@ -94,10 +102,15 @@ priv fn about(id: str) -> About {
     else { .Nothing }
 }
 
-/// Asks again, for each thing, what its judgement needs and nothing else. What wasn't asked stays
-/// `.None`, as when nobody could answer: if a judgement used it after all, nothing would go by it.
-priv fn look_now(home: str, it: About) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { ConfigError } {
-    let (config, _) = load_config(home)?
+/// Why nothing can be judged now.
+priv struct Unsure { msg: str }
+
+/// Asks again, for each thing, what its judgement needs and nothing else, and fails when any of it got
+/// no answer: a scan can still tell somebody to look, but here nobody can agree to what isn't known.
+/// What wasn't asked stays `.None`, as if nobody could answer: if a judgement used it after all,
+/// nothing would go by it.
+priv fn look_now(home: str, it: About) -> Around needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } fails { Unsure } {
+    let (config, _) = try { load_config(home)? } catch { ConfigError { msg } => fail Unsure { msg } }
     let a = settle(home, config)
     match it {
         .Program { .. } => {
@@ -120,14 +133,35 @@ priv fn look_now(home: str, it: About) -> Around needs { std.sys.Fs, std.sys.Env
         }
         .Nothing => {}
     }
+    let who = unanswered(a, it)
+    if !who.is_empty() { fail Unsure { msg: "$who couldn't say what is going on around it, so it stays: having looked doesn't change that" } }
     a
 }
 
+/// Who gave no answer to a question that was asked about `it`, or "".
+priv fn unanswered(a: Around, it: About) -> str {
+    let programs = if a.programs is .Some(_) && a.building is .Some(_) { "" } else { "ps" }
+    let open = if a.open is .Some(_) { "" } else { "lsof" }
+    match it {
+        .Nothing => ""
+        .Simulator => programs
+        .Build { .. } | .Cache => if programs.is_empty() { open } else { programs }
+        .Worktree { .. } => if !open.is_empty() { open } else if a.threads is .None { "T3 Code's database" } else { "" }
+        .Program { pid } => {
+            let .Some(all) = a.programs else { return "ps" }
+            let .Some(jobs) = a.jobs else { return "launchctl" }
+            // Nobody asks about the connections of a program that can't be a find.
+            if candidates(all, a.user, jobs).contains(pid) && (a.talks is .None || a.folders.lookup(pid) is .None) { "lsof" } else { programs }
+        }
+    }
+}
+
 /// Looks for the find with this id as the scan would, and at nothing the scan wouldn't look at.
-priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
+priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Line> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } fails { Unsure } {
     let found: Option<Line> = match it {
         .Simulator => {
-            let (all, _) = find_simulators(a)
+            let (all, trouble) = find_simulators(a)
+            if !trouble.is_empty() { fail Unsure { msg: trouble } }
             let one: Option<Line> = .None
             for l in all { if l.id == id { one = .Some(l.clone()) } }
             one
@@ -138,7 +172,7 @@ priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Li
                 let listed = list_worktrees(a, walked_in(a, mut places))
                 places.worktrees = .Some(listed.paths.clone())
             }
-            if places.worktrees is .Some(all) && all.contains(path) { look_at_worktree(a, path) } else { .None }
+            if places.worktrees is .Some(all) && all.contains(path) { judge_tree(a, path)? } else { .None }
         }
         .Build { path } => if walked_in(a, mut places).builds.contains(path) { look_at_build(a, path) } else { .None }
         .Cache => look_at_cache(a, id)
@@ -148,6 +182,14 @@ priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Li
     if found is .Some(l) && l.id == id { .Some(l.clone()) } else { .None }
 }
 
+/// The find about a worktree. Nobody can agree to files that weren't looked at, either.
+priv fn judge_tree(a: Around, path: str) -> Option<Line> needs { std.sys.Fs, std.sys.Process, Disk } fails { Unsure } {
+    let .Some(f) = worktree_facts(a, path, .None) else { return .None }
+    let j = judge_worktree(f.outside, f.inside)
+    if j.verdict is .Look && f.inside is .Some(g) && g.only_here is .None { fail Unsure { msg: "The files git ignores couldn't all be checked, so it stays: having looked doesn't change that" } }
+    .Some(found_line(WORKTREE, "$WORKTREE:$path", f.name, path, j))
+}
+
 priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     if places.walked is .Some(w) { return w.clone() }
     let w = walk(a.looks, agent_folders(a))
@@ -155,48 +197,63 @@ priv fn walked_in(a: Around, mut places: Places) -> Walked needs { std.sys.Fs, s
     w
 }
 
-/// From the judgement to the end, for one thing. What comes back is its last line.
+/// A find that may go, and what was known around it.
+priv struct Judged { a: Around, l: Line }
+
+/// Judges one thing, from nothing. When it can't go, what comes back is the line that says why.
+priv fn judge(home: str, w: Choice, it: About, mut places: Places) -> Result<Judged, Line> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk } {
+    try {
+        let a = look_now(home, it)?
+        let .Some(l) = find_now(a, w.id, it, mut places)? else { return .Err(id_line(NOT_TOUCHED, w.id, NOT_A_FIND)) }
+        let no = refusal(l, w.seen)
+        if no.is_empty() { .Ok(Judged { a, l }) } else { .Err(ending_line(NOT_TOUCHED, l, no, 0, 0)) }
+    } catch { Unsure { msg } => .Err(id_line(NOT_TOUCHED, w.id, msg)) }
+}
+
+/// From the judgement to the end, for one thing. What comes back is its last line. A rehearsal goes
+/// through the same steps up to the first that would change something.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     let it = about(w.id)
-    let a = try { look_now(home, it)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
-    let .Some(l) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
-    let no = refusal(l, w.looked)
-    if !no.is_empty() { return ending_line(NOT_TOUCHED, l, no, 0, 0) }
-
-    // Measuring may take minutes, so what was judged before it is judged again after.
+    let Judged { a, l } = match judge(home, w, it, mut places) {
+        .Ok(j) => j
+        .Err(no) => return no
+    }
+    let thing = match read_thing(a, l) {
+        .Ok(thing) => thing
+        .Err(why) => return ending_line(NOT_TOUCHED, l, why, 0, 0)
+    }
     let size: u64 = if l.kind == RUNNING { l.bytes } else { 0 }
-    let is_tree = l.kind == WORKTREE
-    if is_tree || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && history is .None) {
+    if l.kind == WORKTREE || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && history is .None) {
         let m = measure(a.env, l.id, l.place)
         if w.id.starts_with(BUILD_ID) && m.why.is_empty() && m.bytes < PROJECT_FLOOR { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
         size = m.bytes
     }
-    let tree: Option<Tree> = .None
-    if is_tree {
-        match read_tree(a, l.place) {
-            .Ok(t) => tree = .Some(t)
-            .Err(why) => return ending_line(NOT_TOUCHED, l, why, 0, size)
-        }
-    }
     let .Some(fd) = history else {
-        let spare: u64 = if tree is .Some(t) { t.spare.len() } else { 0 }
+        let spare: u64 = if thing is .Worktree { tree } { tree.spare.len() } else { 0 }
         return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
     }
-    if is_tree || w.id.starts_with(BUILD_ID) {
-        a = try { look_now(home, it)? } catch { ConfigError { msg } => return id_line(NOT_TOUCHED, w.id, msg) }
-        let .Some(again) = find_now(a, w.id, it, mut places) else { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
-        l = again
-        no = refusal(l, w.looked)
-        if !no.is_empty() { return ending_line(NOT_TOUCHED, l, no, 0, size) }
-        // The files to put back were listed before this judgement. The same list after it means that
-        // it was about them.
-        if tree is .Some(before) {
-            let same = match read_tree(a, l.place) {
-                .Ok(now) => before == now
-                .Err(_) => false
+
+    // From here on nobody can commit in it.
+    let lock = if thing is .Worktree { tree } {
+        let .Some(lock) = hold_still(tree) else { return ending_line(NOT_TOUCHED, l, "Git is at work in it, or was cut short there and left ${last_name(tree.dir)}/HEAD.lock behind", 0, size) }
+        lock
+    } else { "" }
+    defer let_go(lock)
+    // It was read after the first judgement, and measuring may have taken minutes. Judged and read
+    // again, what comes out must be the same: then the judgement was about what is there now.
+    if l.kind != RUNNING {
+        match judge(home, w, it, mut places) {
+            .Ok(again) => {
+                a = again.a.clone()
+                l = again.l.clone()
             }
-            if !same { return ending_line(NOT_TOUCHED, l, "Something changed in it while it was being checked", 0, size) }
+            .Err(no) => return Line { total: size, ..no.clone() }
         }
+        let same = match read_thing(a, l) {
+            .Ok(now) => thing == now
+            .Err(_) => false
+        }
+        if !same { return ending_line(NOT_TOUCHED, l, "Something changed in it while it was being checked", 0, size) }
     }
 
     // Nobody else writes in it while it's ours.
@@ -204,18 +261,23 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
     // What a failed writing left in the file is read again.
     next = .None
     let r = new_record(n, a.now, l)
-    if tree is .Some(t) {
-        r.repository = t.repository.clone()
-        r.branch = t.branch.clone()
-        r.commit = t.commit.clone()
-        if t.orphan { r.trash = trash_name(a.home, r) } else { r.kept_by = keeping_ref(r) }
+    if thing is .Worktree { tree } {
+        r.repository = tree.repository.clone()
+        r.branch = tree.branch.clone()
+        r.commit = tree.commit.clone()
+        if tree.orphan { r.trash = trash_name(a.home, r) } else {
+            r.kept_by = keeping_ref(r)
+            r.aside = aside_refs(r, tree)
+        }
     }
     try { add_record(fd, r)? } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, "$msg, so it wasn't touched", 0, size) }
 
-    let e = if tree is .Some(t) { if t.orphan { trash_worktree(l, r, size) } else { remove_worktree(a, l, t, r, size) } }
-        else if l.kind == CACHE { remove_cache(a, l) }
-        else if l.id.starts_with(SIMULATOR_ID) { stop_simulator(a, l) }
-        else { stop_program(a, l) }
+    let e = match thing {
+        .Worktree { tree } => if tree.orphan { trash_worktree(l, r, size) } else { remove_worktree(a, l, tree, r, size) }
+        .Cache { way } => remove_cache(a, l, way)
+        .Simulator => stop_simulator(a, l)
+        .Program => stop_program(a, l)
+    }
     let after = Record { state: e.t.clone(), why: e.why.clone(), bytes: e.bytes, trash: e.trash.clone(), ..r.clone() }
     try {
         add_record(fd, after)?

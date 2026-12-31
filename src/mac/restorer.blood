@@ -25,7 +25,29 @@ priv fn add_worktree(env: Vec<str>, repository: str, args: [str]) -> Answer need
     ask(env, repository, "git", all, 1800)
 }
 
-pub fn restore_worktree(env: Vec<str>, r: Record) -> Restored needs { std.sys.Process, std.sys.Fs, Disk } fails { RestoreError } {
+/// Git still lists a worktree when its removal was cut short after the folder went. Then no other can
+/// be made at its place. Only that entry is dropped, and only when nothing is lost with it.
+priv fn drop_entry(a: Around, r: Record) needs { std.sys.Process, std.sys.Fs } fails { RestoreError } {
+    let list = ask_git(a.env, r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
+    if !list.ok { refuse("git couldn't list the worktrees of ${r.repository}")? }
+    if !read_worktree_list(list.out).contains(r.place) { return }
+    let entries = try { std.sys.Fs.list("${r.repository}/worktrees")? } catch { std.sys.IoError { .. } => [] }
+    let found = ""
+    for e in entries {
+        let dir = "${r.repository}/worktrees/${e.name}"
+        let link = text_of("$dir/gitdir")
+        // It may count from its own folder.
+        if folder_of(std.path.normalize(std.path.join(dir, link.strip_suffix("\n") ?? link.clone()))) == r.place { found = dir }
+    }
+    if found.is_empty() { refuse("git still lists it, and it isn't clear where: look at git worktree list")? }
+    if ask_git(a.env, found, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != r.commit { refuse("git still lists it, at another commit than the history: look at git worktree list")? }
+    if !(left_behind(a, r.place, found) is .Some(b) && b.tips.is_empty()) { refuse("git still lists it, with commits that may be nowhere else: look in $found")? }
+    // Without its folder there's only the entry to remove, and git refuses if it's locked.
+    if !tell_git(a.env, r.repository, ["worktree", "remove", "--", r.place.clone()], 60).ok { fail RestoreError { msg: "git still lists it and wouldn't forget it: it may be locked" } }
+}
+
+pub fn restore_worktree(a: Around, r: Record) -> Restored needs { std.sys.Process, std.sys.Fs, Disk } fails { RestoreError } {
+    let env = a.env.clone()
     if r.kind != WORKTREE { return refuse("${r.n} isn't a worktree: only those can be made again")? }
     if !r.trash.is_empty() { return refuse("its repository was gone: it's in the Trash, as ${last_name(r.trash)}")? }
     if r.commit.is_empty() || !r.place.starts_with("/") { return refuse("the history doesn't say at which commit it was")? }
@@ -42,6 +64,7 @@ pub fn restore_worktree(env: Vec<str>, r: Record) -> Restored needs { std.sys.Pr
 
     if !(is_there(r.repository) is .Some(yes) && yes) { return refuse("its repository, ${r.repository}, is gone")? }
     if !ask_git(env, r.repository, ["cat-file", "-e", "${r.commit}^{commit}"], 20).ok { return refuse("its repository doesn't have the commit ${r.commit} any more")? }
+    drop_entry(a, r)?
 
     let done = Restored { branch: "", why: "" }
     if !r.branch.is_empty() {

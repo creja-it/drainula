@@ -5,6 +5,8 @@ priv fn make(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text(path, "x")?
 }
 
+priv fn number_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.inode }
+
 @target(os: "macos")
 test "deleting follows no link, wherever it is" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
@@ -17,16 +19,19 @@ test "deleting follows no link, wherever it is" {
         std.sys.Fs.symlink("$root/cache", "$root/way")?
 
         // On the way there, and at the end of it.
-        let through = drain("$root/way/a", false)
+        let through = drain("$root/way/a", number_of("$root/way/a")?, false)
         assert through.things == 0 && through.left == 1
-        let last = drain("$root/way", false)
+        let last = drain("$root/way", number_of("$root/cache")?, false)
         assert last.things == 0 && last.left == 1
         assert !remove_file("$root/cache", "link/keep").is_empty()
         assert std.sys.Fs.exists("$root/cache/a/b")? && std.sys.Fs.exists("$root/precious/keep")?
 
-        let inside = drain("$root/cache", true)
+        // Nor is another folder at the same path taken for the one that was judged.
+        assert drain("$root/cache", number_of("$root/precious")?, false).things == 0
+
+        let inside = drain("$root/cache", number_of("$root/cache")?, true)
         assert inside.left == 0 && inside.things == 3
         assert std.sys.Fs.list("$root/cache")?.is_empty() && std.sys.Fs.exists("$root/precious/keep")?
-        assert drain("$root/cache", false).left == 0 && !std.sys.Fs.exists("$root/cache")?
+        assert drain("$root/cache", number_of("$root/cache")?, false).left == 0 && !std.sys.Fs.exists("$root/cache")?
     }
 }

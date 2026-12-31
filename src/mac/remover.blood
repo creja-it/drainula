@@ -34,29 +34,41 @@ priv fn program_now(env: Vec<str>, pid: u64) -> Option<Option<Program>> needs { 
 
 priv fn is_same_program(now: Program, judged: Program) -> bool { now.start == judged.start && now.user == judged.user && now.command == judged.command }
 
+/// The same one, though it may have changed its title: many do when they're asked to quit.
+priv fn is_still_there(now: Program, was: Program) -> bool { now.pid == was.pid && now.start == was.start && now.user == was.user }
+
+/// The program that was judged, if it's still the one with its pid, or why it can't be asked to quit.
+/// The judgement took a second or so, and in that time a pid can end and be given to another.
+priv fn read_program(a: Around, l: Line) -> Result<Program, str> needs { std.sys.Process } {
+    let .Some(pid) = pid_of(l.id) else { return .Err(NOT_A_FIND.clone()) }
+    let judged: Option<Program> = .None
+    if a.programs is .Some(all) { for p in all { if p.pid == pid { judged = .Some(p.clone()) } } }
+    let .Some(p) = judged else { return .Err(NOT_A_FIND.clone()) }
+    let .Some(now) = program_now(a.env, pid) else { return .Err("ps couldn't say whether it's still the same program") }
+    let .Some(it) = now else { return .Err("It had already quit") }
+    if !is_same_program(it, p) || it.parent != p.parent { return .Err("It isn't the same program any more") }
+    .Ok(p)
+}
+
 /// Asks a program to quit. Never forces it.
 pub fn stop_program(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Clock } {
-    let judged: Option<Program> = .None
+    let p = match read_program(a, l) {
+        .Ok(p) => p
+        .Err(why) => return failed(why)
+    }
     let programs: Vec<Program> = if a.programs is .Some(all) { all.clone() } else { [] }
-    let .Some(pid) = pid_of(l.id) else { return failed(NOT_A_FIND) }
-    for p in programs { if p.pid == pid { judged = .Some(p.clone()) } }
-    let .Some(p) = judged else { return failed(NOT_A_FIND) }
     let family = family_of(programs, p.pid)
-    // The judgement took a second or so, and in that time a pid can end and be given to another.
-    let .Some(now) = program_now(a.env, p.pid) else { return failed("ps couldn't say whether it's still the same program") }
-    let .Some(it) = now else { return failed("It had already quit") }
-    if !is_same_program(it, p) || it.parent != p.parent { return failed("It isn't the same program any more") }
     try { std.sys.Process.kill(p.pid, std.os.SIGTERM)? } catch { std.os.Errno { code } => return failed("It couldn't be asked to quit: ${std.os.Errno { code }.message()}") }
     for _ in 0..PATIENT_SECONDS * 5 {
         std.sys.Clock.sleep(std.time.Duration { ns: 200000000 })
         let .Some(later) = program_now(a.env, p.pid) else { continue }
-        let there = if later is .Some(x) { is_same_program(x, p) } else { false }
+        let there = if later is .Some(x) { is_still_there(x, p) } else { false }
         if there { continue }
         // What it had started may live on.
         let orphans: u64 = 0
         if family.len() > 1 {
             for x in read_programs(ask(a.env, "/", "ps", PS, 20).out) {
-                for old in programs { if old.pid == x.pid && old.pid != p.pid && family.contains(x.pid) && is_same_program(x, old) { orphans += 1 } }
+                for old in programs { if old.pid != p.pid && family.contains(old.pid) && is_still_there(x, old) { orphans += 1 } }
             }
         }
         return Ending { t: GONE.clone(), bytes: l.bytes, total: l.bytes, why: if orphans == 0 { "" } else { "${count_text(orphans, "program", "programs")} it had started still running" } }
@@ -82,7 +94,9 @@ priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs 
     // A build folder is inside its project by nature, unless it's a link.
     if l.id.starts_with(BUILD_ID) && !is_link { return "" }
     let at = real.clone()
-    while at.len() > 1 && !is_too_wide(at, a.home, a.looks) {
+    // All the way up. Only the home and what it's in don't count: a home may be a repository, for the
+    // settings its owner keeps, and all caches are in it.
+    while at.len() > 1 && !is_inside(a.home, at) {
         let .Some(yes) = is_there("$at/.git") else { return "It couldn't be looked into" }
         if yes { return "It leads into a git repository" }
         at = folder_of(at)
@@ -90,13 +104,38 @@ priv fn leads_astray(a: Around, l: Line, real: str, is_link: bool) -> str needs 
     ""
 }
 
-/// Removes a cache; when it's a link, only what is in the folder it leads to.
-pub fn remove_cache(a: Around, l: Line) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
-    let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return failed("It isn't there any more") }
+/// Where a cache is, and which folder: another one at the same path isn't the one that was judged.
+@derive(Eq)
+pub struct Way {
+    /// Only what is in the folder it leads to goes.
+    pub is_link: bool
+    pub real: str
+    pub dev: u32
+    pub inode: u64
+}
+
+/// Follows a cache to where it is, or says why it can't be removed.
+priv fn read_way(a: Around, l: Line) -> Result<Way, str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let is_link = try { std.sys.Fs.stat(l.place)?.kind is .Symlink } catch { std.sys.IoError { .. } => return .Err("It isn't there any more") }
     let real = real_path_of(a, l.place)
     let astray = leads_astray(a, l, real, is_link)
-    if !astray.is_empty() { return failed(astray) }
-    let d = drain(real, is_link)
+    if !astray.is_empty() { return .Err(astray) }
+    let .Some(spot) = Disk.look_up(real) else { return .Err(if is_link { "It's a link that leads nowhere" } else { "It couldn't be looked into" }) }
+    let .Some(above) = Disk.look_up(folder_of(real)) else { return .Err("It couldn't be looked into") }
+    if above.dev != spot.dev { return .Err("It's a whole disk") }
+    if is_link && !spot.is_folder { return .Err("It's a link that leads to no folder") }
+    .Ok(Way { is_link, real, dev: spot.dev, inode: spot.inode })
+}
+
+/// Removes a cache; when it's a link, only what is in the folder it leads to. `way` is where it was
+/// when it was judged.
+pub fn remove_cache(a: Around, l: Line, way: Way) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+    match read_way(a, l) {
+        .Ok(now) => if now != way { return failed("It isn't what it was a moment ago") }
+        .Err(why) => return failed(why)
+    }
+    let is_link = way.is_link
+    let d = drain(way.real, way.inode, is_link)
     if d.left == 0 { return Ending { t: GONE.clone(), bytes: d.bytes, total: d.bytes, why: if is_link { "Emptied; the link and its folder are still there" } else { "" } } }
     let why = "${count_text(d.left, "thing", "things")} couldn't be removed: ${d.why}"
     let left = measure(a.env, l.id, l.place).bytes
@@ -117,6 +156,8 @@ pub struct Tree {
     pub commit: str = ""
     /// What has to be put back first.
     pub spare: Vec<Spare> = []
+    /// Commits only git's folder for it still names, but for those that come before others of them.
+    pub behind: Vec<str> = []
 }
 
 /// Settings on top of `ask_git`'s for what writes: nobody's hooks, large files left as pointers,
@@ -141,37 +182,84 @@ priv fn spare_in(env: Vec<str>, path: str) -> Option<Vec<Spare>> needs { std.sys
 
 /// Reads all of it, or says why the worktree can't go. Asked once before the judgement and once after:
 /// when the two agree, the judgement was about the very same files.
-pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Process, std.sys.Fs } {
+pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .Err(NOT_A_FIND.clone()) }
     if is_too_wide(path, a.home, a.looks) { return .Err("It holds more than a worktree") }
     let t = Tree { dir: dir.clone(), repository: common_folder(dir), orphan: is_there(dir) is .Some(there) && !there }
     if t.orphan {
         let disk = volume_of(dir)
         if !disk.is_empty() && !(is_there(disk) is .Some(yes) && yes) { return .Err("Its repository is on a disk that isn't connected") }
+        // To the Trash things are moved, and that can't be done from one disk to another.
+        let trash = Disk.look_up("${a.home}/.Trash")
+        if trash is .None { trash = Disk.look_up(a.home) }
+        if !(trash is .Some(to) && Disk.look_up(path) is .Some(here) && here.dev == to.dev) { return .Err(FAR_FROM_TRASH.clone()) }
         return .Ok(t)
     }
-    t.branch = read_branch(text_of("$dir/HEAD"))
+    let .Some(branch) = branch_of(a, path, dir) else { return .Err("Git couldn't say which branch it's on") }
+    t.branch = branch.clone()
     let head = ask_git(a.env, path, ["rev-parse", "--verify", "HEAD^{commit}"], 20)
     if !head.ok { return .Err("Git couldn't say which commit it's at") }
     t.commit = head.out.trim()
     let .Some(spare) = spare_in(a.env, path) else { return .Err("Something changed in it just now, or git couldn't say") }
     t.spare = spare.clone()
+    let .Some(behind) = left_behind(a, path, dir) else { return .Err("Git couldn't say whether it left commits behind that are nowhere else") }
+    t.behind = behind.tips.clone()
     .Ok(t)
+}
+
+priv const FAR_FROM_TRASH: str = "It's on another disk than the Trash: move it there by hand"
+
+/// Takes the lock git itself takes to move `HEAD`: as long as it's there nobody can commit or change
+/// branch in the worktree, and git removes it with the rest. `.None` when git holds it, or when one
+/// was left there by a program that was cut short.
+pub fn hold_still(t: Tree) -> Option<str> needs { std.sys.Fs } {
+    if t.orphan { return .Some("") }
+    // Where refs are in tables, one lock is for all that is the worktree's own.
+    let lock = if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+    try {
+        let fd = std.sys.Fs.open(lock, .CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        .Some(lock)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Gives back the lock of `hold_still`, if git hasn't removed it.
+pub fn let_go(lock: str) needs { std.sys.Fs } { if !lock.is_empty() { let _ = try std.sys.Fs.remove(lock) } }
+
+/// Whether it's still at the commit and on the branch that were judged.
+priv fn is_at(a: Around, l: Line, t: Tree) -> bool needs { std.sys.Process, std.sys.Fs } {
+    ask_git(a.env, l.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() == t.commit && branch_of(a, l.place, t.dir) is .Some(on) && on == t.branch
 }
 
 /// Keeps the commit from git's own cleanup until the worktree is made again: a commit that only a
 /// remote branch holds is lost once that branch is deleted there and pruned here.
 pub fn keeping_ref(r: Record) -> str { "refs/drainula/${r.at}-${r.n}" }
 
+/// The same for the commits it had left behind, one each.
+pub fn aside_refs(r: Record, t: Tree) -> Vec<str> { ["${keeping_ref(r)}-${i + 1}" for i in 0..t.behind.len()] }
+
+/// Makes the references of `r`; `false` when git couldn't make them all.
+priv fn keep_commits(a: Around, t: Tree, r: Record) -> bool needs { std.sys.Process } {
+    // An empty old value means that it mustn't exist yet.
+    if !tell_git(a.env, t.repository, ["update-ref", r.kept_by.clone(), t.commit.clone(), ""], 20).ok { return false }
+    for i in 0..r.aside.len() { if !tell_git(a.env, t.repository, ["update-ref", r.aside[i].clone(), t.behind[i].clone(), ""], 20).ok { return false } }
+    true
+}
+
+/// Takes them away again when the worktree is still there, with all that it names.
+priv fn drop_commits(a: Around, t: Tree, r: Record) needs { std.sys.Process } {
+    let _ = tell_git(a.env, t.repository, ["update-ref", "-d", r.kept_by.clone(), t.commit.clone()], 20)
+    for i in 0..r.aside.len() { let _ = tell_git(a.env, t.repository, ["update-ref", "-d", r.aside[i].clone(), t.behind[i].clone()], 20) }
+}
+
+priv const MOVED: str = "It moved to another commit just now"
 /// How many files one git command puts back.
 priv const HANDFUL: u64 = 100
 
-/// Removes a worktree with git, never with `--force`. `size` is what it held.
-pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
-    // An empty old value means that it mustn't exist yet.
-    if !tell_git(a.env, t.repository, ["update-ref", r.kept_by.clone(), t.commit.clone(), ""], 20).ok { return failed("Git couldn't set its commit aside") }
-    let put_back: u64 = 0
-    let trouble = ""
+/// Puts back what a build or an install changed, as it is in the commit that was judged, and stops at
+/// the first thing that can't be. Says how many were, and what went wrong or "".
+priv fn put_back(a: Around, l: Line, t: Tree) -> (u64, str) needs { std.sys.Process, std.os.Libc } {
+    let done: u64 = 0
     let handful: Vec<str> = []
     for s in t.spare {
         if !s.is_new {
@@ -179,18 +267,34 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
             continue
         }
         let why = remove_file(l.place, s.path)
-        if why.is_empty() { put_back += 1 } else if trouble.is_empty() { trouble = "A generated file couldn't be removed: $why" }
+        if !why.is_empty() { return (done, "A generated file couldn't be removed: $why") }
+        done += 1
     }
     for from in 0..(handful.len() + HANDFUL - 1) / HANDFUL {
-        if !trouble.is_empty() { break }
         let some = handful.slice(from * HANDFUL, std.num.min((from + 1) * HANDFUL, handful.len()))
         // Literal: a file may have a name that git would read as a pattern.
-        let args: Vec<str> = ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"]
+        let args: Vec<str> = ["--literal-pathspecs", "restore", "--source=${t.commit}", "--staged", "--worktree", "--"]
         for f in some { args.push(f.clone()) }
-        if tell_git(a.env, l.place, args, 120).ok { put_back += some.len() } else { trouble = "Git couldn't put the generated files back" }
+        if !tell_git(a.env, l.place, args, 120).ok { return (done, "Git couldn't put the generated files back") }
+        done += some.len()
     }
-    // Git looks at the files by itself, but it doesn't know which commit we wrote down.
-    if trouble.is_empty() && (ask_git(a.env, l.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != t.commit || read_branch(text_of("${t.dir}/HEAD")) != t.branch) { trouble = "It moved to another commit just now" }
+    (done, "")
+}
+
+/// Removes a worktree with git, never with `--force`. `size` is what it held.
+pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+    if !keep_commits(a, t, r) {
+        drop_commits(a, t, r)
+        return failed("Git couldn't set its commits aside")
+    }
+    // Before anything in it changes: files put back over somebody's new commit would be their loss.
+    let trouble = if is_at(a, l, t) { "" } else { MOVED }
+    let done: u64 = 0
+    if trouble.is_empty() && !t.spare.is_empty() {
+        let (some, why) = put_back(a, l, t)
+        done = some
+        trouble = if !why.is_empty() { why } else if is_at(a, l, t) { "" } else { MOVED }
+    }
 
     let answer = Answer { ok: false }
     if trouble.is_empty() {
@@ -209,9 +313,9 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
         }
         trouble = "Git didn't want to remove it: something changed in it just now"
     }
-    let _ = tell_git(a.env, t.repository, ["update-ref", "-d", r.kept_by.clone(), t.commit.clone()], 20)
-    if put_back == 0 { return failed(trouble) }
-    Ending { t: PARTLY.clone(), total: size, why: "$trouble. It's still there, but ${count_text(put_back, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
+    drop_commits(a, t, r)
+    if done == 0 { return failed(trouble) }
+    Ending { t: PARTLY.clone(), total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
 }
 
 /// Moves a worktree without a repository to the Trash: git can't say what is lost with it.
@@ -223,8 +327,23 @@ pub fn trash_worktree(l: Line, r: Record, size: u64) -> Ending needs { std.sys.F
         // name has the time in it for that.
         if std.sys.Fs.exists(to) ?? false { return failed("The Trash already has one with its name") }
         std.sys.Fs.rename(l.place, to)?
-    } catch { std.sys.IoError { kind, .. } => return failed(if kind is .Other { code } && code == std.os.EXDEV { "It's on another disk than the Trash: move it there by hand" } else { "It couldn't be moved to the Trash" }) }
+    } catch { std.sys.IoError { kind, .. } => return failed(if kind is .Other { code } && code == std.os.EXDEV { FAR_FROM_TRASH } else { "It couldn't be moved to the Trash" }) }
     Ending { t: GONE.clone(), total: size, why: "It's in the Trash", trash: to }
 }
 
 pub fn trash_name(home: str, r: Record) -> str { "$home/.Trash/${last_name(r.place)} (Drainula ${r.at}-${r.n})" }
+
+// ---- all of them ------------------------------------------------------------------------------------
+
+/// What is about to go, exactly. Read before a judgement and after it: when nothing changed in between,
+/// the judgement was about this very thing.
+@derive(Eq)
+pub enum Thing { Program, Simulator, Cache { way: Way }, Worktree { tree: Tree } }
+
+/// Reads it, or says why it can't be removed: all that can be known without trying.
+pub fn read_thing(a: Around, l: Line) -> Result<Thing, str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if l.kind == WORKTREE { return match read_tree(a, l.place) { .Ok(tree) => .Ok(.Worktree { tree }), .Err(why) => .Err(why) } }
+    if l.kind == CACHE { return match read_way(a, l) { .Ok(way) => .Ok(.Cache { way }), .Err(why) => .Err(why) } }
+    if l.id.starts_with(SIMULATOR_ID) { return .Ok(.Simulator) }
+    match read_program(a, l) { .Ok(_) => .Ok(.Program), .Err(why) => .Err(why) }
+}

@@ -116,15 +116,17 @@ pub fn with_git_at_hand(env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(path) {
-        if Disk.look_up(path) is .Some(spot) { return spot.path }
-        return path.clone()
-    }
-    let a = ask(env, path, "/bin/pwd", ["-P"], 5)
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, path) ?? path.clone() }
+
+/// The same; `.None` when nothing is there, or the disk it leads to doesn't say.
+pub fn find_path(env: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(path) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
+    // The shell goes there, and not whoever starts it: we'd wait with it, without a limit.
+    let a = ask(env, "/", "/bin/sh", ["-c", "cd -- \"$$1\" && exec /bin/pwd -P", "sh", path.clone()], 5)
+    // It may be a file.
+    if !a.ok && a.trouble.is_empty() { a = ask(env, "/", "/bin/realpath", [path.clone()], 5) }
     let line = a.out.strip_suffix("\n") ?? a.out.clone()
-    if a.ok && line.starts_with("/") { return line }
-    std.sys.Fs.resolve(path) ?? path.clone()
+    if a.ok && line.starts_with("/") { .Some(line) } else { .None }
 }
 
 /// Whether something is there; `.None` when the disk won't say, which is not a no.

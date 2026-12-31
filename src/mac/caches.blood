@@ -34,8 +34,9 @@ priv fn cache_line(id: str, name: str, path: str, verdict: Verdict, by_builds: b
 }
 
 priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { std.sys.Process, std.sys.Fs, Disk } {
-    let real = real_path_of(a, path)
-    let f = CacheFacts { kept: a.config.keep_caches.contains(name), too_wide: is_too_wide(real, a.home, a.looks), building: a.building, known: a.programs is .Some(_) && a.open is .Some(_) }
+    let place = find_path(a.env, path)
+    let real = (place ?? path).clone()
+    let f = CacheFacts { kept: a.config.keep_caches.contains(name), lost: place is .None, too_wide: is_too_wide(real, a.home, a.looks), building: a.building, known: a.programs is .Some(_) && a.open is .Some(_) }
     if a.is_busy(real) is .Some(busy) && busy { f.in_use = true }
     if a.programs is .Some(programs) {
         for app in apps { if f.open_app.is_empty() && is_app_open(programs, app) { f.open_app = app.clone() } }
@@ -44,11 +45,8 @@ priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<
     f
 }
 
-/// A version may be a single file, where nobody can work.
-priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } {
-    let is_file = try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
-    if is_file { std.sys.Fs.resolve(path) ?? path.clone() } else { real_path(a.env, path) }
-}
+/// Where a cache really is.
+priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { real_path(a.env, path) }
 
 /// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
 /// sources in `build`. Ignored isn't enough: git says it also of a `build` that it tracks as `Build`.

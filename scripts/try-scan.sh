@@ -134,6 +134,8 @@ for p in "" "Pkg [1] è/"; do
   git -C "$DEV/$d" add -f "${p}Build/x"; mv "$DEV/$d/${p}Build" "$DEV/$d/${p}b"; mv "$DEV/$d/${p}b" "$DEV/$d/${p}build"
 done
 mv "$DEV/app-case-inside/Pkg [1] è" "$DEV/app-case-inside/p"; mv "$DEV/app-case-inside/p" "$DEV/app-case-inside/pkg [1] è"
+project app-unplugged "build
+"; ln -s "$T/unplugged/build" "$DEV/app-unplugged/build"
 project app-seen ""; big "$DEV/app-seen/build"
 project app-busy; big "$DEV/app-busy/build"; mkdir "$DEV/app-busy/lib"
 project app-routine-1; big "$DEV/app-routine-1/build"
@@ -146,6 +148,7 @@ echo token > "$HOME/.cache/huggingface/token"; echo gradle.password > "$HOME/.gr
 dd if=/dev/zero of="$T/moved/DerivedData/x" bs=1m count=3 2>/dev/null
 ln -s "$T/moved/DerivedData" "$L/Developer/Xcode/DerivedData"
 ln -s "$HOME" "$L/Caches/Homebrew"
+ln -s "$T/unplugged/swiftpm" "$L/Caches/org.swift.swiftpm"
 # Sizes as `du` tells them: a file with two names counts once, one with holes for what it takes, a link
 # inside isn't followed, and a closed folder makes the size a part of the whole.
 G="$HOME/.gradle/caches"; mkdir -p "$G/a/b/c" "$G/empty" "$HOME/.npm/_cacache/closed"
@@ -314,6 +317,7 @@ for id, verdict, why in [
     ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/iPad8,1 17.0 (21A1)", None, ""), ("device-support:" + L + "Developer/Xcode/iOS DeviceSupport/16.0 (20A1)", "look", ""),
     ("project-builds:" + D + "app/build", "goes", ""), ("project-builds:" + D + "app/.dart_tool", None, ""), ("project-builds:" + D + "app-sources/build", None, ""), ("project-builds:" + D + "app-seen/build", None, ""),
     ("project-builds:" + D + "app-case/build", None, ""), ("project-builds:" + D + "app-case-inside/pkg [1] è/build", None, ""),
+    ("project-builds:" + D + "app-unplugged/build", None, ""), ("swiftpm", "stays", "isn't there"),
     ("project-builds:" + D + "app-busy/build", "stays", "program"), ("project-builds:" + D + "app-routine-1/build", "stays", "configuration"),
 ]: 
     # A build of somebody else's on this Mac makes them stay, and it would be right.

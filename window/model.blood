@@ -735,7 +735,7 @@ pub fn State.errand_says(mut s: State, text: str) {
 /// The errand that was out is over: `printed` is all of its output, `said` the last thing it complained of.
 pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
     let .Some(e) = std.mem.replace(mut s.busy, .None) else { return }
-    let why = reason(printed, said)
+    let why = reason(printed, said, if e is .Clean { .. } && s.drain.at < s.drain.items.len() { s.drain.items[s.drain.at].id.clone() } else { "" })
     match e {
         .Settings => {
             let known: Option<Settings> = if code == 0 { read_settings(printed) } else { .None }
@@ -805,11 +805,16 @@ pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
 /// What was removed is being read again.
 pub fn State.reading_past(s: State) -> bool { s.due { e => e is .History } }
 
-/// Why it went as it did: the last reason among the lines, or else what was complained of.
-priv fn reason(printed: str, said: str) -> str {
+/// Why it went as it did: the last reason among the lines, or else what was complained of. Of the removal of
+/// `one`, only what is said of it: a warning says why something else went wrong.
+priv fn reason(printed: str, said: str, one: str) -> str {
     let why = ""
     for text in printed.lines() {
-        if drainula.read_line(text) is .Some(line) { if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() }; continue }
+        if drainula.read_line(text) is .Some(line) {
+            if !one.is_empty() && (line.id != one || line.t == "warning") { continue }
+            if line.t != "step" && !line.why.is_empty() && (line.t != "warning" || why.is_empty()) { why = line.why.clone() }
+            continue
+        }
         let no = said_in(text, "error")
         if !no.is_empty() { why = no }
     }

@@ -199,7 +199,7 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
         if !why.is_empty() { return why }
         for i in 0..3 {
             if id == page.child("setup").child("rows").child(LISTS[i]).child("new").child("add").child("press") {
-                return if s.drafts[i].trim().is_empty() { "Write it here first." } else { "The change before this one is still being saved." }
+                return if s.drafts[i].trim().is_empty() { "Write it here first." } else if !s.saving() { "" } else { "The change before this one is still being saved." }
             }
         }
         return ""

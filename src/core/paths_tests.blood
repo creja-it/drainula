@@ -33,3 +33,7 @@ test "sizes" {
 }
 
 test "nothing found on disk can drive the terminal" { assert printable("a\u{1b}[2Jè") == "a?[2Jè" }
+
+test "nor start a line, nor turn around what is read" {
+    assert printable("a\u{85}b\u{2028}c\u{2029}d\u{202e}e\u{2066}f\u{200f}g") == "a?b?c?d?e?f?g" && printable("già 日本 👩‍💻") == "già 日本 👩‍💻"
+}

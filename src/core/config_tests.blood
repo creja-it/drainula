@@ -8,6 +8,10 @@ priv fn applied(text: str, edits: Vec<Edit>) -> str {
     try { apply_edits(text, edits, HOME, ["~/Developer"])? } catch { ConfigError { msg } => "refused: $msg" }
 }
 
+test "a value that would be read as another one is refused" {
+    for bad in ["a\u{85}b", "a\u{2028}b", "a\u{202e}b", "a\u{2069}b"] { assert trouble("[keep]\nfolders = [${std.json.encode(bad)}]").contains("can't be typed") }
+}
+
 test "an empty file is the defaults" {
     assert parse_config("", HOME)? == Config {}
     assert shown_value(Config {}, "look.folders", ["~/src"]) == "[\"~/src\"]" && shown_value(Config {}, "wait.program_hours", []) == "6"

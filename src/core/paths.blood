@@ -85,7 +85,7 @@ pub fn size_text(bytes: u64) -> str {
 /// Text from the disk made safe for a terminal: a file name may hold escape sequences.
 pub fn printable(s: str) -> str {
     let out = ""
-    for c in s.chars() { if c < 32 || (c >= 127 && c < 160) { out.push("?") } else { std.text.push_scalar(mut out, c) } }
+    for c in s.chars() { if is_control(c) { out.push("?") } else { std.text.push_scalar(mut out, c) } }
     out
 }
 
@@ -119,6 +119,12 @@ pub fn count_text(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } e
 /// Where `needle` starts in `s`.
 pub fn first_at(s: str, needle: str) -> Option<u64> { try { .Some(std.text.find(s, needle)?) } catch { std.NotFound { .. } => .None } }
 pub fn last_at(s: str, needle: str) -> Option<u64> { try { .Some(std.text.rfind(s, needle)?) } catch { std.NotFound { .. } => .None } }
+/// Line and paragraph separators, and the marks that set the direction of writing, are no less control
+/// characters than the old ones.
+priv fn is_control(c: u32) -> bool {
+    c < 32 || (c >= 127 && c < 160) || c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+}
+
 
 pub fn is_one_of(s: str, all: [str]) -> bool {
     for a in all { if a == s { return true } }

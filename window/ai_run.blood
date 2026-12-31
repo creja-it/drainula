@@ -49,13 +49,18 @@ pub fn tool_dirs(home: str, path: str) -> Vec<str> needs { std.sys.Fs } {
         "$home/.local/share/mise/shims", "$home/.asdf/shims", "$home/Library/pnpm", "$home/.local/share/fnm/aliases/default/bin", "$home/Library/Application Support/fnm/aliases/default/bin"
     ]
     let nvm = "$home/.nvm/versions/node"
-    let versions: Vec<str> = []
-    try { for e in std.sys.Fs.list(nvm)? { versions.push(e.name.clone()) } } catch { std.sys.IoError { .. } => {} }
+    let versions = names_in(nvm)
     versions.sort_by { (a: str, b: str) -> Ordering => version_rank(b).cmp(version_rank(a)) }
     for v in versions { usual.push("$nvm/$v/bin") }
     for d in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] { usual.push(d.clone()) }
     for d in usual { if !dirs.contains(d) { dirs.push(d.clone()) } }
     dirs
+}
+
+/// Nothing, when there's no such folder.
+priv fn names_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return [] }
+    [e.name.clone() for e in entries]
 }
 
 /// `v22.14.0` as a number that grows with it.

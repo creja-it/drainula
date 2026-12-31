@@ -357,8 +357,8 @@ test "of all a program complains of, the line that says why is told" {
 }
 
 /// The program that stands in for Claude Code, playing `play`, and somebody who asks it.
-priv fn with_fake(desk: str, play: str, first: str) -> State needs { std.sys.Fs, std.sys.Process } {
-    let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => try { std.sys.Fs.resolve("fixtures")? } catch { std.sys.IoError { .. } => "" } }
+priv fn with_fake(desk: str, play: str, first: str) -> State needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => std.sys.Fs.resolve("fixtures")? }
     let s = ready_to_ask()
     s.home = "$desk/home"
     s.ai.agents[0].path = "$desk/npm/claude"
@@ -371,7 +371,7 @@ test "a program deaf to being stopped is killed, and nobody waits for it meanwhi
     provide { std.sys.Host } {
         for closing in [false, true] {
             let desk = new_desk()
-            let s = with_fake(desk, "stubborn", "#!/bin/sh")
+            let s = with_fake(desk, "stubborn", "#!/bin/sh")?
             let talk: Option<Talk> = .None
             let count: u64 = 0
             s.ai_change(.Ask)
@@ -394,7 +394,7 @@ test "a program deaf to being stopped is killed, and nobody waits for it meanwhi
 test "a program that is a script for a Node only nvm knows still runs, and without any it's said" {
     provide { std.sys.Host } {
         let desk = new_desk()
-        let s = with_fake(desk, "good", "#!/usr/bin/env drainula-node")
+        let s = with_fake(desk, "good", "#!/usr/bin/env drainula-node")?
         let nvm = "${s.home}/.nvm/versions/node"
         let talk: Option<Talk> = .None
         let count: u64 = 0

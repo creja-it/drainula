@@ -187,7 +187,7 @@ With `--json` the other commands print one object: `{"ok":false,"error":"..."}` 
 - `config list`: `file` and `settings`, each with `key`, `value`, `type` (`list` or `integer`, this one with `min` and `max`) and `about`
 - `config set`, `add`, `remove`, `apply`: `file`, `changes` (each with `key`, `from`, `to`) and `loosens`, true when all of them together protect less
 
-`apply` takes one edit or a list of them. The `value` of an edit is a text, a number, or for `set` a list of texts; `config set` takes a list as `'["a", "b"]'`.
+`apply` takes one edit, a list of them, or `{"seen": {KEY: VALUE}, "edits": [...]}`: with `seen`, the settings as `config list` gave them, it does nothing if one of them is another now, and says `the settings changed meanwhile`. The `value` of an edit is a text, a number, or for `set` a list of texts; `config set` takes a list as `'["a", "b"]'`.
 
 ## Cleaning
 
@@ -274,10 +274,17 @@ It can't clean and it can't tick a find: there's nothing in an answer that means
 
 - An edit that `loosens` starts off, and says what it stops protecting.
 - One more folder in `look.folders` protects nothing less, so it starts on, and says that what is found in there could be removed too.
-- Nothing is saved before Accept. Then the settings are read again: if they changed meanwhile, the edits are judged again on the new ones and shown once more.
-- What is on is saved in one go. What really changed is shown, from the reply of `config apply`, and Undo saves its exact opposite. In the lists Undo leaves alone what somebody else changed in between, but a list that wasn't
+- A folder with `.` or `..` in its path is refused, and a value is shown whole on its row: what is accepted is what was read.
+- Nothing is saved before Accept. The edits go to `config apply` with the settings they were judged on (`seen`), and it refuses them if the file says something else by then. The settings are then read again, and the edits
+  judged on the new ones and shown once more: they have to be accepted again. Between the moment `config apply` reads the file and the moment it writes it there are a few milliseconds that nothing guards.
+- What is on is saved in one go. What really changed is shown, from the reply of `config apply`, and Undo takes back what is still as it was left: a wait that somebody chose again since stays, and it's said. A list that wasn't
   in the file stays there empty, and a comment beside a value taken out is lost.
-- It has 2 minutes, and Stop. Closing the window stops it too.
+- It has 2 minutes, and Stop. Closing the window stops it too. It's asked to stop, and killed two seconds later with all it started, by a script that outlives the window; only then its folder goes.
+- Of what it writes 256 KB at most get to the disk, and 32 KB of what it complains of. More isn't an answer.
+- A program that ends badly never gave an answer, whatever it wrote before. Of all it complained of, the line shown is the one that says why.
+
+**Where it's looked for.** In the owner's `PATH`, then in the usual places, since an app opened from the Finder gets a short `PATH`: Homebrew, the installers' own folders, and those of nvm (the newest version), volta, mise,
+asdf, fnm, pnpm and bun. The program gets the same list as its `PATH`: installed with npm, it's a script that needs Node. Without a Node there, the window says so.
 
 `skills/drainula/SKILL.md` is for the owner's agents when they use the command line themselves.
 

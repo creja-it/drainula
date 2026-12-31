@@ -405,6 +405,13 @@ echo '[{"key":"keep.folders","op":"add","value":"z"},{"key":"wait.worktree_minut
 says 1 'from 30 to 10080' apply "$T/edits.json"
 [ "$same" = "$(shasum "$T/dotfiles/c.toml")" ] || { echo "FAIL a refused edit changed the file"; fails=$((fails + 1)); }
 got=$(echo '{"key":"keep.programs","op":"add","value":"say \"hi\""}' | "$BIN" config apply - --json); [[ "$got" == *'"to":["say \"hi\""]'* ]] || { echo "FAIL apply -: $got"; fails=$((fails + 1)); }
+# Edits chosen on settings that aren't those any more.
+for seen in 240 480; do
+  "$BIN" config set wait.worktree_minutes 480 >/dev/null
+  got=$(echo '{"seen":{"wait.worktree_minutes":'$seen'},"edits":{"key":"wait.worktree_minutes","op":"set","value":300}}' | "$BIN" config apply - --json || true)
+  case $seen in 240) want='"error":"the settings changed meanwhile"';; *) want='"from":480,"to":300';; esac
+  [[ "$got" == *"$want"* ]] || { echo "FAIL apply with seen $seen: $got"; fails=$((fails + 1)); }
+done
 echo 'x = 1' > "$T/dotfiles/c.toml"; says 1 'unknown key' list
 got=$("$BIN" scan --json || true); [[ "$got" == '{"ok":false'* ]] || { echo "FAIL a scan with a wrong configuration: $got"; fails=$((fails + 1)); }
 echo "config: $fails failed"

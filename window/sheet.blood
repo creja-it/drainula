@@ -149,6 +149,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let said: Vec<str> = []
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
     else if !partly.is_empty() { said.push("Nothing went completely. What is left is below, with why.") }
+    else if kept_all(d) && d.items.find_index({ i => !i.asks }) is .None { said.push("Nothing was removed.") }
     else if kept_all(d) { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
     let asks: u64 = 0
     for i in d.items { if i.asks { asks += 1 } }

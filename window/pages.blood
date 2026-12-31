@@ -275,7 +275,7 @@ priv fn amounts(s: State, kind: Kind, part: Part, verdict: drainula.Verdict, aft
     if sum.count == 0 && part is .Old { return [] }
     let all: Vec<str> = ["${sum.count}$after"]
     if !(verdict is .Stays) && sum.count > 0 { all.push(s.sum_so_far(sum, kind is .Running)) }
-    if !(verdict is .Stays) && !s.not_measured(sum).is_empty() { all.push(s.not_measured(sum)) }
+    if !(verdict is .Stays) && !s.not_measured(sum).is_empty() { all.push(s.not_measured(sum).upper()) }
     all
 }
 

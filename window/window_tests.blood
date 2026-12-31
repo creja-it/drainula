@@ -1,13 +1,20 @@
 /// The pages as they're drawn, pressed by their names, without a window.
 namespace drainula.window
 
+priv fn opened() -> ui.Scene<Msg> { ui.Scene.open<Msg>(512, 860.0, 640.0) }
+
+/// What a person does, and what the window makes of it.
+priv fn send(mut w: ui.Scene<Msg>, mut s: State, did: ui.Input) {
+    w.input_with(mut s, did, draw) { mut s, move m, move c => s.change(m); move c }
+}
+
 /// Lets time go by, a frame every 10 ms, and says how many frames were asked for in it.
 priv fn pass(mut w: ui.Scene<Msg>, mut s: State, ms: u64) -> u64 {
     let sh = ui.FakeShell {}
     let asked: u64 = 0
     for _ in 0..ms / 10 {
         if w.wants_frame() { asked += 1 }
-        w.input_with(mut s, .Tick { now_ns: w.now_ns + 10_000_000 }, draw) { mut s, move m, move c => s.change(m); move c }
+        send(mut w, mut s, .Tick { now_ns: w.now_ns + 10_000_000 })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     }
     asked
@@ -23,27 +30,27 @@ priv fn show(mut w: ui.Scene<Msg>, s: State) {
 priv fn press(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
     show(mut w, s)
     let _ = pass(mut w, mut s, 30)
-    w.input_with(mut s, .Activate { id }, draw) { mut s, move m, move c => s.change(m); move c }
+    send(mut w, mut s, .Activate { id })
 }
 
 test "ticking a row, and one that stays only says why" {
     let s = some_finds()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     press(mut w, mut s, page_id().child("header").child("WORKTREES"))
     assert s.page is .Worktrees
     let list = page_id().child("Kind.Worktree").child("rows")
     press(mut w, mut s, list.child("w1").child("press"))
-    assert !s.now.finds[s.index_of("w1") ?? 99].ticked
+    assert !ticked(s, "w1")
     press(mut w, mut s, list.child("w3").child("press"))
-    assert s.now.finds[s.index_of("w3") ?? 99].ticked
+    assert ticked(s, "w3")
     press(mut w, mut s, list.child("w4").child("press"))
-    assert !s.now.finds[s.index_of("w4") ?? 99].ticked
+    assert !ticked(s, "w4")
     assert hint_for(s, list.child("w4").child("press")).starts_with("This one stays. Why of w4.")
 }
 
 test "draining asks once, says how it went, and brings a worktree back" {
     let s = some_finds()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     press(mut w, mut s, page_id().child("foot").child("drain").child("press"))
     assert s.sheet is .Ask { .. } && s.errands.is_empty()
     // Nothing behind the sheet can be pressed.
@@ -108,8 +115,7 @@ test "every page can be drawn in every state, at the smallest size too" {
                 let shown = s.clone()
                 shown.page = page
                 let w = ui.Scene.open<Msg>(512, width, height)
-                let sh = ui.FakeShell {}
-                let _ = w.step_with(shown, mut sh, ui.OutlineText {}, draw)
+                show(mut w, shown)
                 assert w.node_count() > 10
             }
         }
@@ -119,25 +125,23 @@ test "every page can be drawn in every state, at the smallest size too" {
 test "on the first page nothing moves while the finds come in" {
     let s = State {}
     s.start_scan()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let w = opened()
+    show(mut w, s)
     let rows = page_id().child("tonight").child("numbers").child("rows")
     let places = [w.rect_of(rows), w.rect_of(page_id().child("tonight").child("flask")), w.rect_of(page_id().child("foot"))]
     for next in [some_finds(), State { scan: .Cut { why: "no" }, halfway: .Some((3, 11)) }] {
-        w.invalidate()
-        let _ = w.step_with(next, mut sh, ui.OutlineText {}, draw)
+        show(mut w, next)
         assert [w.rect_of(rows), w.rect_of(page_id().child("tonight").child("flask")), w.rect_of(page_id().child("foot"))] == places
     }
 }
 
 test "while it looks again no row can be ticked, and looking can be stopped" {
     let s = some_finds()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     press(mut w, mut s, page_id().child("header").child("CACHES"))
     s.start_scan()
     press(mut w, mut s, page_id().child("Kind.Cache").child("rows").child("c1").child("press"))
-    assert s.now.finds[s.index_of("c1") ?? 99].ticked
+    assert ticked(s, "c1")
     press(mut w, mut s, page_id().child("foot").child("look").child("press"))
     assert s.scan is .Stopped && s.again
 }
@@ -145,7 +149,7 @@ test "while it looks again no row can be ticked, and looking can be stopped" {
 test "the liquid moves for a while and then the window is still" {
     let s = State {}
     s.start_scan()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     show(mut w, s)
     s = some_finds()
     s.feel(0)
@@ -161,7 +165,7 @@ test "with Reduce Motion everything is in its place at once" {
     for (pref, moves) in prefs {
         let s = some_finds()
         s.page = .Worktrees
-        let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+        let w = opened()
         w.prefer(pref)
         show(mut w, s)
         let _ = pass(mut w, mut s, 5000)
@@ -175,22 +179,22 @@ test "with Reduce Motion everything is in its place at once" {
 
 test "a page that is changed on its way in is changed at once" {
     let s = some_finds()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     show(mut w, s)
     for (page_name, page_now) in [("WORKTREES", Page.Worktrees), ("CACHES", Page.Caches), ("TONIGHT", Page.Tonight), ("CACHES", Page.Caches)] {
-        w.input_with(mut s, .Activate { id: page_id().child("header").child(page_name) }, draw) { mut s, move m, move c => s.change(m); move c }
+        send(mut w, mut s, .Activate { id: page_id().child("header").child(page_name) })
         show(mut w, s)
         // Two frames later its rows can be pressed.
         let _ = pass(mut w, mut s, 20)
         assert s.page == page_now
     }
-    w.input_with(mut s, .Activate { id: row_id(scrolls(s), "c1") }, draw) { mut s, move m, move c => s.change(m); move c }
-    assert !s.now.finds[s.index_of("c1") ?? 99].ticked
+    send(mut w, mut s, .Activate { id: row_id(scrolls(s), "c1") })
+    assert !ticked(s, "c1")
 }
 
 test "numbers that turn move nothing beside them" {
     let s = some_finds()
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     show(mut w, s)
     let _ = pass(mut w, mut s, 3000)
     let big = page_id().child("tonight").child("numbers").child("head").child("big")
@@ -205,7 +209,7 @@ test "numbers that turn move nothing beside them" {
 
 test "why the settings couldn't be read is opened, not shown first, and can be tried again from there" {
     let s = State { page: .Setup, unread: "Illegal instruction" }
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     press(mut w, mut s, page_id().child("setup").child("rows").child("do").child("more").child("press"))
     assert s.sheet is .Details
     press(mut w, mut s, paper_id().child("answers").child("again").child("press"))
@@ -214,11 +218,11 @@ test "why the settings couldn't be read is opened, not shown first, and can be t
 
 /// A key, and the window as it is after `ms`: `HELD` until the next one when it's held down.
 priv fn key(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id, key: ui.KeyIn, ms: u64 = 250) {
-    w.input_with(mut s, .Key { key }, draw) { mut s, move m, move c => s.change(m); move c }
+    send(mut w, mut s, .Key { key })
     let sh = ui.FakeShell {}
     let _ = follow(mut w, mut s, mut last)
     for _ in 0..ms / 10 {
-        w.input_with(mut s, .Tick { now_ns: w.now_ns + 10_000_000 }, draw) { mut s, move m, move c => s.change(m); move c }
+        send(mut w, mut s, .Tick { now_ns: w.now_ns + 10_000_000 })
         let _ = follow(mut w, mut s, mut last)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     }
@@ -232,8 +236,7 @@ test "Tab reaches every control of SETUP, also what is below the edge, and also 
 priv fn tab_through(ms: u64) {
     let s = State { page: .Setup, settings: .Some(Settings {}), scan: .Done, books: .Read }
     let w = ui.Scene.open<Msg>(512, 760.0, 560.0)
-    let sh = ui.FakeShell {}
-    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    for _ in 0..2 { show(mut w, s) }
     let rows = page_id().child("setup").child("rows")
     let last = ui.Id.none()
     let seen: Vec<ui.Id> = []
@@ -256,8 +259,7 @@ test "a long list goes by pages, and to its ends" {
     s.scan_ended(0, "")
     s.page = .Worktrees
     let w = ui.Scene.open<Msg>(4096, 760.0, 560.0)
-    let sh = ui.FakeShell {}
-    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    for _ in 0..2 { show(mut w, s) }
     let last = ui.Id.none()
     let list = scrolls(s)
     key(mut w, mut s, mut last, .PageDown)
@@ -287,17 +289,16 @@ test "a long list goes by pages, and to its ends" {
 test "the pointer is felt by a row and by a button, and holding it down doesn't press yet" {
     let s = some_finds()
     s.page = .Worktrees
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
-    let sh = ui.FakeShell {}
-    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let w = opened()
+    for _ in 0..2 { show(mut w, s) }
     for id in [scrolls(s).child("w1").child("press"), page_id().child("foot").child("drain").child("press")] {
         let .Some(at) = w.rect_of(id) else { assert false; return }
         let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
-        w.input_with(mut s, .Move { x, y }, draw) { mut s, move m, move c => s.change(m); move c }
+        send(mut w, mut s, .Move { x, y })
         assert w.hovered() == id
-        w.input_with(mut s, .Down { x, y }, draw) { mut s, move m, move c => s.change(m); move c }
-        assert w.pressed() == id && s.now.finds[s.index_of("w1") ?? 99].ticked
-        w.input_with(mut s, .Cancel, draw) { mut s, move m, move c => s.change(m); move c }
+        send(mut w, mut s, .Down { x, y })
+        assert w.pressed() == id && ticked(s, "w1")
+        send(mut w, mut s, .Cancel)
         assert w.pressed().is_none() && s.sheet is .None
     }
 }
@@ -320,12 +321,12 @@ test "what can't be pressed says why, after a while" {
     let s = some_finds()
     s.page = .Worktrees
     for id in ["w1", "w2"] { s.tick(id) }
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     show(mut w, s)
     let _ = pass(mut w, mut s, 1000)
     let drain = page_id().child("foot").child("drain").child("press")
     let .Some(at) = w.rect_of(drain) else { assert false; return }
-    w.input_with(mut s, .Move { x: at.x + 9.0, y: at.y + 9.0 }, draw) { mut s, move m, move c => s.change(m); move c }
+    send(mut w, mut s, .Move { x: at.x + 9.0, y: at.y + 9.0 })
     let _ = notice(w, mut s)
     assert w.hovered() == drain
     assert s.hint.text == "Nothing is ticked."
@@ -335,7 +336,7 @@ test "what can't be pressed says why, after a while" {
     assert s.hint.at is .Some(_)
     show(mut w, s)
     assert w.rect_of(ui.key("root").child("said").child("paper")) is .Some(box) && box.y + box.h <= at.y
-    w.input_with(mut s, .Activate { id: drain }, draw) { mut s, move m, move c => s.change(m); move c }
+    send(mut w, mut s, .Activate { id: drain })
     assert s.sheet is .None
 }
 
@@ -343,7 +344,7 @@ test "one that can't go stays in the drain's list, and one that goes leaves it" 
     let s = some_finds()
     s.change(.Ask(.None))
     s.change(.Drain)
-    let w = ui.Scene.open<Msg>(512, 860.0, 640.0)
+    let w = opened()
     show(mut w, s)
     let _ = pass(mut w, mut s, 500)
     let items = paper_id().child("work").child("items")

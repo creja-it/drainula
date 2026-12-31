@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stands in for `claude`, and for `codex` through the script with that name, to try the window without asking
 # anybody. FAKE_AI is what to play; the file $FAKE_HOME/ai, if there, wins over it.
-#   good fenced question refused loose further nothing nonsense empty signedout quota error silence slow
+#   good fenced question refused loose further long nothing nonsense empty signedout quota error silence slow
 #   flood loud stubborn  (never ending on its output, on its errors, and deaf to being asked to stop)
 # It refuses to play without the arguments that take everything away from the real one, and leaves what it
 # was sent in $FAKE_HOME/asked.
@@ -54,6 +54,7 @@ Enjoy!";;
   refused) answer "$acme,$(edit look.folders add / 'Your projects are everywhere.'),$(edit keep.caches add photos 'You asked to keep your photos.'),$(edit clean.now set all 'You wanted it clean.')" "The rest isn't something the settings can do.";;
   loose) answer "$story,$(edit keep.folders remove '*-routine-*' 'You said the routines are over.'),$(edit wait.worktree_minutes set 60 'You want old ones gone sooner.')" "One thing more to keep, two less.";;
   further) answer "$(edit look.folders add '~/Work' 'You said your other projects are there.'),$acme" "One more place to look in, and one thing to keep.";;
+  long) answer "$(edit look.folders add '~/Work/clients-of-this-year-and-of-the-one-before/projects-that-are-still-open/acme-storefront-and-everything-around-it/packages' 'You said your other projects are there.'),$acme" "One more place to look in, and one thing to keep.";;
   nothing) answer "" "Your settings already keep npm, and that is all you asked for.";;
   nonsense) says "I think you should buy a bigger disk.";;
   empty) exit 0;;

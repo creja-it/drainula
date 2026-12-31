@@ -266,3 +266,9 @@ test "a fake claude and a fake codex, through the script that starts the real on
         }
     }
 }
+
+test "what is left out is said in words when it's about a setting, and as it was written when it isn't" {
+    let s = answered("{\"key\":\"keep.caches\",\"op\":\"add\",\"value\":\"photos\"},{\"key\":\"clean.now\",\"op\":\"set\",\"value\":\"all\"}")
+    assert [left_words(l, "") for l in s.ai.left].contains("Always keep photos") && [left_words(l, "") for l in s.ai.left].contains("set clean.now all")
+    for l in s.ai.left { assert !left_why(l).contains("there are") }
+}

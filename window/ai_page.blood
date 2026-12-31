@@ -195,8 +195,8 @@ priv fn review(s: State, mut v: ui.View<Msg>) {
         for i in 0..s.ai.left.len() {
             let l = s.ai.left[i]
             v.col("left$i", ui.Box { gap: 4.0 }) { mut v =>
-                words(mut v, "what", short(at_home(l.what, s.home), 100), 13.0, DIM)
-                words(mut v, "why", "It can't be done: ${ended(short(at_home(l.why, s.home), 200))}", 12.0, DIM)
+                words(mut v, "what", left_words(l, s.home), 13.0, DIM)
+                words(mut v, "why", "It can't be done: ${ended(short(at_home(left_why(l), s.home), 200))}", 12.0, DIM)
             }
         }
     }
@@ -240,7 +240,7 @@ priv fn not_saved(s: State, why: str, mut v: ui.View<Msg>) {
 priv fn saved(s: State, mut v: ui.View<Msg>) {
     let lines: Vec<str> = []
     for m in s.ai.moved { for one in moved_words(m, s.home) { lines.push(one.clone()) } }
-    stamped(mut v, "SAVED", if lines.is_empty() { "The settings were so already." } else if lines.len() == 1 { "This is how it is now:" } else { "These are how it is now:" }, "")
+    stamped(mut v, "SAVED", if lines.is_empty() { "The settings were so already." } else { "From now on:" }, "")
     for i in 0..lines.len() {
         v.row("line$i", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             v.system_symbol("mark", "checkmark", 14.0, 11.0, 1, .Color { color: DIM })

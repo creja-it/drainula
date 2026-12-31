@@ -292,12 +292,22 @@ pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) ->
     match key {
         "look.folders" => if out { "Don't look in $v any more" } else { "Look in $v too" }
         "keep.folders" => if out { "Stop keeping the folder $v" } else if v.contains("*") { "Always keep folders like $v" } else { "Always keep the folder $v" }
-        "keep.programs" => if out { "Stop keeping programs started with “$v”" } else { "Always keep programs started with “$v”" }
+        "keep.programs" => if out { "Stop keeping programs with “$v” in their command" } else { "Always keep programs with “$v” in their command" }
         "keep.caches" => if out { "Stop keeping ${cache_title(value)}" } else { "Always keep ${cache_title(value)}" }
         "wait.worktree_minutes" => "Leave worktrees alone for ${minutes_text(n)}, not ${minutes_text(was.to_i64())}"
         _ => "Leave programs alone for ${hours_text(n)}, not ${hours_text(was.to_i64())}"
     }
 }
+
+/// What was left out, said like the rest. A wait that doesn't fit has no sentence of its own, nor has what isn't a setting.
+pub fn left_words(l: drainula.LeftOut, home: str) -> str {
+    let lists = ["look.folders", "keep.folders", "keep.programs", "keep.caches"]
+    if l.edit is .Some(e) && lists.find_index({ k => k == e.key }) is .Some(_) && e.values.len() == 1 { return edit_words(e.key, e.op, e.values[0], 0, home) }
+    short(at_home(l.what, home), 100)
+}
+
+/// The list of all the caches there are helps who writes the file, not who reads why something was left out.
+pub fn left_why(l: drainula.LeftOut) -> str { std.text.split(l.why, "; there are ")[0].clone() }
 
 /// What an edit that loosens stops protecting.
 pub fn loose_words(key: str, value: str, was: u64, home: str) -> str {
@@ -305,7 +315,7 @@ pub fn loose_words(key: str, value: str, was: u64, home: str) -> str {
     let n = std.num.parse_i64(value) ?? 0
     match key {
         "keep.folders" => "Protects less: what is in $v could be removed like the rest."
-        "keep.programs" => "Protects less: programs started with “$v” could be stopped like the rest."
+        "keep.programs" => "Protects less: programs with “$v” in their command could be stopped like the rest."
         "keep.caches" => "Protects less: ${cache_title(value)} could be emptied like the rest."
         "wait.worktree_minutes" => "Protects less: a worktree untouched for ${minutes_text(n)} could already go."
         _ => "Protects less: a program running for ${hours_text(n)} could already go."

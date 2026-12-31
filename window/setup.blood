@@ -40,7 +40,7 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
         else if s.elsewhere { "config.toml was changed outside this window too. This is how it is now." }
         else if s.wrong.find_index({ w => !w.is_empty() }) is .Some(_) { "Not saved: the reason is next to it." }
         else if !s.unread.is_empty() && s.settings is .Some(_) { "The settings couldn't be read again, so this is from before." }
-        else if s.saved { "Saved. The next look uses it." } else if s.stale { "The settings changed: look again to use them." } else { "Changes are saved right away, in config.toml." }
+        else if s.saved { "Saved. The next look uses it." } else if s.stale { "The settings changed: look again to use them." } else { "What you change by hand is saved right away, in config.toml." }
     foot(mut v, Status { text: now }) { mut v =>
         if !s.unread.is_empty() && s.settings is .Some(_) { button(mut v, "again", "Try again", .Plain, .Settings) }
         if s.stale || s.looking() { look_button(s, mut v) }

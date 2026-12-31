@@ -96,9 +96,9 @@ priv fn at_homes(c: Config, home: str) -> Config {
 @derive(Eq, Show)
 pub struct Proposed { pub edit: Edit, pub why: str = "" }
 
-/// Something that was in the answer and can't be done: what it was, and why not.
+/// Something that was in the answer and can't be done: what it was, and why not. `edit` when it could be read as one.
 @derive(Eq, Show)
-pub struct LeftOut { pub what: str, pub why: str }
+pub struct LeftOut { pub what: str, pub why: str, pub edit: Option<Edit> = .None }
 
 @derive(Eq, Show)
 pub enum AiAnswer {
@@ -196,7 +196,7 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> Judged {
         for e in single_edits(now, p.edit, home) {
             let twin = done.offers.find_index { o => o.edit.key == e.key && (e.op is .Set || o.edit.values == e.values) }
             if twin is .Some(i) {
-                if done.offers[i].edit != e { done.left.push(LeftOut { what: edit_text(e), why: "It goes against another of its changes" }) }
+                if done.offers[i].edit != e { done.left.push(LeftOut { what: edit_text(e), why: "It goes against another of its changes", edit: .Some(e.clone()) }) }
                 continue
             }
             try {
@@ -205,7 +205,7 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> Judged {
                 if after == parse_config(text, home)? { done.same += 1; continue }
                 let was = if e.key == "wait.worktree_minutes" { now.worktree_minutes } else if e.key == "wait.program_hours" { now.program_hours } else { 0 }
                 done.offers.push(Offer { edit: e.clone(), why: p.why.clone(), loosens: loosens(now, after), was })
-            } catch { ConfigError { msg } => done.left.push(LeftOut { what: edit_text(e), why: without_key(msg, e.key) }) }
+            } catch { ConfigError { msg } => done.left.push(LeftOut { what: edit_text(e), why: without_key(msg, e.key), edit: .Some(e.clone()) }) }
         }
     }
     done

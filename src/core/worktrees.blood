@@ -22,9 +22,17 @@ pub fn read_git_file(text: str, folder: str) -> GitFile {
     let slashed = "$dir/"
     // Looked for after `.git`, because a repository may well live in a folder called `modules`.
     let inner = if first_at(slashed, "/.git/") is .Some(at) { slashed[at + 5..].clone() } else { "" }
-    if inner.contains("/modules/") { return .Submodule }
+    if inner.contains("/modules/") || is_module_of_worktree(slashed) { return .Submodule }
     if last_name(folder_of(dir)) == "worktrees" { return .Worktree(dir) }
     .Main(dir)
+}
+
+/// Whether git's folder is in the `modules` of a worktree's own: `/api.git/worktrees/x/modules/lib/`.
+/// A bare repository has no `.git` on the way to tell where git's part begins.
+priv fn is_module_of_worktree(slashed: str) -> bool {
+    let parts = slashed.split("/")
+    for i in 0..parts.len() { if parts[i] == "worktrees" && i + 2 < parts.len() && parts[i + 2] == "modules" && !slashed.contains("/.git/") { return true } }
+    false
 }
 
 /// The repository's name, from the folder git keeps it in: `api` for `/a/api/.git`.

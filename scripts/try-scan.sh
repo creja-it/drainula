@@ -113,6 +113,10 @@ git clone -q --bare "$T/remote.git" "$DEV/bare/.bare"; echo "gitdir: ./.bare" > 
 git -C "$DEV/bare" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; git -C "$DEV/bare" fetch -q
 git -C "$DEV/bare" worktree add -q "$DEV/bare/main" main 2>/dev/null
 git -C "$DEV/bare" worktree add -q "$DEV/bare/feature" -b feature origin/main 2>/dev/null
+# Submodules in a folder called `worktrees`, of one of its worktrees and of a repository kept elsewhere.
+git -C "$DEV/bare" worktree add -q "$DEV/bare/subs" -b subs origin/main 2>/dev/null
+git -C "$DEV/bare/subs" submodule --quiet add "$T/remote.git" worktrees/lib 2>/dev/null
+git init -q --separate-git-dir "$DEV/apart.git" "$DEV/apart"; git -C "$DEV/apart" submodule --quiet add "$T/remote.git" worktrees/lib 2>/dev/null
 
 # A repository that keeps its refs in tables: the files in git's folder say nothing.
 git init -q --ref-format=reftable "$DEV/tables"; cd "$DEV/tables"; echo a > a.txt; git add a.txt; git commit -qm one; git checkout -q --detach
@@ -234,7 +238,7 @@ C
 
 # ---- old dates ----------------------------------------------------------------------------------
 OLD=202601010000
-for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/tables-trees/* "$DEV"/bare/main "$DEV"/bare/feature; do
+for f in "$W"/* "$DEV"/solo-trees/* "$DEV"/super-trees/* "$DEV"/tables-trees/* "$DEV"/bare/main "$DEV"/bare/feature "$DEV"/bare/subs "$DEV"/bare/subs/worktrees/lib "$DEV"/apart/worktrees/lib; do
   g=$(sed 's/^gitdir: //' "$f/.git"); touch -h -t $OLD "$f"
   for i in index logs/HEAD reftable/tables.list; do [ ! -e "$g/$i" ] || touch -t $OLD "$g/$i"; done
 done
@@ -304,12 +308,13 @@ for name, (verdict, why) in trees.items(): expect(f, "worktree:" + W + name, ver
 for path, verdict, why in [
     ("solo-trees/in-main", "goes", "in main"), ("solo-trees/only-here", "stays", "1 commit is"), ("super-trees/with-sub", "stays", "submodules"),
     ("bare/main", "stays", "main branch"), ("bare/feature", "goes", "on the remote"),
+    ("bare/subs", "stays", "file"), ("bare/subs/worktrees/lib", None, ""), ("apart/worktrees/lib", None, ""), ("apart", None, ""),
     ("tables-trees/on-main", "stays", "main branch"), ("tables-trees/in-main", "goes", "in main"), ("tables-trees/moved-on", "stays", "1 commit is"),
     ("tables-trees/picking", "stays", "A cherry-pick"), ("tables-trees/left", "goes", "but 1 commit it left behind is"),
     ("api", None, ""), ("super", None, ""), ("super/libs/sub", None, ""), ("super-trees/with-sub/libs/sub", None, ""), ("bare", None, ""), ("modules/solo", None, ""),
 ]: expect(f, "worktree:" + D + path, verdict, why)
 expect(f, "worktree:" + T + "/side", "stays", "Touched")
-check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 11, "whole: no other worktree")
+check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 12, "whole: no other worktree")
 check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "whole: the name says repository and branch")
 check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main", "whole: the branch is in the tables")
 

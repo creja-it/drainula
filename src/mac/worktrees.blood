@@ -206,7 +206,7 @@ pub struct WorktreeFacts { pub name: str, pub outside: Outside, pub inside: Opti
 
 /// The facts behind `look_with`, for who has to know which questions failed. `.None` when it isn't one.
 pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<WorktreeFacts> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let .Worktree(dir) = read_git_file(text_of("$path/.git"), path) else { return .None }
+    let .Worktree(dir) = git_file_of(path) else { return .None }
     let common = common_folder(dir)
     let gone = is_there(dir) is .Some(there) && !there
     let on: Option<str> = if gone { .Some("") } else { branch_of(a, path, dir) }

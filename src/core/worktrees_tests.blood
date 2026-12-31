@@ -10,6 +10,9 @@ test ".git files" {
     assert read_git_file("gitdir: /d/modules/api/.git/worktrees/x", "/w/x") == .Worktree("/d/modules/api/.git/worktrees/x")
     assert read_git_file("gitdir: ./.bare", "/r/api") == .Main("/r/api/.bare")
     assert read_git_file("gitdir: /r/.git/worktrees/x \r\n", "/w/x ") == .Worktree("/r/.git/worktrees/x ") && read_git_file("gitdir: /r/a \n", "/w") == .Main("/r/a ")
+    // One of a worktree of a bare repository.
+    assert read_git_file("gitdir: /r/api.git/worktrees/x/modules/worktrees/lib", "/w/x/worktrees/lib") == .Submodule
+    assert read_git_file("gitdir: /r/worktrees/api.git/worktrees/x", "/w/x") == .Worktree("/r/worktrees/api.git/worktrees/x")
     assert read_git_file("", "/w") == .Unreadable && read_git_file("hello", "/w") == .Unreadable
 }
 

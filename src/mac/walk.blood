@@ -68,7 +68,7 @@ priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes
         if e.name == ".git" {
             if e.is_folder { s.repository = "${at.path}/.git" }
             else if e.is_file {
-                match read_git_file(text_of("${at.path}/.git"), at.path) {
+                match git_file_of(at.path) {
                     .Worktree(dir) => {
                         s.worktree = at.path.clone()
                         s.repository = common_folder(dir)
@@ -87,6 +87,14 @@ priv fn see(at: Step, roots: Set<str>, deeper: bool, mut buffer: std.bytes.Bytes
         if deeper && e.is_folder && !is_closed_to_walks(e.name) && !roots.contains("${at.path}/${e.name}") { s.next.push(Step { path: "${at.path}/${e.name}", builds: inside }) }
     }
     s
+}
+
+/// What the `.git` file of `folder` says. Git's own folder for a worktree says where the rest of the
+/// repository is: one without that is a submodule's, whatever it's called.
+pub fn git_file_of(folder: str) -> GitFile needs { std.sys.Fs } {
+    let said = read_git_file(text_of("$folder/.git"), folder)
+    if said is .Worktree(dir) && is_there(dir) is .Some(there) && there && is_there("$dir/commondir") is .Some(yes) && !yes { return .Submodule }
+    said
 }
 
 /// The folder a repository shares among its worktrees, from git's folder for one of them.

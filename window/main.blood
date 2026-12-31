@@ -18,7 +18,7 @@ priv const STILL_MS: i64 = 450
 pub fn main() -> u8 {
     provide { System, ui.WindowHost } {
         let w = Work { engine: find_engine(), desk: new_desk() }
-        let s = State { home: std.sys.Env.var("HOME") ?? "", halfway: read_halfway() }
+        let s = State { home: drainula.bare_home(std.sys.Env.var("HOME") ?? ""), halfway: read_halfway() }
         s.errands.push(.History)
         look(mut s, mut w)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()

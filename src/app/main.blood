@@ -34,8 +34,7 @@ pub fn main() -> u8 {
         for a in std.os.args() { if a == "--json" { r.json = true } else { args.push(a.clone()) } }
         let command = if args.is_empty() { "" } else { args[0].clone() }
         let rest = args.slice(std.num.min(1, args.len()), args.len())
-        let home = std.sys.Env.var("HOME") ?? ""
-        while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+        let home = bare_home(std.sys.Env.var("HOME") ?? "")
         match command {
             "scan" | "clean" | "history" | "restore" | "config" if !home.starts_with("/") || home == "/" => r.fail_with(REFUSED, "HOME doesn't say where your home is")
             "scan" => scan_command(r, home, rest)

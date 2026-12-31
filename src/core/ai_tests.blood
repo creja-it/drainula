@@ -104,3 +104,11 @@ test "a field given twice, or one too many, isn't an edit" {
     let one = "\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"a\",\"why\":\"w\""
     for more in ["\"op\":\"remove\"", "\"run\":\"rm\""] { assert read_ai_answer("{\"edits\":[{$one,$more}]}") is .Edits { edits, left, .. } && edits.is_empty() && left.len() == 1 }
 }
+
+test "the name of who the owner is stays here, however their home is spelled" {
+    let c = Config { look_folders: .Some(["/users/SAM/Developer"]), keep_folders: ["/Users/sam/x"], keep_programs: ["node /Users/sam/serve"] }
+    let text = ai_request(AiRequest { words: "hi", config: c.clone(), finds: [AiFind { kind: "running", name: "node /users/sam/x", bytes: 1 }] }, "/Users/sam/")
+    assert !fold(text).contains("sam") && text.contains("node ~/serve")
+    let j = judge_edits(c, [idea("look.folders", .Remove, "~/Developer"), idea("keep.programs", .Remove, "node ~/serve")], SAM)
+    assert [o.edit.values[0].clone() for o in j.offers] == ["/users/SAM/Developer", "node /Users/sam/serve"]
+}

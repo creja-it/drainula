@@ -8,7 +8,7 @@ pub struct Around {
     pub env: Vec<str>
     /// The git to start, as `find_git` said.
     pub git: str = "git"
-    /// Where disks that aren't of this Mac are mounted, as `Disk.far_folders` said at the start.
+    /// Where disks that aren't of this Mac are mounted, as `far_folders` said at the start.
     pub far: Vec<str>
     pub config: Config
     /// `keep.folders`, with the paths also as the disk spells them.
@@ -34,7 +34,7 @@ pub struct Around {
 /// What is known without asking any program.
 pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)
-    let far = Disk.far_folders()
+    let far = far_folders()
     let home = find_path(env, far, home_path) ?? home_path.clone()
     let looks: Vec<str> = []
     let warnings: Vec<str> = []
@@ -152,7 +152,7 @@ pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.
     if !a.ok && is_there("$db-wal") is .Some(open) && !open { a = ask_t3(env, "file:${uri_path(db)}?mode=ro&immutable=1") }
     if !a.ok { return .None }
     let .Some(paths) = read_t3_paths(a.out) else { return .None }
-    let far = Disk.far_folders()
+    let far = far_folders()
     let all: Vec<str> = []
     for p in paths { all.push(find_path(env, far, p) ?? p.clone()) }
     .Some(all)

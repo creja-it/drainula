@@ -85,7 +85,7 @@ pub fn close_queue(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers:
     if over { ready.release(workers) }
 }
 
-/// What each worker does, until the queue is closed and empty. `far` is what `Disk.far_folders` said.
+/// What each worker does, until the queue is closed and empty. `far` is what `far_folders` said.
 /// `told` is called with each size.
 pub fn work(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, far: Vec<str>, told: |Line| -> () from {}) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Disk } {
     let buffer = std.bytes.Bytes.zeroed(BUFFER)
@@ -187,9 +187,9 @@ priv fn done(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, 
 priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, far: Vec<str>, count: u64, id: str, path: str, mut buffer: std.bytes.Bytes) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let spot: Option<Spot> = if leads_far(path, far) { .None } else { Disk.look_up(path) }
     if spot is .Some(p) {
-        if !p.is_folder { return done(q, ready, workers, count, size_line(id, p.bytes, "")) }
+        if p.bytes is .Some(bytes) { return done(q, ready, workers, count, size_line(id, bytes, "")) }
         let gone = false
-        if Disk.read_folder(p.dev, Place { inode: p.inode, entries: std.u64.MAX }, mut buffer, mut gone) is .Some(f) {
+        if p.is_folder && Disk.read_folder(p.dev, Place { inode: p.inode }, mut buffer, mut gone) is .Some(f) {
             q.with { mut all => all.counts[count].dev = p.dev }
             return add_up(q, ready, workers, count, f)
         }
@@ -202,7 +202,7 @@ priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64,
 /// The size of one folder, or why it couldn't be measured. A partial size comes with its reason too.
 pub fn measure(env: Vec<str>, id: str, path: str) -> Line needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk } {
     let workers = worker_count()
-    let far = Disk.far_folders()
+    let far = far_folders()
     let q = std.sync.Mutex.new(Queue.new())
     let ready = std.sync.Semaphore.new(0)
     add_wish(q, ready, Wish { id: id.clone(), path: path.clone(), rank: 0 })

@@ -1,0 +1,65 @@
+namespace drainula
+
+/// An answer of `getattrlist` about a file called `path`, `len` bytes long.
+priv fn spot(path: str, file: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.zeroed(1200)
+    b.put_u32_le(0, (56 + path.len() + 1).to_u32())
+    b.put_u32_le(4, 0x8A00000A)
+    b.put_u32_le(16, file)
+    b.put_u32_le(24, 7)
+    b.put_u32_le(28, 1)
+    b.put_u32_le(32, 9)
+    b.put_u32_le(40, 16)
+    b.put_u32_le(44, (path.len() + 1).to_u32())
+    b.put_u32_le(48, 4096)
+    for i in 0..path.len() { b.set(56 + i, path.byte(i)) }
+    b
+}
+
+test "where a path leads, as far as macOS answered" {
+    assert read_spot(spot("/a/b", 4).view_of()) == .Some(Spot { path: "/a/b", dev: 7, inode: 9, is_folder: false, bytes: .Some(4096) })
+    // A size nobody told isn't nothing.
+    assert read_spot(spot("/a/b", 0).view_of()) is .Some(s) && s.bytes is .None
+    // The answer ends before the path does: what comes after it is left over from before.
+    let short = spot("/a/b", 4)
+    short.put_u32_le(0, 58)
+    assert read_spot(short.view_of()) is .None
+    let long = spot("/a/b", 4)
+    long.put_u32_le(0, 5000)
+    long.put_u32_le(44, 3000)
+    assert read_spot(long.view_of()) is .None
+}
+
+@target(os: "macos")
+test "a path is followed as macOS does" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("drainula")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.make_dir_all("$root/net/deep/er")?
+        std.sys.Fs.make_dir_all("$root/here/x")?
+        std.sys.Fs.symlink("$root/net/deep/er", "$root/here/link")?
+        std.sys.Fs.symlink("../net/deep", "$root/here/up")?
+        std.sys.Fs.symlink("$root/here/round", "$root/here/round")?
+        std.sys.Fs.make_dir_all("$root/net/side")?
+        std.sys.Fs.symlink("$root/net/side", "$root/here/side")?
+        let far: Vec<str> = ["$root/net/deep"]
+        // After a link, `..` is the folder around where it leads: `here/side/../deep` is `net/deep`.
+        for p in ["net/deep", "here/../net/deep/x", "here/x/../../net//deep/", "here/./up", "here/link", "here/side/../deep", "NET/Deep"] { assert leads_far("$root/$p", far) }
+        for p in ["net", "here/x", "net/deeper", "here/round", "here/none/../x", "here/side", "here/side/deep"] { assert !leads_far("$root/$p", far) }
+        assert !leads_far("$root/net/deep", [])
+    }
+}
+
+test "a folder is read to its end, whatever comes before" {
+    let f = Folder {}
+    // One file that couldn't be read, and one more in another short answer.
+    for (inode, common) in [(10u64, FINE + 0x20000000), (11u64, FINE)] {
+        let b = std.bytes.Bytes.new()
+        entry(mut b, common, DEV, 1, inode, 1, 4096)
+        assert goes_on(1, b.view_of(), DEV, mut f)
+    }
+    assert f.partial && f.bytes == 4096 && !goes_on(0, [], DEV, mut f)
+    let g = Folder {}
+    assert !goes_on(-1, [], DEV, mut g) && g.partial
+}

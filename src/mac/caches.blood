@@ -79,6 +79,6 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
 
 /// Free and total bytes of the disk the home is on.
 pub fn disk_of(env: Vec<str>, home: str) -> Option<(u64, u64)> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(home, Disk.far_folders()) { return Disk.space(home) }
+    if !leads_far(home, far_folders()) { return Disk.space(home) }
     read_df(ask(env, "/", "df", ["-kP", home.clone()], 10).out)
 }

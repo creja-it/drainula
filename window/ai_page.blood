@@ -55,7 +55,7 @@ pub fn by_words(s: State, mut v: ui.View<Msg>) {
                 .NotSaved { why } => not_saved(s, why, mut v)
                 .Saved | .Undoing => saved(s, mut v)
                 .Undone => {
-                    stamped(mut v, "UNDONE", "The settings are as they were before.", "")
+                    stamped(mut v, "UNDONE", if s.ai.aside.is_empty() { "The settings are as they were before." } else { "The rest is as it was before." }, std.text.join(s.ai.aside, " "))
                     way_out(mut v) { mut v => button(mut v, "finish", "Done", .Plain, .Ai(.Finish)) }
                 }
             }

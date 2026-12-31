@@ -53,12 +53,10 @@ test "what loosens starts off, and only what is on is accepted, all in one go" {
     assert [r.on for r in s.ai.rows] == [true, false]
     assert s.errands.is_empty()
     s.ai_change(.Accept)
-    assert s.ai.step is .Checking
-    read_as(mut s, kept_now("\"*-routine-*\"", 120))
     assert s.ai.step is .Saving && s.errands.len() == 1
     let args = s.next_errand() ?? []
     assert args == ["config", "apply", "-", "--json"]
-    assert s.busy is .Some(e) && e.input() == "[{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\"}]"
+    assert s.busy is .Some(e) && e.input() == "{\"seen\":{\"keep.folders\":[\"*-routine-*\"]},\"edits\":[{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\"}]}"
 }
 
 test "a new place to look in starts on, and says what it means" {
@@ -74,10 +72,29 @@ test "nothing can come of an answer but edits: no clean, and no tick" {
     assert s.ai.step is .Review && s.errands.is_empty() && !s.now.finds[s.index_of("w3") ?? 99].ticked && s.drain.items.is_empty()
 }
 
+priv const REFUSED: str = "{\"ok\":false,\"error\":\"the settings changed meanwhile\"}"
+
+test "a reading that was already out when Accept was pressed is no proof that nothing changed" {
+    let s = answered("{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"240\",\"why\":\"\"}")
+    s.errands.push(.Settings)
+    let _ = s.next_errand()
+    s.ai_change(.Accept)
+    // It read 120, and then somebody wrote 480.
+    s.errand_ended(0, kept_now("\"*-routine-*\"", 120), "")
+    assert s.ai.step is .Saving
+    let _ = s.next_errand()
+    assert s.busy is .Some(e) && e.input().contains("\"seen\":{\"wait.worktree_minutes\":120}")
+    s.errand_ended(1, REFUSED, "")
+    assert s.ai.step is .Checking
+    read_as(mut s, kept_now("\"*-routine-*\"", 480))
+    assert s.ai.step is .Review && s.ai.shifted && s.errands.is_empty() && s.ai.rows[0].offer.loosens && !s.ai.rows[0].on
+}
+
 test "settings that changed meanwhile are judged again, and have to be accepted again" {
     let s = answered("$ACME,$HOUR")
     s.ai_change(.Switch(1))
     s.ai_change(.Accept)
+    let _ = answer(mut s, 1, REFUSED, "")
     // Somebody else made the same change, and another one.
     read_as(mut s, kept_now("\"*-routine-*\",\"*acme*\"", 30))
     assert s.ai.step is .Review && s.ai.shifted && s.errands.is_empty()
@@ -85,7 +102,6 @@ test "settings that changed meanwhile are judged again, and have to be accepted 
     // It was allowed to protect less. Now it protects more, and starts as such.
     assert !s.ai.rows[0].offer.loosens && s.ai.rows[0].on
     s.ai_change(.Accept)
-    read_as(mut s, kept_now("\"*-routine-*\",\"*acme*\"", 30))
     assert s.ai.step is .Saving
 }
 
@@ -93,6 +109,7 @@ test "a switch that would now protect less goes off by itself" {
     let s = answered("{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"240\",\"why\":\"\"}")
     assert s.ai.rows[0].on
     s.ai_change(.Accept)
+    let _ = answer(mut s, 1, REFUSED, "")
     read_as(mut s, kept_now("", 480))
     assert s.ai.step is .Review && s.ai.rows[0].offer.loosens && !s.ai.rows[0].on
 }
@@ -102,34 +119,65 @@ priv const CHANGED: str = "{\"ok\":true,\"file\":\"/c\",\"changes\":[{\"key\":\"
 test "what was saved is told as it was saved, and undone exactly" {
     let s = answered(ACME)
     s.ai_change(.Accept)
-    read_as(mut s, kept_now("\"*-routine-*\"", 120))
     let _ = answer(mut s, 0, CHANGED, "")
     assert s.ai.step is .Saved && s.stale
     assert moved_words(s.ai.moved, "") == ["Always keep folders like *acme*", "Stop keeping the folder old", "Leave worktrees alone for 1 hour, not 2 hours"]
-    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    let after = kept_now("\"b\",\"*acme*\"", 60)
+    read_as(mut s, after)
     s.ai_change(.Undo)
+    read_as(mut s, after)
     let _ = s.next_errand()
-    assert s.busy is .Some(e) && e.input() == "[{\"key\":\"keep.folders\",\"op\":\"remove\",\"value\":\"*acme*\"},{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"old\"},{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"120\"}]"
+    assert s.busy is .Some(e) && e.input() == "{\"seen\":{\"keep.folders\":[\"b\",\"*acme*\"],\"wait.worktree_minutes\":60},\"edits\":[{\"key\":\"keep.folders\",\"op\":\"remove\",\"value\":\"*acme*\"},{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"old\"},{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"120\"}]}"
     s.errand_ended(1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
     assert s.ai.step is .Saved && s.ai.stuck == "can't write /c"
     s.errands = []
     s.ai_change(.Undo)
+    read_as(mut s, after)
     let _ = answer(mut s, 0, "{\"ok\":true,\"changes\":[]}", "")
     assert s.ai.step is .Undone
     s.ai_change(.Finish)
     assert s.ai.step is .Tell && s.ai.words.is_empty() && s.ai.agents.len() == 2
 }
 
+/// Saved as in `CHANGED`, and Undo pressed when the settings are already `now`.
+priv fn undone_on(now: str) -> State {
+    let s = answered(ACME)
+    s.ai_change(.Accept)
+    let _ = answer(mut s, 0, CHANGED, "")
+    s.errands = []
+    s.ai_change(.Undo)
+    read_as(mut s, now)
+    s
+}
+
+test "undoing leaves alone what was changed by hand since" {
+    // Another wait was chosen, and one of the folders is already as it was.
+    let s = undone_on(kept_now("\"b\",\"old\",\"*acme*\",\"mine\"", 480))
+    let _ = s.next_errand()
+    assert s.busy is .Some(e) && e.input().ends_with("\"edits\":[{\"key\":\"keep.folders\",\"op\":\"remove\",\"value\":\"*acme*\"}]}")
+    s.errand_ended(0, "{\"ok\":true,\"changes\":[]}", "")
+    assert s.ai.step is .Undone && s.ai.aside == ["Worktrees are still left alone for 8 hours: you chose that after."]
+    // Nothing is left to undo but that wait.
+    s = undone_on(kept_now("\"b\",\"old\"", 480))
+    assert s.ai.step is .Saved && s.ai.stuck.contains("8 hours") && s.errands.is_empty()
+    // Somebody undid it all by hand.
+    assert undone_on(kept_now("\"b\",\"old\"", 120)).ai.step is .Undone
+    // It changed between the reading and the saving.
+    s = undone_on(kept_now("\"b\",\"*acme*\"", 60))
+    let _ = answer(mut s, 1, REFUSED, "")
+    assert s.ai.step is .Saved && s.ai.stuck.contains("Undo it again")
+}
+
 test "what couldn't be saved is still there to be tried again" {
     let s = answered(ACME)
     s.ai_change(.Accept)
-    read_as(mut s, kept_now("\"*-routine-*\"", 120))
     let _ = answer(mut s, 1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
     assert s.ai.step == AiStep.NotSaved { why: "can't write /c" }
     s.errands = []
     s.ai_change(.Accept)
-    assert s.ai.step is .Checking && s.errands.len() == 1
-    // The settings themselves can't be read now.
+    assert s.ai.step is .Saving && s.errands.len() == 1
+    // It changed, and now it can't be read either.
+    let _ = answer(mut s, 1, REFUSED, "")
     let _ = answer(mut s, 1, "", "no")
     assert s.ai.step is .NotSaved { .. }
 }

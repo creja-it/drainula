@@ -22,9 +22,10 @@ pub fn AgentKind.program(k: AgentKind) -> str { match k { .Claude => "claude", .
     Failed { how: Trouble, said: str }
     /// The rows to accept. With none, there was nothing to change.
     Review
-    /// Accepted: the settings are read once more, in case they changed meanwhile.
-    Checking
+    /// Accepted, and handed to `config apply` with the settings the rows were judged on.
     Saving
+    /// It refused because they changed meanwhile: they're being read again.
+    Checking
     Saved
     /// Nothing was changed, and why.
     NotSaved { why: str }
@@ -61,6 +62,8 @@ pub struct Ai {
     /// The rows aren't those that were accepted any more.
     shifted: bool = false
     moved: Vec<Moved> = []
+    /// What wasn't undone, since it was changed again after.
+    aside: Vec<str> = []
     /// Why the last change couldn't be undone.
     stuck: str = ""
 }
@@ -138,15 +141,18 @@ pub fn State.ai_change(mut s: State, msg: AiMsg) {
         .Back => if s.ai.step is .Asked { .. } | .Failed { .. } | .Review | .NotSaved { .. } { s.ai.step = .Tell }
         .Switch(i) => if s.ai.step is .Review && i < s.ai.rows.len() { s.ai.rows[i].on = !s.ai.rows[i].on }
         .Accept => if s.ai.step is .Review | .NotSaved { .. } && s.ai.ticked() > 0 {
-            s.ai.step = .Checking
+            // After a change that couldn't be saved the settings may be others already.
+            if s.judged_otherwise() { s.ai.step = .Review; return }
             s.ai.shifted = false
-            // Not `read_again`: one that is already out may have read the file before it changed.
-            s.errands.push(.Settings)
+            s.ai.step = .Saving
+            s.apply([r.offer.edit.clone() for r in s.ai.rows if r.on])
         }
         .Undo => if s.ai.step is .Saved && !s.ai.moved.is_empty() {
             s.ai.step = .Undoing
             s.ai.stuck = ""
-            s.errands.push(.Apply { edits: drainula.write_edits(undoing(s.ai.moved)) })
+            s.ai.aside = []
+            // What is still as it was left is known only by reading it.
+            s.errands.push(.Settings)
         }
         .Finish => if s.ai.step is .Review | .Saved | .Undone { s.ai = Ai { sought: true, agents: s.ai.agents.clone(), chosen: s.ai.chosen } }
     }
@@ -221,19 +227,46 @@ priv fn State.judge(mut s: State) {
     s.ai.same = judged.same
 }
 
-/// The settings were read, or couldn't be.
-pub fn State.ai_settings_read(mut s: State, well: bool) {
-    let checking = s.ai.step is .Checking
-    if !(checking || s.ai.step is .Review) { return }
-    if !well { if checking { s.ai.step = .NotSaved { why: "The settings couldn't be read again." } }; return }
+/// Judges again, and says whether the rows are others now.
+priv fn State.judged_otherwise(mut s: State) -> bool {
     let before = [r.offer.clone() for r in s.ai.rows]
     s.judge()
     let same = [r.offer.clone() for r in s.ai.rows] == before
     if !same { s.ai.shifted = true }
-    if !checking { return }
-    if !same { s.ai.step = .Review; return }
-    s.ai.step = .Saving
-    s.errands.push(.Apply { edits: drainula.write_edits([r.offer.edit.clone() for r in s.ai.rows if r.on]) })
+    !same
+}
+
+/// Hands `edits` over, to be done only on the settings as they're known here. Nothing read before, and nothing
+/// changed after, can come in between: `config apply` looks at the file itself.
+priv fn State.apply(mut s: State, edits: Vec<drainula.Edit>) {
+    if s.settings is .Some(known) { s.errands.push(.Apply { edits: drainula.write_changes(edits, as_config(known)) }) }
+}
+
+/// The settings were read, or couldn't be.
+pub fn State.ai_settings_read(mut s: State, well: bool) {
+    match s.ai.step {
+        .Review => if well { let _ = s.judged_otherwise() }
+        .Checking => {
+            if !well { s.ai.step = .NotSaved { why: "The settings changed meanwhile, and couldn't be read again." }; return }
+            let _ = s.judged_otherwise()
+            // Also when the rows are the same: what was agreed to was on other settings.
+            s.ai.shifted = true
+            s.ai.step = .Review
+        }
+        .Undoing => if !well { s.ai.step = .Saved; s.ai.stuck = "The settings couldn't be read again." } else { s.take_back() }
+        _ => {}
+    }
+}
+
+priv fn State.take_back(mut s: State) {
+    let .Some(known) = s.settings else { return }
+    if s.errands.find_index({ e => e is .Apply { .. } }) is .Some(_) { return }
+    let now = as_config(known)
+    let edits = undoing(s.ai.moved, now)
+    s.ai.aside = [aside_words(m.key, now.values(m.key)[0]) for m in s.ai.moved if chosen_since(m, now)]
+    if !edits.is_empty() { s.apply(edits) }
+    else if s.ai.aside.is_empty() { s.ai.step = .Undone }
+    else { s.ai.step = .Saved; s.ai.stuck = std.text.join(s.ai.aside, " ") }
 }
 
 /// `config apply` is over: all of it was saved, or nothing.
@@ -247,7 +280,8 @@ pub fn State.ai_applied(mut s: State, code: i64, printed: str, why: str) {
         for k in KEYS { s.touched.push(k.clone()) }
         if !undoing { s.ai.moved = read_moved(printed) }
         s.ai.step = if undoing { .Undone } else { .Saved }
-    } else if undoing { s.ai.step = .Saved; s.ai.stuck = reason } else { s.ai.step = .NotSaved { why: reason } }
+    } else if undoing { s.ai.step = .Saved; s.ai.stuck = if reason == drainula.CHANGED_MEANWHILE { "The settings changed meanwhile. Undo it again." } else { reason } }
+    else { s.ai.step = if reason == drainula.CHANGED_MEANWHILE { .Checking } else { .NotSaved { why: reason } } }
     s.errands.push(.Settings)
 }
 
@@ -271,15 +305,22 @@ priv fn values_of(v: std.json.Value, name: str) -> Vec<str> {
     out
 }
 
-/// What takes back exactly what changed, and nothing somebody else changed since.
-pub fn undoing(moved: Vec<Moved>) -> Vec<drainula.Edit> {
+/// What takes back what changed, as far as `now` still has it so: what somebody changed since is theirs.
+pub fn undoing(moved: Vec<Moved>, now: drainula.Config) -> Vec<drainula.Edit> {
     let all: Vec<drainula.Edit> = []
     for m in moved {
-        if is_wait(m.key) { if !m.went.is_empty() { all.push(drainula.Edit { key: m.key.clone(), op: .Set, values: m.went.clone() }) }; continue }
-        for x in m.came { all.push(drainula.Edit { key: m.key.clone(), op: .Remove, values: [x.clone()] }) }
-        for x in m.went { all.push(drainula.Edit { key: m.key.clone(), op: .Add, values: [x.clone()] }) }
+        let have = now.values(m.key)
+        if is_wait(m.key) { if have == m.came && have != m.went { all.push(drainula.Edit { key: m.key.clone(), op: .Set, values: m.went.clone() }) }; continue }
+        for x in m.came { if have.contains(x) { all.push(drainula.Edit { key: m.key.clone(), op: .Remove, values: [x.clone()] }) } }
+        for x in m.went { if !have.contains(x) { all.push(drainula.Edit { key: m.key.clone(), op: .Add, values: [x.clone()] }) } }
     }
     all
+}
+
+/// A wait that is neither what it became nor what it was: somebody chose it after.
+priv fn chosen_since(m: Moved, now: drainula.Config) -> bool {
+    let have = now.values(m.key)
+    is_wait(m.key) && have != m.came && have != m.went
 }
 
 pub fn is_wait(key: str) -> bool { key.starts_with("wait.") }
@@ -299,6 +340,12 @@ pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) ->
         "wait.worktree_minutes" => "Leave worktrees alone for ${minutes_text(n)}, not ${minutes_text(was.to_i64())}"
         _ => "Leave programs alone for ${hours_text(n)}, not ${hours_text(was.to_i64())}"
     }
+}
+
+/// A wait that Undo leaves alone.
+pub fn aside_words(key: str, value: str) -> str {
+    let n = std.num.parse_i64(value) ?? 0
+    if key == WAITS[0] { "Worktrees are still left alone for ${minutes_text(n)}: you chose that after." } else { "Programs are still left alone for ${hours_text(n)}: you chose that after." }
 }
 
 /// What was left out, said like the rest. A wait that doesn't fit has no sentence of its own, nor has what isn't a setting.

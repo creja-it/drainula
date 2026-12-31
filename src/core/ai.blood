@@ -263,13 +263,8 @@ priv const AI_VALUE: u64 = 300
 /// One edit for each value, a list that is set whole being what comes in and what goes out of it. Values
 /// were told the short way: those in the configuration are given back as they're written there.
 priv fn single_edits(now: Config, e: Edit, home: str) -> Vec<Edit> {
-    let have: Vec<str> = match e.key {
-        "look.folders" => now.look_folders ?? []
-        "keep.folders" => now.keep_folders.clone()
-        "keep.programs" => now.keep_programs.clone()
-        "keep.caches" => now.keep_caches.clone()
-        _ => return [e.clone()]
-    }
+    if !is_one_of(e.key, ["look.folders", "keep.folders", "keep.programs", "keep.caches"]) { return [e.clone()] }
+    let have = now.values(e.key)
     let values: Vec<str> = []
     for v in e.values {
         let written = v.clone()
@@ -280,6 +275,19 @@ priv fn single_edits(now: Config, e: Edit, home: str) -> Vec<Edit> {
     for v in values { all.push(Edit { key: e.key.clone(), op: if e.op is .Remove { .Remove } else { .Add }, values: [v.clone()] }) }
     if e.op is .Set { for h in have { if !values.contains(h) { all.push(Edit { key: e.key.clone(), op: .Remove, values: [h.clone()] }) } } }
     all
+}
+
+/// What `key` is now, a number being its only value.
+pub fn Config.values(c: Config, key: str) -> Vec<str> {
+    match key {
+        "look.folders" => (c.look_folders ?? []).clone()
+        "keep.folders" => c.keep_folders.clone()
+        "keep.programs" => c.keep_programs.clone()
+        "keep.caches" => c.keep_caches.clone()
+        "wait.worktree_minutes" => ["${c.worktree_minutes}"]
+        "wait.program_hours" => ["${c.program_hours}"]
+        _ => []
+    }
 }
 
 /// The configuration as a file with nothing else in it.
@@ -298,12 +306,14 @@ priv fn edit_text(e: Edit) -> str { printable("${e.op.word()} ${e.key} ${std.tex
 
 priv fn without_key(msg: str, key: str) -> str { if msg.starts_with("$key: ") { msg[key.len() + 2..msg.len()].clone() } else { msg.clone() } }
 
-/// As `read_edits` reads them.
-pub fn write_edits(edits: Vec<Edit>) -> str {
+/// As `read_changes` reads them, to be done only if what they change is still as in `now`.
+pub fn write_changes(edits: Vec<Edit>, now: Config) -> str {
     let all: Vec<str> = []
+    let seen: Vec<str> = []
+    for k in all_keys() { if edits.find_index({ e => e.key == k.name }) is .Some(_) { seen.push("\"${k.name}\":${shown_value(now, k.name, [])}") } }
     for e in edits {
         let value = if e.values.len() == 1 { std.json.encode(e.values[0]) } else { std.json.encode(e.values) }
         all.push("{\"key\":${std.json.encode(e.key)},\"op\":\"${e.op.word()}\",\"value\":$value}")
     }
-    "[${std.text.join(all, ",")}]"
+    "{\"seen\":{${std.text.join(seen, ",")}},\"edits\":[${std.text.join(all, ",")}]}"
 }

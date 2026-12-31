@@ -97,7 +97,24 @@ test "a list that is set whole becomes one change for each value" {
 
 test "the offers are written as config apply reads them" {
     let edits: Vec<Edit> = [Edit { key: "keep.folders", op: .Add, values: ["a \"b\""] }, Edit { key: "keep.programs", op: .Remove, values: ["x", "y"] }]
-    assert read_edits(write_edits(edits))? == edits
+    let c = Config { keep_folders: ["é \"b\""] }
+    let back = read_changes(write_changes(edits, c))?
+    assert back.edits == edits && [s.key.clone() for s in back.seen] == ["keep.folders", "keep.programs"]
+    check_seen(c, back.seen, [])?
+}
+
+test "nothing is done on settings that aren't those that were seen" {
+    let was = Config {}
+    for (e, now) in [
+        (edit("wait.worktree_minutes", .Set, "240"), Config { worktree_minutes: 480 }), (edit("keep.folders", .Add, "a"), Config { keep_folders: ["b"] })
+        (edit("look.folders", .Add, "~/a"), Config { look_folders: .Some(["~/b"]) }),
+    ] {
+        let seen = read_changes(write_changes([e.clone()], was))?.seen
+        check_seen(was, seen, [])?
+        assert try { check_seen(now, seen, [])?; "done" } catch { ConfigError { msg } => msg } == CHANGED_MEANWHILE
+    }
+    // Another setting is no reason to refuse.
+    check_seen(Config { program_hours: 9 }, read_changes(write_changes([edit("keep.folders", .Add, "a")], was))?.seen, [])?
 }
 
 test "a field given twice, or one too many, isn't an edit" {

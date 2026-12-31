@@ -69,10 +69,10 @@ test "all or none" {
 }
 
 test "edits as JSON" {
-    assert read_edits("{\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"*-x\"}")? == [edit("keep.folders", .Add, "*-x")]
-    assert read_edits("[{\"key\":\"wait.program_hours\",\"op\":\"set\",\"value\":8},{\"op\":\"set\",\"key\":\"keep.folders\",\"value\":[\"a\",\"b\"]}]")? == [edit("wait.program_hours", .Set, "8"), Edit { key: "keep.folders", op: .Set, values: ["a", "b"] }]
+    assert read_changes("{\"key\": \"keep.folders\", \"op\": \"add\", \"value\": \"*-x\"}")?.edits == [edit("keep.folders", .Add, "*-x")]
+    assert read_changes("[{\"key\":\"wait.program_hours\",\"op\":\"set\",\"value\":8},{\"op\":\"set\",\"key\":\"keep.folders\",\"value\":[\"a\",\"b\"]}]")?.edits == [edit("wait.program_hours", .Set, "8"), Edit { key: "keep.folders", op: .Set, values: ["a", "b"] }]
     for bad in ["", "1", "[1]", "{}", "{\"key\":\"a\",\"op\":\"add\"}", "{\"key\":\"a\",\"op\":\"drop\",\"value\":\"x\"}", "{\"key\":\"a\",\"op\":\"add\",\"value\":null}", "{\"key\":\"a\",\"op\":\"add\",\"value\":\"x\",\"y\":1}", "{\"key\":\"a\",\"key\":\"a\",\"op\":\"add\",\"value\":\"x\"}"] {
-        assert (try { let _ = read_edits(bad)?; "" } catch { ConfigError { msg } => msg }) != ""
+        assert (try { let _ = read_changes(bad)?; "" } catch { ConfigError { msg } => msg }) != ""
     }
     assert typed_values("[\"a\", \"b\"]")? == ["a", "b"] && typed_values("[abc]*")? == ["[abc]*"]
 }

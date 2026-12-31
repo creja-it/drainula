@@ -18,6 +18,12 @@ pub fn at_home(place: str, home: str) -> str {
     if !home.is_empty() && place.starts_with(home) && (place.len() == home.len() || place.byte(home.len()) == '/') { "~${place[home.len()..place.len()]}" } else { place.clone() }
 }
 
+/// A reason that ends with a place, as "Another worktree is inside it: /Users/sam/x".
+pub fn why_at_home(why: str, home: str) -> str {
+    let at = why.find(": /") ?? return why.clone()
+    "${why[0..at + 2]}${at_home(why[at + 2..why.len()].clone(), home)}"
+}
+
 pub fn hours_text(hours: i64) -> str { if hours >= 48 && hours % 24 == 0 { "${hours / 24} days" } else if hours == 1 { "1 hour" } else { "$hours hours" } }
 
 pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(minutes / 60) } else { "$minutes min" } }

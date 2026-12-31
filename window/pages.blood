@@ -388,7 +388,7 @@ priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
 priv fn told_in_row(s: State, f: Find, wide: u64) -> Vec<str> {
     // Where they're all together, each says what it is.
     let first = if s.looking() && !s.again || part_of(f) is .Old { "${verdict_text(f.verdict)} · " } else { "" }
-    if !(f.verdict is .Look) { return ["$first${f.why}"] }
+    if !(f.verdict is .Look) { return ["$first${why_at_home(f.why, s.home)}"] }
     let all = reasons(f.why)
     if all.is_empty() { all.push("It didn't say why") }
     all[0] = "$first${all[0]}"

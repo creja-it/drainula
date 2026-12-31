@@ -588,7 +588,7 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
             "gone" => {
                 gone = true
                 if line.bytes > 0 { s.drain.items[at].bytes = line.bytes; s.drain.items[at].known = true; s.drain.items[at].least = false }
-                if !line.why.is_empty() { notes.push(line.why.clone()) }
+                if !line.why.is_empty() { notes.push(why_at_home(line.why, s.home)) }
             }
             "started" => begun = true
             "partly" => { partly = true; s.drain.items[at].came = line.bytes }

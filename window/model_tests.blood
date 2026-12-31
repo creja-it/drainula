@@ -551,6 +551,8 @@ test "a history that can't be read isn't an empty one" {
 test "words and numbers" {
     assert short("è già finito", 9) == "è gi…nito" && short("abc", 9) == "abc"
     assert at_home("/Users/sam/x", "/Users/sam") == "~/x" && at_home("/Users/samuel", "/Users/sam") == "/Users/samuel"
+    assert why_at_home("Another worktree is inside it: /Users/sam/a: /b", "/Users/sam") == "Another worktree is inside it: ~/a: /b"
+    assert why_at_home("It's on: you may be using it", "/Users/sam") == "It's on: you may be using it"
     assert minutes_text(45) == "45 min" && minutes_text(60) == "1 hour" && minutes_text(2880) == "2 days"
     assert last_line("one\ntwo\n\n") == "two"
 }

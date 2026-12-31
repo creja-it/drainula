@@ -421,6 +421,30 @@ def restoring():
     h.age(p["same"])
     h.expect(h.clean(f"worktree:{p['same']}", code=0), f"worktree:{p['same']}", "gone")
 
+    # A repository may keep its large files elsewhere, and asking for them needs a network: the filter
+    # that would is one that fails here, and making a worktree again must not run it. Its pointer is
+    # all there is to put back.
+    asked = f"{h.root}/asked"
+    lfs = write(f"{h.root}/lfs", f"#!/bin/bash\ntouch '{asked}'\nexit 1\n")
+    os.chmod(lfs, 0o755)
+    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 3\n"
+    write(f"{api}/.gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+    write(f"{api}/media.bin", pointer)
+    h.git(api, "add", "-A")
+    h.git(api, "commit", "-qm", "a large file kept elsewhere")
+    h.git(api, "push", "-q", "origin", "main")
+    h.git(api, "fetch", "-q")
+    kept_elsewhere = h.tree("pointer")
+    h.age(kept_elsewhere)
+    at = h.git(kept_elsewhere, "rev-parse", "HEAD")
+    h.expect(h.clean(f"worktree:{kept_elsewhere}", code=0), f"worktree:{kept_elsewhere}", "gone")
+    for k in ("clean", "smudge", "process"):
+        h.git(api, "config", f"filter.lfs.{k}", lfs)
+    h.git(api, "config", "filter.lfs.required", "true")
+    restore(max(r["n"] for r in h.records() if r["id"] == f"worktree:{kept_elsewhere}"), 0, "", branch="pointer", commit=at)
+    check(read(f"{kept_elsewhere}/media.bin") == pointer, "a large file kept elsewhere comes back as its pointer")
+    check(not there(asked), "and nothing went looking for it")
+
 
 # ---- caches --------------------------------------------------------------------------------------
 def disk(h, name, mount=None):
@@ -918,6 +942,16 @@ def moments():
     check(not there(f"{api}/.git/worktrees/env-late/HEAD.lock") and there(f"{p['stale']}/a.txt"), "git's lock is given back, and only by who took it")
     check(h.records() == [], "and none of them is in the history")
 
+    # A rehearsal measures and then judges again, as clean does: what comes between the two is what it
+    # says, and what it never does is take the lock or write the history.
+    p["rehearse-late"] = h.tree("rehearse-late")
+    h.age(p["rehearse-late"])
+    h.hook("judge-rehearse-late", f"echo SECRET > '{p['rehearse-late']}/.env.local'; touch -t 202601010000 '{p['rehearse-late']}'", turn=2)
+    h.expect(h.clean(W("after"), "--dry-run", code=0), W("after"), "would")
+    h.expect(h.clean(W("rehearse-late"), "--dry-run", code=1), W("rehearse-late"), "refused", "Look first: Git ignores .env.local")
+    check(there(f"{p['rehearse-late']}/a.txt") and read(f"{p['rehearse-late']}/.env.local") == "SECRET\n", "what came between the judgements of a rehearsal is still there")
+    check(not there(f"{api}/.git/worktrees/rehearse-late/HEAD.lock") and not there(f"{api}/.git/worktrees/after/HEAD.lock") and h.records() == [], "and a rehearsal takes no lock and writes no history")
+
     # Somebody else's commit, and generated files that would be put back over it.
     mine = f"rm '{api}/.git/worktrees/move-gen/HEAD.lock' && cd '{p['move-gen']}' && {GIT} commit -qm mine --allow-empty"
     h.hook("ref-api", mine)
@@ -1227,6 +1261,61 @@ def nested():
     check(read(f"{late}/work.txt") == read(f"{p['late-disk']}/build/disk/three.jpg") == "mine\n", "nor is what came at the last moment touched")
 
 
+# ---- what can't be read, and a removal whose end nobody can tell ---------------------------------
+def unreadable():
+    h = Home("unreadable")
+    api = h.repository()
+    p = {n: h.tree(n) for n in ("sealed", "empty", "went-blur", "entry-blur", "path-blur")}
+    W = lambda n: f"worktree:{p[n]}"
+    # A folder nobody can read: git says nothing of what is in it, and a worktree of another repository
+    # may be there. One that is only empty is another thing.
+    os.makedirs(f"{p['sealed']}/closed")
+    os.makedirs(f"{p['empty']}/nothing")
+    h.age(*p.values())
+    at_start = h.git(api, "rev-parse", "HEAD")
+
+    os.chmod(f"{p['sealed']}/closed", 0)
+    before = h.picture()
+    for how in (["--dry-run"], []):
+        ends = h.clean(W("sealed"), *how, code=1, where=f"a folder that can't be read {how}")
+        h.expect(ends, W("sealed"), "refused", "couldn't be read")
+    same(before, h.picture(), "a folder that can't be read")
+    check(there(f"{p['sealed']}/a.txt"), "a worktree with a folder that can't be read is still there")
+    check(h.records() == [], "and nothing about it is in the history")
+    os.chmod(f"{p['sealed']}/closed", 0o755)
+    # Only empty is read, and goes with the rest of it.
+    h.expect(h.clean(W("empty"), code=0), W("empty"), "gone")
+    # A cache may be one file, as a version is: nothing is inside a file, and it can still go.
+    versions = f"{h.home}/.local/share/claude/versions"
+    for v in ("2.1.8", "2.1.9"):
+        write(f"{versions}/{v}", f"{v}\n")
+    older = f"cache:claude-versions:{versions}/2.1.8"
+    h.expect(h.clean(*h.seen(older), code=0), older, "gone")
+    check(not there(f"{versions}/2.1.8") and there(f"{versions}/2.1.9"), "the older version went, and the newest stayed")
+
+    # After git is asked, the disk says nothing about the folder, or about git's own folder for it: what
+    # may have gone with it is the commits that only it names, so what keeps them stays.
+    h.hook("remove-went-blur", f"rm -rf '{p['went-blur']}'; rm -rf '{api}/.git/worktrees/went-blur'; chmod 0 '{h.trees}'")
+    h.expect(h.clean(W("went-blur"), code=1), W("went-blur"), "partly", "couldn't be told")
+    os.chmod(h.trees, 0o755)
+    h.hook("remove-entry-blur", f"chmod 0 '{api}/.git/worktrees'")
+    h.expect(h.clean(W("entry-blur"), code=1), W("entry-blur"), "partly", "couldn't be told")
+    os.chmod(f"{api}/.git/worktrees", 0o755)
+    h.hook("remove-path-blur", f"rm -rf '{p['path-blur']}'; chmod 0 '{api}/.git/worktrees'")
+    h.expect(h.clean(W("path-blur"), code=0), W("path-blur"), "gone", "couldn't be read")
+    os.chmod(f"{api}/.git/worktrees", 0o755)
+    for n in ("entry-blur", "path-blur"):
+        stray = f"{api}/.git/worktrees/{n}/HEAD.lock"
+        if there(stray):
+            os.remove(stray)
+    kept = {r["id"]: r for r in h.records()}
+    check(h.git(api, "for-each-ref", "refs/drainula") != "", "what may have gone keeps a reference")
+    for n in ("went-blur", "entry-blur", "path-blur"):
+        r = kept[W(n)]
+        check(r["kept_by"] in h.git(api, "for-each-ref", "refs/drainula") and h.git(api, "rev-parse", r["kept_by"]) == at_start, f"{n}: its commit is still kept: {r}")
+        check(r["state"] == ("gone" if n == "path-blur" else "partly"), f"{n}: the history says how it ended: {r['state']}")
+
+
 def scenario(f):
     try:
         f()
@@ -1235,7 +1324,7 @@ def scenario(f):
 
 
 began = time.time()
-threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, programs, interruptions, links, consent, moments, aftermath, titles, again, nested)]
+threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, programs, interruptions, links, consent, moments, aftermath, titles, again, nested, unreadable)]
 for t in threads:
     t.start()
 for t in threads:

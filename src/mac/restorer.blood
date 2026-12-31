@@ -16,17 +16,15 @@ pub struct Restored {
 
 priv fn refuse(msg: str) -> Restored fails { RestoreError } { fail RestoreError { msg: msg.clone() } }
 
-/// Hooks stay off: they're somebody's programs, and one that fails would look like a worktree that
-/// couldn't be made.
-priv const NO_HOOKS: [str; 2] = ["-c", "core.hooksPath=/dev/null"]
-
+/// As `clean` does, and for the same reasons: hooks are somebody's programs, and one that fails would
+/// look like a worktree that couldn't be made. The large file filter would download, which no network
+/// here allows: what a repository keeps elsewhere comes back as the pointer git has.
 priv fn add_worktree(env: Vec<str>, repository: str, args: [str]) -> Answer needs { std.sys.Process } {
     let all: Vec<str> = []
-    for x in NO_HOOKS { all.push(x.clone()) }
     all.push("worktree")
     all.push("add")
     for x in args { all.push(x.clone()) }
-    ask(env, repository, "git", all, 1800)
+    tell_git(env, repository, all, 1800)
 }
 
 priv fn has_ref(env: Vec<str>, r: Record, name: str) -> bool needs { std.sys.Process } { ask_git(env, r.repository, ["rev-parse", "--verify", "--quiet", name.clone()], 20).ok }

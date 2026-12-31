@@ -28,33 +28,57 @@ priv fn not_of_it(a: Around, folder: str, common: str) -> str needs { std.sys.Fs
 /// How many folders a task reads before it takes others.
 priv const A_FEW: u64 = 64
 
+/// Whether what is at `path` may hold a worktree of another repository, though it couldn't be read: a
+/// folder the disk won't open, or a question nobody answered. What isn't there any more, what isn't a
+/// folder, and what is longer than the disk can name hold nothing: no git could work there either.
+priv fn may_hold(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let kind = std.sys.Fs.stat(path)?.kind
+        // A link is followed by whoever lists it, so only a folder and a link are worth walking.
+        kind is .Dir || kind is .Symlink
+    } catch {
+        std.sys.IoError { kind, .. } => !(kind is .NotFound) && !(kind is .NotDir) && !(kind is .Other { code } && code == std.os.ENAMETOOLONG)
+    }
+}
+
 /// A worktree of any repository somewhere inside `folder`, going by its `.git` file; "" when there's
-/// none. It goes through all of it, so it's asked once, when all the rest is settled. A `.git` folder
-/// isn't a reason: packages are downloaded with one. What can't be read, or is deeper than a path can be
-/// written, isn't known, and no git could work there.
-pub fn worktree_within(a: Around, folder: str) -> str needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
+/// none, and `.Err` with the folder it couldn't read, since what is in that nobody knows. It goes
+/// through all of it, so it's asked once, when all the rest is settled. A `.git` folder isn't a reason:
+/// packages are downloaded with one.
+pub fn worktree_within(a: Around, folder: str) -> Result<str, str> needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, Disk } {
+    // A cache may be one file, as a version is, and nothing is inside a file.
+    if !may_hold(folder) { return .Ok("") }
     let level: Vec<str> = [folder.clone()]
+    let unknown = ""
     while !level.is_empty() {
         let now = std.mem.replace(mut level, [])
         let parts = std.tasks.for_n_bounded((now.len() + A_FEW - 1) / A_FEW, WIDTH) { k => {
             let buffer = std.bytes.Bytes.zeroed(BUFFER)
             let next: Vec<str> = []
             let found = ""
+            let shut = ""
             for i in k * A_FEW..std.num.min((k + 1) * A_FEW, now.len()) {
                 let gone = false
-                for e in Disk.list_names(now[i], mut buffer, mut gone) ?? [] {
+                let .Some(entries) = Disk.list_names(now[i], mut buffer, mut gone) else {
+                    // What isn't there any more has nothing inside it. What can't be read may have a
+                    // worktree of another repository in it.
+                    if !gone && shut.is_empty() && may_hold(now[i]) { shut = now[i].clone() }
+                    continue
+                }
+                for e in entries {
                     if e.is_folder && e.name != ".git" { next.push("${now[i]}/${e.name}") }
                     if e.name == ".git" && e.is_file && now[i] != folder && is_live_worktree(a, now[i]) { found = now[i].clone() }
                 }
             }
-            (next, found)
+            (next, found, shut)
         } }
-        for (next, found) in parts {
-            if !found.is_empty() { return found.clone() }
+        for (next, found, shut) in parts {
+            if !found.is_empty() { return .Ok(found.clone()) }
+            if unknown.is_empty() { unknown = shut.clone() }
             for f in next { level.push(f.clone()) }
         }
     }
-    ""
+    if unknown.is_empty() { .Ok("") } else { .Err(unknown) }
 }
 
 /// Whether git still knows a worktree by the `.git` file in `folder`; also when it can't be found out.
@@ -332,6 +356,13 @@ priv fn drop_commits(a: Around, t: Tree, r: Record) needs { std.sys.Process } {
 }
 
 priv const MOVED: str = "It moved to another commit just now"
+/// What is said after git was asked to remove it and the disk wouldn't say whether it went, or
+/// something still answers at its path: what keeps its commits stays, and `restore` says the rest.
+priv const UNSURE_WENT: str = "Git was asked to remove it, and whether it went couldn't be told: its commits are kept, and git worktree list says"
+priv const UNSURE_LISTED: str = "Whether git still lists it couldn't be told: its commits are kept, and git worktree list says"
+priv const LEFT_AT_PATH: str = "Git said it had removed it, and something is still at its path: its commits are kept, and git worktree list says"
+/// It went, and git's own folder for it couldn't be read, so whether git lists it yet is unknown.
+priv const LISTED_UNREAD: str = "It went, and whether git still lists it couldn't be read: git worktree prune in case it does"
 /// How many files one git command puts back.
 priv const HANDFUL: u64 = 100
 
@@ -380,8 +411,20 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
         // Half an hour: stopped halfway it would leave half a worktree.
         answer = tell_git(a.env, t.repository, ["worktree", "remove", "--", l.place.clone()], 1800)
         let there = is_there(l.place)
-        let known = !(is_there(t.dir) is .Some(yes) && !yes)
-        if there is .Some(yes) && !yes { return Ending { t: GONE.clone(), bytes: size, total: size, why: if known { "Git still lists it: git worktree prune" } else { "" } } }
+        let listed = is_there(t.dir)
+        let known = !(listed is .Some(yes) && !yes)
+        if there is .Some(yes) && !yes {
+            return Ending { t: GONE.clone(), bytes: size, total: size, why: if listed is .None { LISTED_UNREAD } else if known { "Git still lists it: git worktree prune" } else { "" } }
+        }
+        // A question that couldn't be answered is not a no: the folder may have gone with the commits
+        // that only it names, so nothing that keeps them is taken away.
+        if there is .None || listed is .None {
+            return Ending { t: PARTLY.clone(), total: size, why: if there is .None { UNSURE_WENT } else { UNSURE_LISTED } }
+        }
+        if answer.ok && answer.trouble.is_empty() && !answer.complaint.contains("failed to delete") {
+            // Git says it had removed it, and something answers at its path all the same.
+            return Ending { t: PARTLY.clone(), total: size, why: LEFT_AT_PATH }
+        }
         if !known || !answer.trouble.is_empty() || answer.complaint.contains("failed to delete") {
             // It asks first and removes afterwards, so from here on something may be missing.
             let left = measure(a.env, l.id, l.place).bytes
@@ -398,16 +441,17 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
 }
 
 /// Moves a worktree without a repository to the Trash: git can't say what is lost with it.
-pub fn trash_worktree(l: Line, r: Record, size: u64) -> Ending needs { std.sys.Fs } {
+pub fn trash_worktree(l: Line, r: Record, size: u64) -> Ending needs { std.sys.Fs, Disk } {
     let to = r.trash.clone()
-    try {
-        std.sys.Fs.make_dir_all(folder_of(to))?
-        // Moving over something would lose it. The Trash may not let itself be looked at, and the
-        // name has the time in it for that.
-        if std.sys.Fs.exists(to) ?? false { return failed("The Trash already has one with its name") }
-        std.sys.Fs.rename(l.place, to)?
-    } catch { std.sys.IoError { kind, .. } => return failed(if kind is .Other { code } && code == std.os.EXDEV { FAR_FROM_TRASH } else { "It couldn't be moved to the Trash" }) }
-    Ending { t: GONE.clone(), total: size, why: "It's in the Trash", trash: to }
+    try { std.sys.Fs.make_dir_all(folder_of(to))? } catch { std.sys.IoError { .. } => return failed("It couldn't be moved to the Trash") }
+    // The move itself says whether the name was taken: the Trash may not let itself be looked at,
+    // and between a look and a move another thing may take it.
+    match Disk.move_alone(l.place, to) {
+        .None => Ending { t: GONE.clone(), total: size, why: "It's in the Trash", trash: to },
+        .Some(.Taken) => failed("The Trash already has one with its name"),
+        .Some(.Far) => failed(FAR_FROM_TRASH),
+        .Some(.Refused) => failed("It couldn't be moved to the Trash")
+    }
 }
 
 pub fn trash_name(home: str, r: Record) -> str { "$home/.Trash/${last_name(r.place)} (Drainula ${r.at}-${r.n})" }

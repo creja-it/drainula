@@ -13,6 +13,19 @@ pub struct Spot {
     pub bytes: Option<u64>
 }
 
+/// Why a move from one name to another didn't happen.
+@derive(Copy, Eq, Show)
+pub enum MoveTrouble {
+    /// Something already stood where it had to go. It was left as it was, and so was the rest.
+    Taken
+    /// The two names are on different disks, and this is a move, not a copy.
+    Far
+    /// macOS refused, for a reason of its own.
+    Refused
+}
+
+/// Questions macOS answers by itself, without starting a program; and the one move it makes in a
+/// single step, over nothing.
 pub shareable service Disk {
     /// `.None` when there's nothing, or it can't be reached.
     fn look_up(path: str) -> Option<Spot>
@@ -26,6 +39,9 @@ pub shareable service Disk {
     fn mounts() -> Option<Vec<Mount>>
     /// The bytes free and in all of the disk `path` is on.
     fn space(path: str) -> Option<(u64, u64)>
+    /// Moves what stands at `from` to `to` as one thing the disk does: nothing can take `to` in
+    /// between, and what is already there is never moved over. `.None` when it went.
+    fn move_alone(from: str, to: str) -> Option<MoveTrouble>
     /// How many of the processor's cores are the fast ones.
     fn fast_cores() -> u64
 }
@@ -40,6 +56,9 @@ pub shareable extern service MacCalls {
     @target(os = "macos") fn getfsstat(mut into: [u8], flags: i32) -> i32 fails { std.os.Errno } = "getfsstat64"
     @target(os = "macos") fn statfs(path: std.ffi.CStr, @ptr mut into: [u8]) -> i32 fails { std.os.Errno } = "statfs64"
     @target(os = "macos") fn sysctlbyname(name: std.ffi.CStr, mut value: u32, mut size: u64, new_value: u64, new_size: u64) -> i32 fails { std.os.Errno } = "sysctlbyname"
+    // The only way to move one name onto another and be told, by the disk itself, if the other was
+    // already taken: `rename` would quietly move over it.
+    @target(os = "macos") fn renamex_np(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np"
 }
 
 /// What was answered, the disk, the kind, the number and the whole path; of a file, its space.
@@ -49,6 +68,8 @@ priv const SPOT_SIZE: u64 = 1200
 /// Big enough for most folders in one go, small enough to stay in the processor's cache.
 pub const BUFFER: u64 = 65536
 priv const DONT_WAIT: i32 = 2
+/// `RENAME_EXCL`: fail rather than move over what is already at the name.
+priv const OVER_NOTHING: u32 = 0x00000004
 
 pub layer MacDisk: Disk needs { MacCalls, std.os.Libc } {
     fn look_up(path: str) -> Option<Spot> {
@@ -109,6 +130,19 @@ pub layer MacDisk: Disk needs { MacCalls, std.os.Libc } {
             std.os.Errno { .. } | std.Malformed { .. } => return .None
         }
         read_space(data.view_of())
+    }
+
+    fn move_alone(from: str, to: str) -> Option<MoveTrouble> {
+        try { provide { std.mem.Arena } { let _ = MacCalls.renamex_np(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, OVER_NOTHING)? } } catch {
+            std.os.Errno { code } => {
+                // Something is already there, or it can't be reached from where it is.
+                if code == std.os.EEXIST { return .Some(MoveTrouble.Taken) }
+                if code == std.os.EXDEV { return .Some(MoveTrouble.Far) }
+                return .Some(MoveTrouble.Refused)
+            }
+            std.Malformed { .. } => return .Some(MoveTrouble.Refused)
+        }
+        .None
     }
 
     fn fast_cores() -> u64 {

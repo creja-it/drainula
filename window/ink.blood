@@ -94,35 +94,35 @@ priv fn bend(mut out: Vec<Point>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, c
     }
 }
 
-/// The highest and the lowest y of `outline` at `x`; both 0 when it isn't there. The flask is crossed
-/// twice by any upright line, so that's all it takes to fill it.
-pub fn span_at(outline: Vec<Point>, x: f64) -> (f64, f64) {
-    let top = 0.0
-    let bottom = 0.0
-    let any = false
+/// The highest and the lowest y of `outline` at each of `count` upright lines, one point apart from `from`; both
+/// 0 where it isn't. The flask is crossed twice by any of them, so that's all it takes to fill it.
+pub fn spans(outline: Vec<Point>, from: f64, count: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = [(0.0, 0.0) for _ in 0..count]
     for i in 0..outline.len() {
         let a = outline[i]
         let b = outline[(i + 1) % outline.len()]
-        if (a.x <= x) == (b.x <= x) { continue }
-        let y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
-        if !any || y < top { top = y }
-        if !any || y > bottom { bottom = y }
-        any = true
+        // The lines this edge crosses: from its left end, included, to its right one, which is of the next edge.
+        let first = std.num.max(std.f64.ceil(std.num.min(a.x, b.x) - from), 0.0).to_u64()
+        let end = std.num.max(std.f64.ceil(std.num.max(a.x, b.x) - from), 0.0).to_u64()
+        for n in first..std.num.min(end, count) {
+            let y = a.y + (b.y - a.y) * (from + n.to_f64() - a.x) / (b.x - a.x)
+            let (top, bottom) = out[n]
+            out[n] = if bottom == 0.0 { (y, y) } else { (std.num.min(top, y), std.num.max(bottom, y)) }
+        }
     }
-    (top, bottom)
+    out
 }
 
 /// Where the surface is for a flask filled to `level`, from 0 to 1, with a small wave. `sway` is how much of
 /// a sway is still to come: it goes round once for each whole one, swells in the middle and tips to a side and
 /// then to the other. At any whole number it's the same still wave, so that one more never makes it jump.
 pub fn surface_at(x: f64, level: f64, sway: f64) -> f64 {
-    let turn = sway * 2.0 * PI
-    let swell = std.f64.sin(sway * PI)
+    let turn = sway * 2.0 * std.f64.PI
+    let swell = std.f64.sin(sway * std.f64.PI)
     let rough = 1.0 + 1.3 * swell * swell
     let tip = -5.5 * std.f64.sin(turn) * (x - 75.0) / 59.0
     FLASK_BOTTOM - (FLASK_BOTTOM - FLASK_TOP - 34.0) * level + rough * (2.6 * std.f64.sin(x / 11.0 + turn) + 1.2 * std.f64.sin(x / 5.0 + 1.0 + 2.0 * turn)) + tip
 }
-priv const PI: f64 = 3.141592653589793
 
 /// The part of a stroke through `points` drawn when it's `done`, from 0 to 1: a quad for each straight piece,
 /// thinner at its ends as a brush leaves it.

@@ -63,22 +63,24 @@ priv fn bead(mut v: ui.View<Msg>, x: f64, y: f64, r: f64, long: f64, scale: f64)
     fill(mut v, out, Point { x, y }, scale, INK)
 }
 
-priv const STEP: f64 = 1.0
+/// The upright lines the liquid is cut along, a point apart: from just out of the belly to just out of it.
+priv const WEST: f64 = 15.0
+priv const COLUMNS: u64 = 121
 
 /// Upright strips between the surface and the glass, with a lighter skin on top.
 priv fn pour(mut v: ui.View<Msg>, glass: Vec<Point>, level: f64, sway: f64, scale: f64) {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(480)
-    let (from, to) = span_at(glass, 15.0)
-    let last = (from, to)
-    for i in 0..120 {
-        let x0 = 15.0 + i.to_f64() * STEP
-        let x1 = x0 + STEP
-        let (top0, end0) = last
-        last = span_at(glass, x1)
-        let (top1, end1) = last
+    let columns = spans(glass, WEST, COLUMNS)
+    let wave = surface_at(WEST, level, sway)
+    for i in 1..COLUMNS {
+        let x1 = WEST + i.to_f64()
+        let x0 = x1 - 1.0
+        let was = wave
+        wave = surface_at(x1, level, sway)
+        let ((top0, end0), (top1, end1)) = (columns[i - 1], columns[i])
         if end0 == 0.0 || end1 == 0.0 { continue }
-        let y0 = std.num.max(surface_at(x0, level, sway), top0)
-        let y1 = std.num.max(surface_at(x1, level, sway), top1)
+        let y0 = std.num.max(was, top0)
+        let y1 = std.num.max(wave, top1)
         if y0 >= end0 && y1 >= end1 { continue }
         let low0 = std.num.max(y0, end0)
         let low1 = std.num.max(y1, end1)

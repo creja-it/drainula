@@ -1,5 +1,6 @@
 /// What is going on around the finds: programs, open files, launchd's jobs, T3 Code's threads. Asked
-/// once, and then every find is judged against it.
+/// once, and then every find is judged against it. `.None` is always a question that failed or that
+/// wasn't asked, never an answer.
 namespace drainula
 
 pub struct Around {
@@ -14,7 +15,7 @@ pub struct Around {
     /// The user whose programs these are.
     pub user: u64 = 0
     pub programs: Option<Vec<Program>> = .None
-    pub building: bool = false
+    pub building: Option<bool> = .None
     pub jobs: Option<Vec<u64>> = .None
     /// Where the programs that may be finds are working.
     pub folders: Map<u64, str>
@@ -100,7 +101,7 @@ pub fn know_running(mut a: Around, move r: Running) {
     a.folders = move folders
     a.talks = move talks
     a.programs = move all
-    if a.programs is .Some(programs) { a.building = is_building(programs) } else { a.warnings.push("ps couldn't say what is running") }
+    if a.programs is .Some(programs) { a.building = .Some(is_building(programs)) } else { a.warnings.push("ps couldn't say what is running") }
     if a.jobs is .None { a.warnings.push("launchctl couldn't say which programs are its own") }
     // Without a program that may be a find nobody needs to know.
     if a.talks is .None && a.programs is .Some(programs) && !candidates(programs, a.user, if a.jobs is .Some(j) { j.clone() } else { [] }).is_empty() { a.warnings.push("lsof couldn't say which programs talk to each other") }

@@ -32,8 +32,6 @@ done
 # The stand-ins for claude and codex too: the real ones are never asked.
 mkdir -p "$work/bin"
 cp window/fixtures/drainula window/fixtures/claude window/fixtures/codex "$work/bin/"
-# A version that a command leads to stays, so the made-up Node row mustn't say a link leads to it.
-sed -i '' 's|, but the link ~/.local/bin/node leads to it\.|.|' "$work/bin/drainula"
 chmod +x "$work/bin/"*
 mkdir -p docs/images
 # Builds the window as it is now, and lets it take its pictures.

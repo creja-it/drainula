@@ -18,8 +18,8 @@ test "an empty file is the defaults" {
 }
 
 test "a whole file" {
-    let c = parse_config("[look]\nfolders = [\"~/a\", \"/Volumes/ext/dev\"]\n[keep]\nfolders = [\"*-x\"]\nprograms = [\"foo bar\"]\ncaches = [\"npm\", \"project-builds\"]\n[wait]\nworktree_minutes = 30\nprogram_hours = 168\n", HOME)?
-    assert c.look_folders == .Some(["~/a", "/Volumes/ext/dev"]) && c.keep_caches == ["npm", "project-builds"]
+    let c = parse_config("[look]\nfolders = [\"~/a\", \"/Volumes/disk/dev\"]\n[keep]\nfolders = [\"*-x\"]\nprograms = [\"foo bar\"]\ncaches = [\"npm\", \"project-builds\"]\n[wait]\nworktree_minutes = 30\nprogram_hours = 168\n", HOME)?
+    assert c.look_folders == .Some(["~/a", "/Volumes/disk/dev"]) && c.keep_caches == ["npm", "project-builds"]
     assert c.worktree_minutes == 30 && c.program_hours == 168
 }
 
@@ -30,10 +30,10 @@ test "mistakes are never ignored" {
 }
 
 test "folders that are too much" {
-    for bad in ["/", "//", "~", "~/", "~/.", "~/a/..", "/Users/x/", "/users/X", "/System", "/Library/", "/Users", "/Volumes", "/Volumes/ext/..", "Developer", "./a"] {
+    for bad in ["/", "//", "~", "~/", "~/.", "~/a/..", "/Users/x/", "/users/X", "/System", "/Library/", "/Users", "/Volumes", "/Volumes/disk/..", "Developer", "./a"] {
         assert trouble("[look]\nfolders = [\"$bad\"]") != ""
     }
-    for ok in ["~/a", "/Volumes/ext", "/Users/x/b", "/Library/x"] { assert trouble("[look]\nfolders = [\"$ok\"]") == "" }
+    for ok in ["~/a", "/Volumes/disk", "/Users/x/b", "/Library/x"] { assert trouble("[look]\nfolders = [\"$ok\"]") == "" }
 }
 
 test "edits keep the comments" {

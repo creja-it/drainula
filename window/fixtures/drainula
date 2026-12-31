@@ -64,7 +64,7 @@ look|cache:huggingface|cache|Hugging Face models|/Users/sam/.cache/huggingface/h
 stays|cache:npm|cache|npm|/Users/sam/.npm/_cacache|You asked to keep it|$((2200 * MB))
 goes|cache:gradle-versions:/Users/sam/.gradle/wrapper/dists/gradle-8.12-all|cache|Gradle 8.12|/Users/sam/.gradle/wrapper/dists/gradle-8.12-all|No project in the folders Drainula looks at uses it. Gradle downloads it again if one asks for it|$((640 * MB))
 look|cache:rust-versions:/Users/sam/.rustup/toolchains/1.88.0-aarch64-apple-darwin|cache|Rust 1.88.0|/Users/sam/.rustup/toolchains/1.88.0-aarch64-apple-darwin|No project in the folders Drainula looks at uses it. rustup may download it again if one asks for it|$((1300 * MB))
-look|cache:node-versions:/Users/sam/.nvm/versions/node/v20.11.0|cache|Node 20.11.0|/Users/sam/.nvm/versions/node/v20.11.0|No project in the folders Drainula looks at uses it, but the link ~/.local/bin/node leads to it. 3 npm packages installed in it would go with it|$((210 * MB))
+look|cache:node-versions:/Users/sam/.nvm/versions/node/v20.11.0|cache|Node 20.11.0|/Users/sam/.nvm/versions/node/v20.11.0|No project in the folders Drainula looks at uses it. 3 npm packages installed in it would go with it|$((210 * MB))
 stays|cache:flutter-versions:/Users/sam/fvm/versions/3.41.2|cache|Flutter 3.41.2|/Users/sam/fvm/versions/3.41.2|Used by shop-app|$((2900 * MB))
 LIST
   if plays many; then

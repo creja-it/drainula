@@ -299,7 +299,11 @@ check(program("mcp")["id"].endswith(":1767225605"), "the start is in seconds sin
 sim = f.get("running:sim:AAAA-1"); check(sim and sim["verdict"] in ("look", "stays") and sim["name"] == "A phone", "a booted simulator")
 told = [i for i, l in enumerate(lines) if l["t"] == "found"]; measuring = next(i for i, l in enumerate(lines) if l["why"] == "Measuring")
 check(max(told) < measuring, "finds before sizes")
-order = [f[l["id"]]["verdict"] for l in lines[measuring + 1:] if l["t"] == "size"]
+first = {l["id"]: i for i, l in reversed(list(enumerate(lines))) if l["t"] == "found"}
+sizes = [(i, l["id"]) for i, l in enumerate(lines) if l["t"] == "size" and not l["id"].startswith("cache:project-builds:")]
+check(all(first[id] < i for i, id in sizes), "a size comes after its find")
+check(all(i > measuring or f[id]["verdict"] == "goes" for i, id in sizes), "only what can go is measured before all is told")
+order = [f[id]["verdict"] for _, id in sizes]
 check(order[0] == "goes" and order[-1] != "goes", "those that can go are measured first")
 
 for name in os.listdir(out):

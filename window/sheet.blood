@@ -2,9 +2,9 @@
 namespace drainula.window
 
 /// Where the keyboard goes when the question comes up: to the answer that does nothing.
-pub fn first_answer() -> ui.Id { answer_id("no") }
+pub fn first_answer() -> ui.Id { sheet_answer_id("no") }
 /// And once it has begun.
-pub fn stop_button() -> ui.Id { answer_id("stop") }
+pub fn stop_button() -> ui.Id { sheet_answer_id("stop") }
 
 pub fn sheet(s: State, mut v: ui.View<Msg>) {
     // Closed, it's gone at once: only the shade takes its time to lift.

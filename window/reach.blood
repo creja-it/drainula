@@ -11,13 +11,13 @@ priv const OVERLAP: f32 = 60.0
 /// What holds the pages, and the sheet that can be over them.
 pub fn page_id() -> ui.Id { ui.key("root").child("page") }
 pub fn paper_id() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
-pub fn answer_id(name: str) -> ui.Id { paper_id().child("answers").child(name).child("press") }
+pub fn sheet_answer_id(name: str) -> ui.Id { paper_id().child("answers").child(name).child("press") }
 
 /// Beside a list and never in it: the header, the foot of a page and the answers of a sheet.
 priv fn beside(id: ui.Id) -> bool {
     for (_, name) in PAGES { if id == page_id().child("header").child(name) { return true } }
     for name in ["more", "look", "drain", "again", "file"] { if id == page_id().child("foot").child(name).child("press") { return true } }
-    for name in ["no", "yes", "stop", "leave", "again"] { if id == answer_id(name) { return true } }
+    for name in ["no", "yes", "stop", "leave", "again"] { if id == sheet_answer_id(name) { return true } }
     false
 }
 

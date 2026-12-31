@@ -240,7 +240,7 @@ priv fn tab_through(ms: u64) {
     let rows = page_id().child("setup").child("rows")
     let last = ui.Id.none()
     let seen: Vec<ui.Id> = []
-    for _ in 0..40 {
+    for _ in 0..80 {
         key(mut w, mut s, mut last, .Tab, ms)
         seen.push(w.focused())
         assert w.rect_of(w.focused()) is .Some(at) && at.y >= 0.0 && at.y + at.h <= 560.0

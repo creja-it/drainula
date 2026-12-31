@@ -34,6 +34,17 @@ test "verdicts on caches" {
     assert judge_cache(.Look, false, CacheFacts { known: false }) == look("It comes back, but it may take long, or not be needed at all; The Mac couldn't say whether it's in use")
 }
 
+test "symbols of the same device" {
+    // The system first, with a zero for a part that isn't written; the build only when it's the same.
+    for (a, b) in [("27.2 (24B100)", "27.2.1 (24B156)"), ("27.2 (24C1)", "27.10 (24B1)"), ("27.2 (24B100)", "27.2 (24B156)"), ("27.2 (24B100)", "27.2.0 (24B156)"), ("27.2 (24B9)", "27.2 (24B10)")] {
+        assert superseded(["iPhone16,1 $a", "iPhone16,1 $b"], true) == [Old { name: "iPhone16,1 $a", sure: true }]
+    }
+    // One of them isn't finished, or doesn't say: neither goes.
+    for (a, b) in [("27.0 (24A5279h)", "27.0 (24A331)"), ("27.0 (24A5279)", "27.0 (24A331)"), ("27.2 (24B1)", "27.2 (24C1)"), ("27.2", "27.2 (24B1)"), ("27.2 (24B1)", "27.2.0 (24B1)"), ("27.2 (24B1) arm64e", "27.3 (24C1)")] {
+        assert superseded(["iPhone16,1 $a", "iPhone16,1 $b"], true).is_empty()
+    }
+}
+
 test "a link may lead too far" {
     let home = "/Users/x"
     for wide in ["/", "/Users/x", "/Users", "/Volumes/ext", "/Users/x/dev", "/Volumes/ext/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }

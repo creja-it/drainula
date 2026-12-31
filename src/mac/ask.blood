@@ -116,11 +116,12 @@ pub fn with_git_at_hand(env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, path) ?? path.clone() }
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, Disk.far_folders(), path) ?? path.clone() }
 
-/// The same; `.None` when nothing is there, or the disk it leads to doesn't say.
-pub fn find_path(env: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(path) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
+/// The same for who already knows the disks that aren't of this Mac; `.None` when nothing is there,
+/// or the disk it leads to doesn't say.
+pub fn find_path(env: Vec<str>, far: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(path, far) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
     // The shell goes there, and not whoever starts it: we'd wait with it, without a limit.
     let a = ask(env, "/", "/bin/sh", ["-c", "cd -- \"$$1\" && exec /bin/pwd -P", "sh", path.clone()], 5)
     // It may be a file.
@@ -135,8 +136,8 @@ pub fn is_there(path: str) -> Option<bool> needs { std.sys.Fs } {
 }
 
 /// The same, for a path that may lead to a disk that isn't of this Mac: a dead one would never answer.
-pub fn is_there_in_time(env: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(path) { return is_there(path) }
+pub fn is_there_in_time(env: Vec<str>, far: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
+    if !leads_far(path, far) { return is_there(path) }
     let a = ask(env, "/", "/bin/test", ["-e", path.clone()], 5)
     if a.trouble.is_empty() { .Some(a.ok) } else { .None }
 }

@@ -48,7 +48,7 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     let told = std.sync.Mutex.new(Told { json: r.json, steps: !r.json && std.sys.Stdio.is_tty(2), builds: Map.new<str, Line>() })
     say(told, step_line("Looking at what is running"))
     let base = settle(home, config)
-    if disk_of(base) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
+    if disk_of(base.env, base.home) is .Some((free, total)) { say(told, disk_line(free, total)) } else { say(told, warning_line("The disk couldn't say how much of it is free")) }
 
     let workers = worker_count()
     let q = std.sync.Mutex.new(Queue.new())
@@ -60,7 +60,7 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
     let _ = all {
         std.tasks.for_n_unordered(workers, workers) { i => {
             if i > 0 { all_told.acquire(1) }
-            work(q, ready, workers, base.env) { size => heard(told, built, size) }
+            work(q, ready, workers, base.env, base.far) { size => heard(told, built, size) }
         } }
         {
             find_all(base, told, q, ready, built)

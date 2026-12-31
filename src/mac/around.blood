@@ -6,6 +6,8 @@ namespace drainula
 pub struct Around {
     pub home: str
     pub env: Vec<str>
+    /// Where disks that aren't of this Mac are mounted, as `Disk.far_folders` said at the start.
+    pub far: Vec<str>
     pub config: Config
     /// `keep.folders`, with the paths also as the disk spells them.
     pub keep: Vec<str>
@@ -27,32 +29,22 @@ pub struct Around {
     pub warnings: Vec<str> = []
 }
 
-/// Everything there is to know. The scan asks the same questions, but doesn't wait for all of them
-/// before it tells the first finds.
-pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, Disk } {
-    let a = settle(home_path, config)
-    let (running, open, threads) = all { ask_running(a), ask_open(a), t3_folders(a.env, a.home) }
-    know_running(mut a, move running)
-    know_open(mut a, move open)
-    know_threads(mut a, move threads)
-    a
-}
-
 /// What is known without asking any program.
 pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)
-    let home = real_path(env, home_path)
+    let far = Disk.far_folders()
+    let home = find_path(env, far, home_path) ?? home_path.clone()
     let looks: Vec<str> = []
     let warnings: Vec<str> = []
     for f in folders_in_force(config, home) {
         let path = expand_home(f, home)
-        let there = is_there_in_time(env, path)
-        if there is .None && leads_far(path) { warnings.push("$f is on a disk that doesn't answer") }
+        let there = is_there_in_time(env, far, path)
+        if there is .None && leads_far(path, far) { warnings.push("$f is on a disk that doesn't answer") }
         if !(there is .Some(yes) && yes) { continue }
-        let real = real_path(env, path)
+        let real = find_path(env, far, path) ?? path.clone()
         if !looks.contains(real) { looks.push(real) }
     }
-    Around { home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
+    Around { home: home.clone(), env: env.clone(), far: far.clone(), config: config.clone(), keep: keep_patterns(env, far, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
 }
 
 /// What is running, and what the programs that may be finds are doing.
@@ -132,7 +124,7 @@ pub fn folders_in_force(config: Config, home: str) -> Vec<str> needs { std.sys.F
 }
 
 /// A path in `keep.folders` may go through a link, and the finds are spelled as the disk does.
-priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
+priv fn keep_patterns(env: Vec<str>, far: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all = patterns.clone()
     for pattern in patterns {
         let p = expand_home(pattern, home)
@@ -141,7 +133,7 @@ priv fn keep_patterns(env: Vec<str>, home: str, patterns: Vec<str>) -> Vec<str> 
         let fixed = if first_at(p, "*") is .Some(at) { p[0..at].clone() } else { p.clone() }
         if fixed.len() < p.len() { fixed = fixed[0..last_at(fixed, "/") ?? 0].clone() }
         if fixed.len() < 2 { continue }
-        all.push("${real_path(env, fixed)}${p[fixed.len()..]}")
+        all.push("${find_path(env, far, fixed) ?? fixed}${p[fixed.len()..]}")
     }
     all
 }
@@ -157,14 +149,18 @@ pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.
     if !a.ok && is_there("$db-wal") is .Some(open) && !open { a = ask_t3(env, "file:${uri_path(db)}?mode=ro&immutable=1") }
     if !a.ok { return .None }
     let .Some(paths) = read_t3_paths(a.out) else { return .None }
+    let far = Disk.far_folders()
     let all: Vec<str> = []
-    for p in paths { all.push(real_path(env, p)) }
+    for p in paths { all.push(find_path(env, far, p) ?? p.clone()) }
     .Some(all)
 }
 
 priv fn ask_t3(env: Vec<str>, address: str) -> Answer needs { std.sys.Process } {
     ask(env, "/", "/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-bail", "-json", "-cmd", ".timeout 3000", address.clone(), T3_QUERY], 20)
 }
+
+/// Where the folder or the file at `path` really is, as the disk spells it.
+pub fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(a.env, a.far, path) ?? path.clone() }
 
 /// Whether a program works in `folder` or runs from it; `.None` when nobody could say.
 pub fn Around.is_busy(a: Around, folder: str) -> Option<bool> {

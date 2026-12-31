@@ -6,7 +6,7 @@ priv const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cur
 
 pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<str> = []
-    for f in AGENT_FOLDERS { if is_there("${a.home}/$f") is .Some(yes) && yes { all.push(real_path(a.env, "${a.home}/$f")) } }
+    for f in AGENT_FOLDERS { if is_there_in_time(a.env, a.far, "${a.home}/$f") is .Some(yes) && yes { all.push(real_path_of(a, "${a.home}/$f")) } }
     all
 }
 
@@ -28,16 +28,19 @@ pub fn list_worktrees(a: Around, w: Walked) -> Listed needs { std.sys.Process, s
     let answers = std.tasks.for_n_bounded(w.repositories.len(), WIDTH) { i => ask_repository(a, w.repositories[i]) }
     let l = Listed { known: Map.new<str, Heard>() }
     let raw = w.worktrees.clone()
+    // By the path as git has it.
+    let told = Map.new<str, Heard>()
     for t in answers {
         for p in t.paths { if !raw.contains(p) { raw.push(p.clone()) } }
-        for (path, known) in t.known { l.known.insert(real_path(a.env, path), known.clone()) }
+        for (path, known) in t.known { told.insert(path.clone(), known.clone()) }
         if !t.failed.is_empty() { l.failed.push(t.failed.clone()) }
     }
     for p in raw {
-        let there = is_there_in_time(a.env, "$p/.git")
+        let there = is_there_in_time(a.env, a.far, "$p/.git")
         if there is .Some(yes) && !yes { continue }
-        if there is .None && leads_far(p) { l.silent += 1; continue }
-        let real = real_path(a.env, p)
+        if there is .None && leads_far(p, a.far) { l.silent += 1; continue }
+        let real = real_path_of(a, p)
+        if told.lookup(p) is .Some(known) { l.known.insert(real.clone(), known.clone()) }
         if !l.paths.contains(real) { l.paths.push(real) }
     }
     l
@@ -83,10 +86,17 @@ priv fn own_folders(common: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list("$common/worktrees")? } catch { std.sys.IoError { .. } => return all }
     for e in entries {
         let dir = "$common/worktrees/${e.name}"
-        let said = text_of("$dir/gitdir").trim()
-        if !said.is_empty() { all.push((std.path.normalize(std.path.join(dir, folder_of(said))), dir)) }
+        let path = worktree_of(dir)
+        if !path.is_empty() { all.push((path, dir)) }
     }
     all
+}
+
+/// The worktree that `dir`, git's own folder for one, is about, as git has it; "" when it doesn't say.
+priv fn worktree_of(dir: str) -> str needs { std.sys.Fs } {
+    let said = text_of("$dir/gitdir").trim()
+    // Git writes a relative path when it's told to.
+    if said.is_empty() { "" } else { std.path.normalize(std.path.join(dir, folder_of(said))) }
 }
 
 /// What each of `folders`, a path and git's own folder for it, would take with it when it goes. Those
@@ -259,11 +269,7 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) ->
     let g = Inside { unpushed: .None, changes: .None, only_here: .None, hidden: .None, behind: .None }
     // A copied or moved folder still points to the first one's place in the repository, and git would
     // answer about that one.
-    if real_path(a.env, folder_of(text_of("$dir/gitdir").trim())) != path {
-        // Git writes a relative path when it's told to.
-        let relative = std.path.normalize(std.path.join(dir, folder_of(text_of("$dir/gitdir").trim())))
-        if real_path(a.env, relative) != path { g.doubt = "Git knows it under another folder" }
-    }
+    if real_path_of(a, worktree_of(dir)) != path { g.doubt = "Git knows it under another folder" }
     // Their history lives in git's folder for this worktree, and goes with it.
     if !(is_there("$dir/modules") is .Some(yes) && !yes) { g.doubt = "It has submodules, with a history of their own" }
 

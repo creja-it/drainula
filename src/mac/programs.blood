@@ -15,7 +15,7 @@ pub fn look_at_program(a: Around, pid: u64) -> Option<Line> needs { std.sys.Proc
 }
 
 priv fn judge_one(a: Around, programs: Vec<Program>, p: Program) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !is_left_behind(p, a.user, if a.jobs is .Some(j) { j.clone() } else { [] }) { return .None }
+    if !(if a.jobs is .Some(jobs) { is_left_behind(p, a.user, jobs) } else { is_left_behind(p, a.user, []) }) { return .None }
     let .Some(k) = known_program(p.command) else { return .None }
     let family = family_of(programs, p.pid)
     let folder = a.folders.lookup(p.pid) ?? ""
@@ -27,7 +27,7 @@ priv fn judge_one(a: Around, programs: Vec<Program>, p: Program) -> Option<Line>
         building: a.building ?? true
         studio_open: is_app_open(programs, "Android Studio")
         // A folder that can't be read isn't gone.
-        folder_gone: !folder.is_empty() && is_there_in_time(a.env, folder) is .Some(yes) && !yes
+        folder_gone: !folder.is_empty() && is_there_in_time(a.env, a.far, folder) is .Some(yes) && !yes
         talking: if a.talks is .Some(t) { .Some(talks_outside(t, family)) } else { .None }
     }
     .Some(Line { bytes: memory_of(programs, family), ..found_line(RUNNING, "running:${p.pid}:${p.start}", k.name, folder, judge_program(k.kind, f)) })

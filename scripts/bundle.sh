@@ -4,6 +4,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
+# One source: VERSION in src/app/main.blood. The package must say the same.
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/app/main.blood)
+packaged=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)
+if [ -z "$version" ] || [ "$version" != "$packaged" ]; then
+  echo "src/app/main.blood says '$version' and package.blood says '$packaged'" >&2
+  exit 1
+fi
 blood pkg fetch
 app=dist/Drainula.app
 rm -rf "$app"
@@ -13,13 +20,6 @@ cp assets/icon.icns skills/drainula/SKILL.md LICENSE "$app/Contents/Resources/"
 # on most Macs that is the same name as "drainula".
 blood build drainula.main --release -o "$app/Contents/MacOS/drainula"
 blood build drainula.window.main --release -o "$app/Contents/MacOS/drainula-window"
-# One source: VERSION in src/app/main.blood. The package must say the same.
-version=$("$app/Contents/MacOS/drainula" version | cut -d' ' -f2)
-packaged=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)
-if [ "$version" != "$packaged" ]; then
-  echo "src/app/main.blood says $version and package.blood says $packaged" >&2
-  exit 1
-fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

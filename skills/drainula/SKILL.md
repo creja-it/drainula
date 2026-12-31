@@ -8,7 +8,7 @@ description: Use Drainula, the macOS app that finds programs nobody is using any
 Find what can go with the `drainula` command, explain it, and remove only what the user picks.
 
 If `drainula` isn't found, use `/Applications/Drainula.app/Contents/MacOS/drainula`. If that isn't there either, Drainula
-isn't installed: say so, and that it's built from source, see https://github.com/creja-it/drainula#install. Don't clean by other means (`rm`, `kill`, `git worktree remove`): they skip its checks.
+isn't installed: say so, see https://github.com/creja-it/drainula#install. Don't clean by other means (`rm`, `kill`, `git worktree remove`): they skip its checks.
 
 Run `drainula` alone for its usage, and trust it over this page.
 

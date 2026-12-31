@@ -306,6 +306,7 @@ priv fn step_told(s: State) -> str {
     match s.ai.step { .Asked { options, .. } => "asked ${options.len()}", .Failed { how, .. } => "$how", .Review => "${s.ai.rows.len()} rows, ${s.ai.ticked()} on, ${s.ai.left.len()} left out", _ => "?" }
 }
 
+@target(os: "macos")
 test "a fake claude and a fake codex, through the script that starts the real ones" {
     provide { std.sys.Host } {
         let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => std.sys.Fs.resolve("fixtures")? }
@@ -379,6 +380,7 @@ priv fn with_fake(desk: str, play: str, first: str) -> State needs { std.sys.Fs,
     s
 }
 
+@target(os: "macos")
 test "a program deaf to being stopped is killed, and nobody waits for it meanwhile" {
     provide { std.sys.Host } {
         for closing in [false, true] {
@@ -403,6 +405,7 @@ test "a program deaf to being stopped is killed, and nobody waits for it meanwhi
     }
 }
 
+@target(os: "macos")
 test "a program that is a script for a Node only nvm knows still runs, and without any it's said" {
     provide { std.sys.Host } {
         let desk = new_desk()

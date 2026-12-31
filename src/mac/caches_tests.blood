@@ -1,0 +1,18 @@
+namespace drainula
+
+@target(os: "macos")
+test "a cache on a disk that doesn't answer stays, and says why" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, MacCalls, MacDisk } {
+        let t = std.r#test.TempDir.with_prefix("drainula")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = std.sys.Fs.resolve(t.path())?
+        for d in ["net", ".cache", ".npm/_cacache", ".codex/packages/standalone"] { std.sys.Fs.make_dir_all("$home/$d")? }
+        std.sys.Fs.symlink("$home/net/uv", "$home/.cache/uv")?
+        std.sys.Fs.symlink("$home/net/releases", "$home/.codex/packages/standalone/releases")?
+        // With an environment that makes no sense no program starts, so nobody says what is on `net`.
+        let a = Around { home: home.clone(), env: ["nonsense"], far: ["$home/net"], config: Config {}, keep: [], looks: [], now: 0, folders: Map.new<u64, str>() }
+        let all = find_caches(a)
+        assert all.len() == 3
+        for l in all { if l.id != "cache:npm" { assert l.verdict == "stays" && l.why.contains("doesn't answer") } }
+    }
+}

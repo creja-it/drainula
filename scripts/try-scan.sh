@@ -8,6 +8,7 @@
 set -euo pipefail
 
 BIN=${1:-"$(cd "$(dirname "$0")/.." && pwd)/dist/drainula"}
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/try-scan.sh"
 [ -x "$BIN" ] || { echo "build it first: blood build drainula.main -o dist/drainula" >&2; exit 2; }
 T=$(cd "$(mktemp -d)" && pwd -P)
 PIDS="$T/pids"; touch "$PIDS"
@@ -289,13 +290,27 @@ wait
 # A git that knows everything but which commits are nowhere else.
 mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
 PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
-# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one.
-mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
+# A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one. A
+# shell is between the two.
+mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p "$(/bin/ps -o ppid= -p $PPID)")" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"
 PATH="$T/own-group:$PATH" "$BIN" scan --json > "$OUT/own-group"
 /usr/bin/sqlite3 "$DB" "ALTER TABLE orchestration_v2_projection_runtime_requests RENAME COLUMN status TO state"
 "$BIN" scan --json > "$OUT/t3-changed"
 rm -f "$DB"*; echo "not a database" > "$DB"; "$BIN" scan --json > "$OUT/t3-garbage"
 rm -f "$DB"*; "$BIN" scan --json > "$OUT/no-t3"
+
+# A network disk that doesn't answer, with a cache on it. It wakes up after a minute, and the scan can't
+# have waited for that.
+mkdir -p "$HOME/.cache"; ln -s "$T/net/uv" "$HOME/.cache/uv"
+"$PY" - "$BIN" "$T" "$OUT/dead-disk" "$(dirname "$SCRIPT")" <<'P'
+import subprocess, sys, time
+sys.path.insert(0, sys.argv[4]); sys.dont_write_bytecode = True
+from dead_disk import dead_disk
+with dead_disk(sys.argv[2] + "/net"), open(sys.argv[3], "w") as out:
+    began = time.time()
+    subprocess.run([sys.argv[1], "scan", "--json"], stdout=out, check=True)
+    open(sys.argv[2] + "/dead-seconds", "w").write(str(time.time() - began))
+P
 
 "$PY" - "$OUT" "$T" <<'P'
 import json, os, sys
@@ -418,6 +433,9 @@ g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for
 expect(g, program("server")["id"], "look", "serve a page; launchd couldn't say", "no-launchctl")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")
+g = other("dead-disk", "lsof couldn't"); expect(g, "cache:uv", "stays", "doesn't answer", "dead-disk"); expect(g, pushed, "look", "lsof", "dead-disk"); expect(g, dirty, "stays", "1 file", "dead-disk")
+check(not any(l["verdict"] == "goes" for l in g.values()), "dead-disk: nothing goes")
+took = float(open(T + "/dead-seconds").read()); check(took < 50, f"dead-disk: the scan took {took:.0f} seconds")
 print(f"scan: {checks} checks, {bad} failed")
 sys.exit(1 if bad else 0)
 P

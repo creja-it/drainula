@@ -22,10 +22,13 @@ pub fn hours_text(hours: i64) -> str { if hours >= 48 && hours % 24 == 0 { "${ho
 
 pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(minutes / 60) } else { "$minutes min" } }
 
-/// How much a sum is. Memory is counted more than once by the system, so it's never more than "about".
+/// Memory is counted more than once by the system, so it's never more than "about".
+pub fn size_about(memory: bool, bytes: u64) -> str { "${if memory && bytes > 0 { "about " } else { "" }}${drainula.size_text(bytes)}" }
+
+/// How much a sum is.
 pub fn sum_text(sum: Sum, memory: bool) -> str {
     if sum.count > 0 && sum.bytes == 0 && sum.unknown > 0 { return "size unknown" }
-    "${if memory && sum.bytes > 0 { "about " } else { "" }}${drainula.size_text(sum.bytes)}"
+    size_about(memory, sum.bytes)
 }
 
 /// While the scan is on, what isn't measured yet will be.
@@ -137,7 +140,7 @@ pub fn find_size(f: Find) -> str {
     match f.size {
         .Waiting => "measuring…"
         .Unknown => "size unknown"
-        .Known => "${if f.kind is .Running && f.bytes > 0 { "about " } else { "" }}${drainula.size_text(f.bytes)}"
+        .Known => size_about(f.kind is .Running, f.bytes)
     }
 }
 

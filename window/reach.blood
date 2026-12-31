@@ -8,16 +8,20 @@ priv const AHEAD: f32 = 150.0
 /// Of a page turned, what stays on screen to find one's place again.
 priv const OVERLAP: f32 = 60.0
 
+/// What holds the pages, and the sheet that can be over them.
+pub fn page_id() -> ui.Id { ui.key("root").child("page") }
+pub fn paper_id() -> ui.Id { ui.key("root").child("sheet").child("middle").child("paper") }
+
 /// What can be scrolled now: only one thing at a time.
 pub fn scrolls(s: State) -> ui.Id {
-    let paper = ui.key("root").child("sheet").child("middle").child("paper")
+    let paper = paper_id()
     match s.sheet {
         .Drain => return paper.child("list").child("rows")
         .Details => return paper.child("said").child("rows")
         .Ask { .. } => return ui.Id.none()
         .None => {}
     }
-    let page = ui.key("root").child("page")
+    let page = page_id()
     match s.page {
         .Tonight => ui.Id.none()
         .Running => page.child("Kind.Running").child("rows")
@@ -123,7 +127,7 @@ pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
 priv fn outline(w: ui.Scene<Msg>, s: State) -> Option<ui.Rect> {
     let .Some(at) = seen(w, s, w.focused()) else { return .None }
     if s.sheet is .None { return .Some(at) }
-    let .Some(paper) = w.rect_of(ui.key("root").child("sheet").child("middle").child("paper")) else { return .None }
+    let .Some(paper) = w.rect_of(paper_id()) else { return .None }
     .Some(ui.Rect { x: at.x - paper.x - PAD.to_f32(), y: at.y - paper.y - PAD.to_f32(), ..at })
 }
 
@@ -152,7 +156,7 @@ priv fn seen(w: ui.Scene<Msg>, s: State, id: ui.Id) -> Option<ui.Rect> {
 /// What there is to say about a control that isn't already written on it.
 pub fn hint_for(s: State, id: ui.Id) -> str {
     if id.is_none() { return "" }
-    let page = ui.key("root").child("page")
+    let page = page_id()
     let foot = page.child("foot")
     let only = kind_of(s.page)
     if id == foot.child("drain").child("press") { return if s.can_drain(only) { "⌘D" } else { why_not(s, only) } }

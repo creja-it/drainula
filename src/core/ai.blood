@@ -218,7 +218,14 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdi
     let text = config_text(now)
     let before: Option<Config> = try { .Some(parse_config(text, home)?) } catch { ConfigError { .. } => .None }
     for p in proposed {
-        for e in single_edits(now, p.edit, home) {
+        let singles = single_edits(now, p.edit, home)
+        // A list that can't be set must not come down to what it would have taken out.
+        if p.edit.op is .Set && singles.len() > 1 {
+            let wrong = ""
+            for e in singles { if wrong.is_empty() { wrong = misfit(text, e, home) } }
+            if !wrong.is_empty() { done.left.push(LeftOut { what: edit_text(p.edit), why: wrong }); continue }
+        }
+        for e in singles {
             let twin = done.offers.find_index { o => o.edit.key == e.key && (e.op is .Set || o.edit.values == e.values) }
             if twin is .Some(i) {
                 if done.offers[i].edit != e { done.left.push(LeftOut { what: edit_text(e), why: "It goes against another of its changes", edit: .Some(e.clone()) }) }

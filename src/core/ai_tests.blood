@@ -112,3 +112,21 @@ test "the name of who the owner is stays here, however their home is spelled" {
     let j = judge_edits(c, [idea("look.folders", .Remove, "~/Developer"), idea("keep.programs", .Remove, "node ~/serve")], SAM)
     assert [o.edit.values[0].clone() for o in j.offers] == ["/users/SAM/Developer", "node /Users/sam/serve"]
 }
+
+test "a list that can't be set whole takes nothing out" {
+    let c = Config { look_folders: .Some(["~/Developer"]), keep_caches: ["npm", "gradle"] }
+    for (key, value) in [("look.folders", "/"), ("keep.caches", "photos"), ("look.folders", "~/a/../../b")] {
+        let j = judge_edits(c, [idea(key, .Set, value)], SAM)
+        assert j.offers.is_empty() && j.left.len() == 1 && j.left[0].what == "set $key $value"
+    }
+}
+
+test "a folder that isn't the one it seems to be is left out" {
+    let c = Config { look_folders: .Some(["~/Developer", "~/old/../x"]) }
+    for bad in ["~/Developer/very-long/../../Documents/very-long", "~/./a", "~/a/.."] { for key in ["look.folders", "keep.folders"] {
+        let j = judge_edits(c, [idea(key, .Add, bad)], SAM)
+        assert j.offers.is_empty() && j.left[0].why.contains(". or ..")
+    } }
+    assert judge_edits(c, [idea("keep.programs", .Add, std.text.repeat("a", 301))], SAM).offers.is_empty()
+    assert judge_edits(c, [idea("look.folders", .Add, "~/a..b/.c"), idea("look.folders", .Remove, "~/old/../x")], SAM).offers.len() == 2
+}

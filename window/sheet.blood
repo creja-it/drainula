@@ -150,6 +150,9 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     if disk.count + memory.count > 0 { said.push("${disk.count + memory.count} of ${d.items.len()} went${if memory.bytes > 0 { ", with about ${drainula.size_text(memory.bytes)} of memory" } else { "" }}.") }
     else if !partly.is_empty() { said.push("Nothing went completely. What is left is below, with why.") }
     else if kept_all(d) { said.push("Nothing was removed. ${if d.items.len() == 1 { "It says why below" } else { "Each one says why" }}: once that's put right, drain again.") }
+    let asks: u64 = 0
+    for i in d.items { if i.asks { asks += 1 } }
+    if asks > 0 { said.push(many(asks, "has a reason to look that you hadn't read. If it can go all the same, tick it in its list.", "have reasons to look that you hadn't read. If they can go all the same, tick them in their lists.")) }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
     let comes = v.style(coming())
@@ -165,8 +168,10 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     let back = [i for i in 0..d.items.len() if d.items[i].end is .Gone && d.items[i].kind is .Worktree && (s.reading_past() || s.past_at(d.items[i].place) is .Some(_))]
     let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
     if !kept.is_empty() || !partly.is_empty() || !back.is_empty() || !noted.is_empty() {
-        let rows = kept.len() + back.len() + noted.len()
-        let all = rows * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 }) + (if partly.is_empty() { 0 } else { 36 + partly.len() * PARTLY_H })
+        let all = back.len() * 46 + (if kept.is_empty() { 0 } else { 36 }) + (if back.is_empty() { 0 } else { 36 }) + (if noted.is_empty() { 0 } else { 36 }) + (if partly.is_empty() { 0 } else { 36 })
+        for i in partly { if d.items[i].end is .Partly { why } { all += tall_of(why, PARTLY_WIDE) + 20 } }
+        for i in kept { if d.items[i].end is .Kept { why } { all += tall_of(why, TOLD_WIDE) } }
+        for i in noted { all += tall_of(d.items[i].note, TOLD_WIDE) }
         let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
         let mist = if tall < all { MIST } else { 0.0 }
@@ -177,10 +182,10 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             for i in partly {
                 let item = d.items[i]
                 let why = if item.end is .Partly { why } { why.clone() } else { "" }
-                v.row("partly$i", ui.Box { h: .Fixed { pt: PARTLY_H.to_f32() }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
+                v.row("partly$i", ui.Box { min_h: 66.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                         words(mut v, "name", "${short(item.name, 40)}${if item.came > 0 { " · ${drainula.size_text(item.came)} went" } else { "" }}", 13.5, BONE)
-                        words(mut v, "why", short(why, 130), 12.0, EMBER)
+                        every_reason(mut v, why, EMBER)
                         words(mut v, "place", short(at_home(item.place, s.home), 62), 12.0, DIM)
                     }
                     if !item.place.is_empty() { button(mut v, "show", "Show it", .Plain, .Show(item.place.clone())) }
@@ -190,17 +195,17 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             for i in kept {
                 let item = d.items[i]
                 let why = if item.end is .Kept { why } { why.clone() } else { "" }
-                v.col("kept$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 4.0, justify: .Center }) { mut v =>
+                v.col("kept$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    words(mut v, "why", short(why, 82), 12.0, DIM)
+                    every_reason(mut v, why, DIM)
                 }
             }
             if !noted.is_empty() { head(mut v, "noted-head", "WENT, BUT GOOD TO KNOW · ${noted.len()}", false, 0.0) }
             for i in noted {
                 let item = d.items[i]
-                v.col("noted$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 4.0, justify: .Center }) { mut v =>
+                v.col("noted$i", ui.Box { min_h: 46.0, gap: 4.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: edge, bottom: 4.0 } }) { mut v =>
                     words(mut v, "name", short(item.name, 68), 13.5, BONE)
-                    words(mut v, "why", short(item.note, 82), 12.0, DIM)
+                    every_reason(mut v, item.note, DIM)
                 }
             }
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
@@ -223,8 +228,21 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     answers(mut v) { mut v => button(mut v, "no", "Done", .Red, .Close) }
 }
 
-/// Room for a reason of two lines: what is left, and where, mustn't be cut.
-priv const PARTLY_H: u64 = 82
+/// Every reason whole, each from a line of its own: from here somebody decides what to do.
+priv fn every_reason(mut v: ui.View<Msg>, why: str, color: ui.Color) {
+    let all = reasons(why)
+    for i in 0..all.len() { words(mut v, "why$i", all[i], 12.0, color) }
+}
+/// Characters in a line of them, alone or beside a button.
+priv const TOLD_WIDE: u64 = 80
+priv const PARTLY_WIDE: u64 = 66
+
+/// How tall a row with a name and `why` is.
+priv fn tall_of(why: str, wide: u64) -> u64 {
+    let tall: u64 = 26
+    for one in reasons(why) { tall += 4 + lines_of(one, wide) * 15 }
+    std.num.max(tall, 46)
+}
 
 priv fn kept_all(d: Drain) -> bool { d.kept().len() == d.items.len() }
 

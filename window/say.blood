@@ -83,6 +83,34 @@ pub fn why_not(s: State, only: Option<Kind>) -> str {
     if can.count > 0 { "Nothing is ticked." } else { "There's nothing here that can go." }
 }
 
+/// All the reasons of a find: the command line puts them one after the other.
+pub fn reasons(why: str) -> Vec<str> { [part.trim().clone() for part in why.split("; ") if !part.trim().is_empty()] }
+
+/// How many lines `text` takes with `wide` characters in each, broken between words.
+pub fn lines_of(text: str, wide: u64) -> u64 {
+    let lines: u64 = 1
+    let used: u64 = 0
+    for word in text.split(" ") {
+        let long = word.len()
+        if used > 0 && used + 1 + long > wide { lines += 1; used = 0 }
+        lines += long / (wide + 1)
+        used += long % (wide + 1) + (if used > 0 { 1 } else { 0 })
+    }
+    lines
+}
+
+/// What a cache is called in the settings, where the file has only its short name.
+pub fn cache_title(name: str) -> str {
+    for c in drainula.plain_caches() { if c.name == name { return if name == "gradle" { "Gradle caches" } else { c.title.clone() } } }
+    if name == "device-support" { return "iPhone symbols" }
+    if name == drainula.PROJECT_BUILDS { return "Build folders" }
+    if !name.ends_with("-versions") { return name.clone() }
+    let tool = name[0..name.len() - "-versions".len()].clone()
+    let known = match tool { "claude" => "Claude Code", "ndk" => "Android NDK", _ => "" }
+    if known.is_empty() && !tool.is_empty() { known = "${tool[0..1].upper()}${tool[1..tool.len()]}" }
+    "Old $known versions"
+}
+
 /// A reason as a sentence of its own: some begin with a small letter.
 pub fn sentence(s: str) -> str { if !s.is_empty() && s.byte(0) >= 'a' && s.byte(0) <= 'z' { ended("${s[0..1].upper()}${s[1..s.len()]}") } else { ended(s) } }
 

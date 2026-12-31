@@ -148,7 +148,7 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
 priv fn about(s: State, f: Find) -> str {
     let all: Vec<str> = []
     if f.name.len() > 60 { all.push(f.name.clone()) }
-    if f.verdict is .Stays { all.push("This one stays. ${sentence(f.why)}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") } else if f.why.len() > 70 { all.push(sentence(f.why)) }
+    if f.verdict is .Stays { all.push("This one stays. ${sentence(f.why)}") } else if s.looking() && s.again { all.push("It can be ticked once the new look is over.") }
     if !f.place.is_empty() { all.push(at_home(f.place, s.home)) }
     std.text.join(all, "\n")
 }

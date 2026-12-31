@@ -56,7 +56,8 @@ pub struct Round {
 pub enum Errand {
     Settings
     History
-    Clean { id: str, looked: bool }
+    /// `seen` is the reason to look that was on screen when it was ticked.
+    Clean { id: str, seen: Option<str> }
     Restore { n: u64 }
     Change { op: str, key: str, value: str }
 }
@@ -70,7 +71,7 @@ pub enum End {
     Skipped
 }
 
-pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, looked: bool, end: End = .Waiting
+pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, seen: Option<str> = .None, end: End = .Waiting, asks: bool = false
     /// What came free of one that went only in part.
     came: u64 = 0
     /// Something to know about one that went.
@@ -119,6 +120,8 @@ pub struct State {
     whole: bool = false
     /// Unticked by hand: a new scan leaves them so.
     spared: Vec<str> = []
+    /// Finds that need a look, ticked by hand, each with the reason that was on screen then.
+    agreed: Vec<(str, str)> = []
     scan: Scan = .Idle
     step: str = ""
     /// Why the scan refused to go on, when it said so.
@@ -277,6 +280,7 @@ pub fn State.take(mut s: State, line: drainula.Line) {
             s.scan = .Done
             if s.again { s.now = std.mem.replace(mut s.next, Round {}) }
             s.now.settle()
+            s.forget_agreed()
             s.again = false
             s.whole = true
             // Nothing to drink: the last drop falls in an empty flask.
@@ -286,18 +290,18 @@ pub fn State.take(mut s: State, line: drainula.Line) {
             if line.t == "disk" && s.sheet is .Drain && s.drain.over { s.drain.after = line.bytes }
             // Free space isn't a find: the old number is wrong as soon as something went.
             if line.t == "disk" { s.now.free = line.bytes; s.now.total = line.total }
-            if s.again { s.next.take(line, s.spared); return }
-            s.now.take(line, s.spared)
+            if s.again { s.next.take(line, s.spared, s.agreed); return }
+            s.now.take(line, s.spared, s.agreed)
             if line.t == "found" && s.now.index_of(line.id) is .Some(i) { s.now.finds[i].turn = s.together; s.together += 1 }
         }
     }
 }
 
-priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>) {
+priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>, agreed: Vec<(str, str)>) {
     match line.t {
         "disk" => { r.free = line.bytes; r.total = line.total }
         "warning" => r.warnings.push(line.why.clone())
-        "found" => r.take_find(line, spared)
+        "found" => r.take_find(line, spared, agreed)
         "size" => if r.index_of(line.id) is .Some(i) {
             if line.why.is_empty() { r.finds[i].bytes = line.bytes; r.finds[i].size = .Known } else { r.finds[i].size = .Unknown }
         }
@@ -305,18 +309,23 @@ priv fn Round.take(mut r: Round, line: drainula.Line, spared: Vec<str>) {
     }
 }
 
-priv fn Round.take_find(mut r: Round, line: drainula.Line, spared: Vec<str>) {
+priv fn Round.take_find(mut r: Round, line: drainula.Line, spared: Vec<str>, agreed: Vec<(str, str)>) {
     let kind = match line.kind { "running" => Kind.Running, "worktree" => Kind.Worktree, "cache" => Kind.Cache, _ => return }
     // A word this window doesn't know is no permission.
     let verdict = match line.verdict { "goes" => drainula.Verdict.Goes, "look" => drainula.Verdict.Look, _ => drainula.Verdict.Stays }
-    let ticked = verdict is .Goes && !spared.contains(line.id)
+    // What needs a look is ticked only by hand, and stays so as long as the reason is the one that was read.
+    let ticked = match verdict {
+        .Goes => !spared.contains(line.id)
+        .Look => agreed.find_index({ a => a.0 == line.id && a.1 == line.why }) is .Some(_)
+        .Stays => false
+    }
     // Memory is told with the find or never; the rest is measured later. Nothing weighs 0.
     let size: Size = if line.bytes > 0 { .Known } else if kind is .Running { .Unknown } else { .Waiting }
     let find = Find {
         id: line.id.clone(), kind, verdict, name: line.name.clone(), place: line.place.clone(), why: line.why.clone()
         bytes: line.bytes, size, ticked
     }
-    // Told again, it's judged again: a tick given to the old verdict doesn't count for the new one.
+    // Told again, it's judged again.
     if r.index_of(line.id) is .Some(i) { r.finds[i] = find } else { r.finds.push(find) }
 }
 
@@ -456,6 +465,20 @@ pub fn State.tick(mut s: State, id: str) {
     s.now.finds[i].ticked = on
     s.spared.retain { x => x != id }
     if !on && s.now.finds[i].verdict is .Goes { s.spared.push(id.clone()) }
+    s.agreed.retain { x => x.0 != id }
+    if on && s.now.finds[i].verdict is .Look { s.agreed.push((id.clone(), s.now.finds[i].why.clone())) }
+}
+
+/// The reason that was read when `id` was ticked.
+priv fn State.agreed_to(s: State, id: str) -> Option<str> {
+    for (one, why) in s.agreed { if one == id { return .Some(why.clone()) } }
+    .None
+}
+
+/// A tick given to a reason that isn't the one any more is forgotten: it mustn't come back by itself later.
+priv fn State.forget_agreed(mut s: State) {
+    let agreed = std.mem.replace(mut s.agreed, [])
+    for (id, why) in agreed { if s.index_of(id) is .Some(i) && s.now.finds[i].ticked && s.now.finds[i].why == why { s.agreed.push((id.clone(), why.clone())) } }
 }
 
 /// Half a list, or an old one, is no base for a drain while a better one is on its way.
@@ -469,7 +492,7 @@ pub fn State.start_drain(mut s: State, only: Option<Kind>) {
     for kind in ORDER {
         for f in s.now.finds {
             if f.kind != kind || !f.ticked || !within(kind, only) { continue }
-            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known, looked: f.verdict is .Look })
+            items.push(Item { id: f.id.clone(), kind, name: f.name.clone(), place: f.place.clone(), bytes: f.bytes, known: f.size is .Known, seen: if f.verdict is .Look { s.agreed_to(f.id) } else { .None } })
         }
     }
     if items.is_empty() { s.sheet = .None; return }
@@ -485,7 +508,7 @@ priv fn State.next_item(mut s: State) {
     if at < s.drain.items.len() && !s.drain.stopping {
         s.drain.step = ""
         let item = s.drain.items[at]
-        s.errands.push(.Clean { id: item.id.clone(), looked: item.looked })
+        s.errands.push(.Clean { id: item.id.clone(), seen: item.seen.clone() })
         return
     }
     for i in at..s.drain.items.len() { s.drain.items[i].end = .Skipped }
@@ -516,6 +539,7 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
             }
             "started" => begun = true
             "partly" => { partly = true; s.drain.items[at].came = line.bytes }
+            "refused" => if line.verdict == "look" { s.ask_again(at) }
             "left" => why = "Drainula was stopped before its turn, so it wasn't touched."
             "warning" => notes.push(line.why.clone())
             _ => {}
@@ -534,6 +558,14 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
     }
     s.drain.at = at + 1
     s.next_item()
+}
+
+/// It was refused for a reason nobody had read. The old tick is no answer to it: only a new one is.
+priv fn State.ask_again(mut s: State, at: u64) {
+    let id = s.drain.items[at].id.clone()
+    s.drain.items[at].asks = true
+    s.agreed.retain { x => x.0 != id }
+    if s.index_of(id) is .Some(i) { s.now.finds[i].ticked = false }
 }
 
 pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
@@ -589,7 +621,7 @@ pub fn Errand.args(e: Errand) -> Vec<str> {
         .Settings => ["config", "list", "--json"]
         .History => ["history", "--json"]
         // Said apart, so that a find that needs a look only now is refused.
-        .Clean { id, looked } => if looked { ["clean", "--looked", id.clone(), "--json"] } else { ["clean", id.clone(), "--json"] }
+        .Clean { id, seen } => if seen is .Some(why) { ["clean", "--looked", id.clone(), why.clone(), "--json"] } else { ["clean", id.clone(), "--json"] }
         .Restore { n } => ["restore", "$n", "--json"]
         .Change { op, key, value } => ["config", op.clone(), key.clone(), value.clone(), "--json"]
     }
@@ -756,13 +788,37 @@ priv fn said_why(printed: str) -> str {
 pub fn text_of(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
 pub fn number_of(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
 
-/// The finds of a list from top to bottom: the first time as they come, then those that can go before the others.
+/// The parts of a list. Old versions of tools have one of their own: they're many, and all alike.
+@derive(Copy, Eq) pub enum Part { Goes, Look, Old, Stays }
+
+pub fn part_of(f: Find) -> Part {
+    match f.verdict {
+        .Stays => .Stays
+        .Goes => if is_version(f) { .Old } else { .Goes }
+        .Look => if is_version(f) { .Old } else { .Look }
+    }
+}
+
+/// Their ids are `cache:NAME-versions:PATH`, whatever the tool.
+priv fn is_version(f: Find) -> bool {
+    let parts = f.id.split(":")
+    f.kind is .Cache && parts.len() > 2 && parts[1].ends_with("-versions")
+}
+
+/// Where the finds of a part are, those that can go before the others.
+pub fn State.in_part(s: State, kind: Kind, part: Part) -> Vec<u64> {
+    let all = [i for i in 0..s.now.finds.len() if s.now.finds[i].kind == kind && part_of(s.now.finds[i]) == part]
+    if !(part is .Old) { return all }
+    let out = [i for i in all if s.now.finds[i].verdict is .Goes]
+    for i in all { if !(s.now.finds[i].verdict is .Goes) { out.push(i) } }
+    out
+}
+
+/// The finds of a list from top to bottom: the first time as they come, then part by part.
 pub fn State.listed(s: State, kind: Kind) -> Vec<str> {
     if s.looking() && !s.again { return [f.id.clone() for f in s.now.finds if f.kind == kind] }
     let out: Vec<str> = []
-    for verdict in [drainula.Verdict.Goes, drainula.Verdict.Look, drainula.Verdict.Stays] {
-        for f in s.now.finds { if f.kind == kind && f.verdict == verdict { out.push(f.id.clone()) } }
-    }
+    for part in [Part.Goes, Part.Look, Part.Old, Part.Stays] { for i in s.in_part(kind, part) { out.push(s.now.finds[i].id.clone()) } }
     out
 }
 

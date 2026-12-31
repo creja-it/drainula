@@ -29,6 +29,13 @@ say() { # t id kind verdict name place why bytes total
 }
 step() { say step "" "" "" "" "" "$1" 0 0; }
 
+# Every reason to look, as the scan joins them. With `newreason` there's one more once somebody drains.
+keys_why() {
+  printf '%s' "Git ignores .env.local, and the main checkout doesn't have the same; Only lockfiles changed: 1; 2 commits it left behind are nowhere else"
+  plays newreason && [ -e "$FAKE_HOME/drained" ] && printf '%s' "; lsof couldn't say whether a program is working in it"
+  :
+}
+
 # verdict|id|kind|name|place|why|bytes ("?" can't be measured)
 finds() {
   t=/Users/sam/.t3/worktrees
@@ -36,7 +43,6 @@ finds() {
 goes|running:411:1798700000|running|Flutter run|/Users/sam/Developer/shop-app|Nobody started it any more, for 2 days|$((2100 * MB))
 goes|running:512:1798700001|running|Log stream||Left behind 9 hours ago|$((45 * MB))
 goes|running:513:1798700002|running|Gradle daemon|/Users/sam/Developer/shop-app|Idle for 14 hours, and no build is running|$((3900 * MB))
-look|running:sim:8F0C|running|iPhone 17 simulator||It's on, and nothing seems to use it|$((2600 * MB))
 look|running:733:1798700003|running|Next dev server|/Users/sam/Developer/site|It may still serve a page|$((820 * MB))
 stays|running:801:1798700004|running|Vite dev server|/Users/sam/Developer/api|Started 2 hours ago|$((410 * MB))
 goes|worktree:$t/shop-app/fix-login|worktree|shop-app / fix-login|$t/shop-app/fix-login|Every commit is on the remote|$((2600 * MB))
@@ -44,15 +50,20 @@ goes|worktree:$t/api/search-v2|worktree|api / search-v2|$t/api/search-v2|Already
 goes|worktree:$t/shop-app/dark-mode|worktree|shop-app / dark-mode|$t/shop-app/dark-mode|Every commit is on the remote|$((3100 * MB))
 goes|worktree:$t/site/pricing|worktree|site / pricing|$t/site/pricing|Already in main|$((640 * MB))
 look|worktree:$t/site/tmp-main-check|worktree|site / tmp-main-check|$t/site/tmp-main-check|Its repository is gone, so git can't say what's inside|$((480 * MB))
-look|worktree:$t/api/keys|worktree|api / keys|$t/api/keys|Ignored files that aren't in the main checkout: .env.local|?
+look|worktree:$t/api/keys|worktree|api / keys|$t/api/keys|$(keys_why)|?
 stays|worktree:$t/api/quota-limits|worktree|api / quota-limits|$t/api/quota-limits|7 commits are only here|$((1100 * MB))
 stays|worktree:$t/shop-app/new-checkout|worktree|shop-app / new-checkout|$t/shop-app/new-checkout|A T3 Code thread is using it|$((3 * GB))
 stays|worktree:$t/site/hero|worktree|site / hero|$t/site/hero|3 files changed|$((210 * MB))
+look|running:sim:8F0C|running|iPhone 17 simulator||It's on, and nothing seems to use it|$((2600 * MB))
 goes|cache:derived-data|cache|Xcode DerivedData|/Users/sam/Library/Developer/Xcode/DerivedData|Xcode builds it again|$((14200 * MB))
 goes|cache:gradle:/Users/sam/.gradle/caches|cache|Gradle caches|/Users/sam/.gradle/caches|Gradle downloads it again|$((6300 * MB))
 goes|cache:device-support:/Users/sam/Library/Developer/Xcode/iOS DeviceSupport/iPhone16,2 26.1|cache|iOS support files, iPhone16,2 26.1|/Users/sam/Library/Developer/Xcode/iOS DeviceSupport/iPhone16,2 26.1|There's a newer one for the same iPhone|$((4700 * MB))
 look|cache:huggingface|cache|Hugging Face models|/Users/sam/.cache/huggingface/hub|Downloading them again takes long|$((9100 * MB))
 stays|cache:npm|cache|npm|/Users/sam/.npm/_cacache|You asked to keep it|$((2200 * MB))
+goes|cache:gradle-versions:/Users/sam/.gradle/wrapper/dists/gradle-8.12-all|cache|Gradle 8.12|/Users/sam/.gradle/wrapper/dists/gradle-8.12-all|No project in the folders Drainula looks at uses it. Gradle downloads it again if one asks for it|$((640 * MB))
+goes|cache:rust-versions:/Users/sam/.rustup/toolchains/1.88.0-aarch64-apple-darwin|cache|Rust 1.88.0|/Users/sam/.rustup/toolchains/1.88.0-aarch64-apple-darwin|No project in the folders Drainula looks at uses it. rustup downloads it again if one asks for it|$((1300 * MB))
+look|cache:node-versions:/Users/sam/.nvm/versions/node/v20.11.0|cache|Node 20.11.0|/Users/sam/.nvm/versions/node/v20.11.0|No project in the folders Drainula looks at uses it, but the link ~/.local/bin/node leads to it. 3 npm packages installed in it would go with it|$((210 * MB))
+stays|cache:flutter-versions:/Users/sam/fvm/versions/3.41.2|cache|Flutter 3.41.2|/Users/sam/fvm/versions/3.41.2|Used by shop-app|$((2900 * MB))
 LIST
   if plays many; then
     i=0
@@ -110,8 +121,9 @@ scan() {
 }
 
 clean() {
-  looked=no; id=
-  for a; do case $a in --looked) looked=yes;; --json) ;; *) id=$a;; esac; done
+  looked=no; id=; seen=; : >"$FAKE_HOME/drained"
+  # `--looked` comes with the id and the reason that was read.
+  while [ $# -gt 0 ]; do case $1 in --looked) looked=yes; id=$2; seen=$3; shift 3;; --json) shift;; *) id=$1; shift;; esac; done
   row=$(list | awk -F'|' -v id="$id" '$2 == id')
   say disk "" "" "" "" "" "" "$(free)" $((460 * GB))
   say started "$id" "" "" "" "" "" 0 0
@@ -127,7 +139,7 @@ ROW
     */dark-mode) ended 1 refused "$id" "$k" stays "$n" "$p" "2 files changed" 0 0;;
     running:513:*) ended 1 failed "$id" "$k" goes "$n" "$p" "It's still there after 10 seconds" 0 0;;
   esac
-  [ "$v" = look ] && [ $looked = no ] && ended 1 refused "$id" "$k" look "$n" "$p" "Look first: $w" 0 0
+  [ "$v" = look ] && [ "$seen" != "$w" ] && ended 1 refused "$id" "$k" look "$n" "$p" "Look first: $w" 0 0
   plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they belong to somebody else, and are where they were. The rest went" $((b / 2)) "$b"
   sleep "$PACE"
   echo "$id" >>"$gone"

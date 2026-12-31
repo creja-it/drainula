@@ -267,7 +267,17 @@ priv fn total(s: State, kind: Kind, page: Page, title: str, mut v: ui.View<Msg>)
 
 // The three lists
 
-priv const SECTIONS: [(drainula.Verdict, str); 3] = [(drainula.Verdict.Goes, "CAN GO"), (drainula.Verdict.Look, "LOOK FIRST"), (drainula.Verdict.Stays, "STAYS")]
+priv const PARTS: [(Part, str); 4] = [(Part.Goes, "CAN GO"), (Part.Look, "LOOK FIRST"), (Part.Old, "OLD VERSIONS"), (Part.Stays, "STAYS")]
+
+/// How many there are and how much they are, for the title of a part.
+priv fn amounts(s: State, kind: Kind, part: Part, verdict: drainula.Verdict, after: str) -> Vec<str> {
+    let sum = s.sum { f => f.kind == kind && f.verdict == verdict && part_of(f) == part }
+    if sum.count == 0 && part is .Old { return [] }
+    let all: Vec<str> = ["${sum.count}$after"]
+    if !(verdict is .Stays) && sum.count > 0 { all.push(s.sum_so_far(sum, kind is .Running)) }
+    if !(verdict is .Stays) && !s.not_measured(sum).is_empty() { all.push(s.not_measured(sum)) }
+    all
+}
 
 priv fn finds(s: State, kind: Kind, mut v: ui.View<Msg>) {
     let here = s.sum { f => f.kind == kind }
@@ -284,17 +294,27 @@ priv fn finds(s: State, kind: Kind, mut v: ui.View<Msg>) {
                 if here.count > 0 { head(mut v, "SO FAR", "FOUND SO FAR · ${here.count}", false, ROW_PAD) }
                 for f in s.now.finds { if f.kind == kind { find_row(s, f, room, mut v) } }
             } else {
-                for (verdict, title) in SECTIONS {
-                    let sum = s.of(kind, verdict)
-                    if sum.count == 0 && !(verdict is .Goes && here.count > 0) { continue }
-                    let parts: Vec<str> = [title.clone(), "${sum.count}"]
-                    if !(verdict is .Stays) && sum.count > 0 { parts.push(s.sum_so_far(sum, kind is .Running)) }
-                    if !(verdict is .Stays) && !s.not_measured(sum).is_empty() { parts.push(s.not_measured(sum)) }
-                    head(mut v, title, std.text.join(parts, " · "), verdict is .Goes, ROW_PAD)
-                    if sum.count == 0 {
+                for (part, title) in PARTS {
+                    let rows = s.in_part(kind, part)
+                    // That nothing can go is said, unless an old version can.
+                    if rows.is_empty() && !(part is .Goes && here.count > 0 && s.of(kind, .Goes).count == 0) { continue }
+                    let told: Vec<str> = [title.clone()]
+                    let more = match part {
+                        .Goes => amounts(s, kind, part, .Goes, "")
+                        .Look => amounts(s, kind, part, .Look, "")
+                        .Stays => amounts(s, kind, part, .Stays, "")
+                        .Old => {
+                            let both = amounts(s, kind, part, .Goes, " CAN GO")
+                            for one in amounts(s, kind, part, .Look, " TO LOOK AT") { both.push(one.clone()) }
+                            both
+                        }
+                    }
+                    for one in more { told.push(one.clone()) }
+                    head(mut v, title, std.text.join(told, " · "), part is .Goes, ROW_PAD)
+                    if rows.is_empty() {
                         v.row("none", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => words(mut v, "text", "Nothing here can go right now.", 13.0, DIM) }
                     }
-                    for f in s.now.finds { if f.kind == kind && f.verdict == verdict { find_row(s, f, room, mut v) } }
+                    for i in rows { find_row(s, s.now.finds[i], room, mut v) }
                 }
                 if kind is .Worktree { drained(s, past, room, mut v) }
             }
@@ -347,31 +367,45 @@ priv fn nothing(kind: Kind) -> (str, str) {
 
 priv fn find_row(s: State, f: Find, room: u64, mut v: ui.View<Msg>) {
     let stays = f.verdict is .Stays
-    // Someone asked to look must know where.
-    let why = if s.looking() && !s.again { "${verdict_text(f.verdict)} · ${f.why}" } else { f.why.clone() }
     let wide = room + room / 8
-    // The place gives way before the reason does.
-    if f.verdict is .Look && !f.place.is_empty() { why = "$why · ${short(at_home(f.place, s.home), if wide > why.len() + 20 { wide - why.len() - 3 } else { 17 })}" }
+    let told = told_in_row(s, f, wide)
     // While a new look is on, these are about to change.
     let fixed = stays || (s.looking() && s.again)
     let size = find_size(f)
     let moves = v.style(moving_row(f.turn))
-    v.stack(f.id, ui.Box { h: .Fixed { pt: ROW }, style: moves }) { mut v =>
+    v.stack(f.id, ui.Box { min_h: ROW, style: moves }) { mut v =>
         let bare = v.style(ui.Style { hover_bg: .Some(PANEL), pressed_bg: .Some(if fixed { PANEL } else { RAISED }), ..bare() })
-        v.button_box("press", "${f.name}, $size. $why", .Fill, .Fill, bare, if fixed { .Why } else { .Tick(f.id.clone()) })
+        v.button_box("press", "${f.name}, $size. ${std.text.join(told, ". ")}", .Fill, .Fill, bare, if fixed { .Why } else { .Tick(f.id.clone()) })
         if fixed { v.describe(0, "can't be ticked") } else { v.describe_switch(f.ticked) }
         let leaves = v.style(leaving(s.looking() && s.again))
-        v.row("row", ui.Box { h: .Fill, gap: 12.0, align: .Center, style: leaves, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.row("row", ui.Box { min_h: ROW, gap: 12.0, align: .Center, style: leaves, pad: ui.Insets.xy(ROW_PAD, 8.0) }) { mut v =>
             // Said once, by the button under it.
             v.decorative()
             if !stays { tick(mut v, f.ticked, f.name.len()) } else { v.spacer("box", .Fixed { pt: TICK }, .Fixed { pt: TICK }) }
             v.col("what", ui.Box { gap: 4.0 }) { mut v =>
                 words(mut v, "name", short(f.name, room), 13.5, if stays { DIM } else { BONE })
-                words(mut v, "why", short(why, wide), 12.0, DIM)
+                for i in 0..told.len() { words(mut v, "why$i", told[i], 12.0, DIM) }
             }
             figure(mut v, "size", size, if stays || !(f.size is .Known) { DIM } else { BONE })
         }
     }
+}
+
+/// What is under a name. Who ticks something that needs a look agrees to all the reasons, so none of them is
+/// ever cut: each has its own line, or as many as it takes.
+priv fn told_in_row(s: State, f: Find, wide: u64) -> Vec<str> {
+    // Where they're all together, each says what it is.
+    let first = if s.looking() && !s.again || part_of(f) is .Old { "${verdict_text(f.verdict)} · " } else { "" }
+    if !(f.verdict is .Look) { return ["$first${f.why}"] }
+    let all = reasons(f.why)
+    if all.is_empty() { all.push("It didn't say why") }
+    all[0] = "$first${all[0]}"
+    if f.place.is_empty() { return all }
+    // And must know where.
+    let place = at_home(f.place, s.home)
+    if all.len() == 1 && all[0].len() + 20 <= wide { return ["${all[0]} · ${short(place, wide - all[0].len() - 3)}"] }
+    all.push(short(place, wide))
+    all
 }
 priv const ROW: f32 = 52.0
 

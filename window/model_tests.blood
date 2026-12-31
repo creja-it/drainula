@@ -79,10 +79,73 @@ test "a tick doesn't outlive the verdict it was given to" {
     s.take(found("w3", "worktree", "look", 0))
     s.tick("w3")
     assert s.now.finds[s.index_of("w3") ?? 99].ticked
-    s.take(found("w3", "worktree", "look", 0))
+    s.take(drainula.Line { why: "another reason", ..found("w3", "worktree", "look", 0) })
     assert !s.now.finds[s.index_of("w3") ?? 99].ticked
     s.take(found("w1", "worktree", "look", 0))
     assert !s.now.finds[s.index_of("w1") ?? 99].ticked
+}
+
+/// A whole look that finds only `lines`.
+priv fn look_at(mut s: State, lines: Vec<drainula.Line>) {
+    s.start_scan()
+    for l in lines { s.take(l) }
+    s.take(told("done", "", "", 0, 0))
+}
+
+priv fn ticked(s: State, id: str) -> bool { if s.index_of(id) is .Some(i) { s.now.finds[i].ticked } else { false } }
+
+test "a tick given to a reason lasts as long as the reason, to the letter" {
+    let s = some_finds()
+    s.tick("w3")
+    look_at(mut s, [found("w3", "worktree", "look", 0)])
+    assert ticked(s, "w3")
+    let worse = drainula.Line { why: "why of w3; and another", ..found("w3", "worktree", "look", 0) }
+    look_at(mut s, [worse])
+    assert !ticked(s, "w3")
+    // What was agreed to before is no answer any more, not even if it's as it was.
+    look_at(mut s, [found("w3", "worktree", "look", 0)])
+    assert !ticked(s, "w3")
+    // Sure to go, and then not: nobody has read why.
+    look_at(mut s, [found("w1", "worktree", "goes", 0)])
+    assert ticked(s, "w1")
+    look_at(mut s, [found("w1", "worktree", "look", 0)])
+    assert !ticked(s, "w1")
+}
+
+test "refused for a reason nobody had read, it's unticked, and goes with the new one once ticked again" {
+    let s = some_finds()
+    for id in ["w1", "w2", "c1", "p1", "w3"] { s.tick(id) }
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    let no = drainula.Line { verdict: "look", ..told("refused", "w3", "why of w3; and another", 0, 0) }
+    assert answer(mut s, 1, std.json.encode(no), "") == ["clean", "--looked", "w3", "why of w3", "--json"]
+    assert s.drain.items[0].end is .Kept { why } && why == "why of w3; and another"
+    assert s.drain.items[0].asks && !ticked(s, "w3")
+    look_at(mut s, [drainula.Line { why: "why of w3; and another", ..found("w3", "worktree", "look", 0) }])
+    assert !ticked(s, "w3")
+    s.tick("w3")
+    s.errands = []
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    assert answer(mut s, 0, "", "") == ["clean", "--looked", "w3", "why of w3; and another", "--json"]
+}
+
+test "old versions are together, those that can go first, and one in use is with what stays" {
+    let s = State {}
+    look_at(mut s, [
+        found("cache:node-versions:/n/20", "cache", "look", 0), found("cache:gradle", "cache", "goes", 0)
+        found("cache:rust-versions:/r/1", "cache", "goes", 0), found("cache:flutter-versions:/f/3", "cache", "stays", 0)
+        found("cache:uv", "cache", "look", 0), found("cache:x:/a-versions:b", "cache", "goes", 0)
+    ])
+    assert s.listed(.Cache) == ["cache:gradle", "cache:x:/a-versions:b", "cache:uv", "cache:rust-versions:/r/1", "cache:node-versions:/n/20", "cache:flutter-versions:/f/3"]
+}
+
+test "every reason is told apart, and every cache has a readable name" {
+    assert reasons("Git ignores a, b; Only lockfiles changed: 1; ") == ["Git ignores a, b", "Only lockfiles changed: 1"]
+    assert lines_of("one two three", 20) == 1 && lines_of("one two three", 7) == 2 && lines_of("", 7) == 1
+    assert cache_title("ndk-versions") == "Old Android NDK versions" && cache_title("node-versions") == "Old Node versions" && cache_title("npm") == "npm downloads"
+    for name in drainula.cache_names() { assert cache_title(name) != name }
+    assert cache_title("new-thing") == "new-thing"
 }
 
 test "a scan without its last line was cut short" {
@@ -106,7 +169,7 @@ test "programs go first, one run each, and only ticks given to a look are said a
     assert answer(mut s, 0, "", "") == ["clean", "p1", "--json"]
     assert answer(mut s, 0, "", "") == ["clean", "w2", "--json"]
     assert answer(mut s, 1, std.json.encode(told("kept", "w1", "2 files changed since you looked", 0, 0)), "") == ["clean", "w1", "--json"]
-    assert answer(mut s, 0, "", "") == ["clean", "--looked", "w3", "--json"]
+    assert answer(mut s, 0, "", "") == ["clean", "--looked", "w3", "why of w3", "--json"]
     assert answer(mut s, 1, "", "") == ["clean", "c1", "--json"]
     assert s.drain.over
     assert s.drain.gone(true) == Sum { count: 2, bytes: 3_000_000_000, unknown: 1 }
@@ -473,7 +536,7 @@ test "a drain empties by weight, and what stays isn't gone" {
 }
 
 test "of a long drain only what is near is listed, with what couldn't go above" {
-    let items = [Item { id: "$i", kind: .Cache, name: "$i", place: "", bytes: 1, known: true, looked: false } for i in 0..12]
+    let items = [Item { id: "$i", kind: .Cache, name: "$i", place: "", bytes: 1, known: true } for i in 0..12]
     let d = Drain { items }
     assert d.near(5) == [0, 1, 2, 3, 4]
     d.at = 6

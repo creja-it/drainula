@@ -46,6 +46,11 @@ test "ticking a row, and one that stays only says why" {
     press(mut w, mut s, list.child("w4").child("press"))
     assert !ticked(s, "w4")
     assert hint_for(s, list.child("w4").child("press")).starts_with("This one stays. Why of w4.")
+    s.page = .Setup
+    let add = page_id().child("setup").child("rows").child(LISTS[0]).child("new").child("add").child("press")
+    assert hint_for(s, add) == "Write it here first."
+    s.drafts[0] = "~/Projects"
+    assert hint_for(s, add).is_empty()
 }
 
 test "draining asks once, says how it went, and brings a worktree back" {

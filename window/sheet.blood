@@ -264,8 +264,8 @@ priv fn size_or_not(bytes: u64, coming: bool) -> str { if bytes > 0 { drainula.s
 /// The exact words, for who wants them. What they mean was already said outside.
 priv fn details(s: State, mut v: ui.View<Msg>) {
     let said: Vec<str> = []
-    // In SETUP it's the settings that were asked for.
-    let setup = s.page is .Setup && !s.unread.is_empty()
+    // In SETUP it's the settings that were asked for, unless nothing starts at all.
+    let setup = s.page is .Setup && s.dead.is_empty() && !s.unread.is_empty()
     if setup { said.push(s.unread.clone()) }
     else if !s.dead.is_empty() { said.push(s.dead.clone()) } else if s.scan is .Cut { why } { said.push(why.clone()) }
     title(mut v, if said.is_empty() { "What couldn't be checked" } else { "What it said" })

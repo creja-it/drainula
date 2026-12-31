@@ -590,6 +590,12 @@ test "an interruption says what it didn't reach, and what it left without a word
     assert s.drain.items[0].end is .Kept { why } && why.contains("before its turn")
     let _ = answer(mut s, 137, lines([told("started", "w1", "", 0, 0)]), "")
     assert s.drain.items[1].end is .Unsure { why } && why.contains("without saying how it went")
+    // Neither a warning nor what is said of another one tells how this one went.
+    s = some_finds()
+    s.change(.Ask(.Some(.Cache)))
+    s.change(.Drain)
+    let _ = answer(mut s, 137, lines([told("warning", "", "The disk couldn't say how much of it is free", 0, 0), told("started", "c1", "", 0, 0), told("gone", "w9", "It's in the Trash", 0, 0)]), "")
+    assert s.drain.items[0].end is .Unsure { why } && why.starts_with("It ended without saying how it went") && why.ends_with("The disk couldn't say how much of it is free")
 }
 
 test "a clean that can't start says why" {

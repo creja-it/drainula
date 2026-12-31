@@ -146,9 +146,14 @@ priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str,
         for name in names { asked.insert(name.clone()) }
         told.push((path.clone(), names.clone()))
     }
+    let words: Vec<str> = []
+    for name in asked.items_view() { words.push(name.clone()) }
+    let .Some(leads) = ask_leads(a, common, words) else { return all }
+    // Only commits: what is something else, or isn't there any more, mustn't spoil the answer for all.
+    let commits_asked: Set<str> = Set.new<str>()
+    for name in words { if leads.lookup(name) is .Some(commit) && !commit.is_empty() { commits_asked.insert(commit.clone()) } }
     let left: Vec<str> = []
-    for name in asked.items_view() { left.push(name.clone()) }
-    let .Some(leads) = ask_leads(a, common, left) else { return all }
+    for commit in commits_asked.items_view() { left.push(commit.clone()) }
     let paths: Vec<str> = []
     let named: Vec<Vec<str>> = []
     for (path, names) in told {

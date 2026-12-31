@@ -367,6 +367,7 @@ found = [l for i, l in g.items() if "/tables-trees/" in i]; check(found and all(
 g = other("half-git", ""); expect(g, "worktree:" + W + "left-one", "stays", "left commits behind", "half-git"); expect(g, pushed, "goes", "", "half-git")
 expect(other("own-group", ""), pushed, "goes", "", "own-group")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")
+expect(g, program("server")["id"], "look", "serve a page; launchd couldn't say", "no-launchctl")
 g = other("no-ps", "ps couldn't"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] != "worktree"), "no-ps: only worktrees go")
 other("no-xcrun", "xcrun")
 print(f"scan: {checks} checks, {bad} failed")

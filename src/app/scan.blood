@@ -63,11 +63,12 @@ pub fn scan_command(r: Reply, home: str, args: Vec<str>) -> u8 needs { std.sys.F
             work(q, ready, workers, base.env, base.far) { size => heard(told, built, size) }
         } }
         {
-            find_all(base, told, q, ready, built)
+            // The others begin as soon as there's nothing left to find but the big build folders: these
+            // are waited for, and one worker would take long.
+            find_all(base, told, q, ready, built, all_told, workers)
             say(told, step_line("Measuring"))
             let later = told.with { mut all => std.mem.take(mut all.later) }
             for w in later { add_wish(q, ready, w) }
-            all_told.release(workers)
             close_queue(q, ready, workers)
         }
     }
@@ -88,8 +89,9 @@ priv fn heard(told: std.sync.Mutex<Told>, built: std.sync.Semaphore, size: Line)
 }
 
 /// Finds everything. Questions that don't depend on each other are asked
-/// together, and a find is told as soon as what it depends on is known.
-priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, built: std.sync.Semaphore) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Disk } {
+/// together, and a find is told as soon as what it depends on is known. The other `workers` may begin when
+/// only the build folders of projects are left.
+priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, built: std.sync.Semaphore, all_told: std.sync.Semaphore, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Disk } {
     scope {
         let running = fork { ask_running(base) }
         let open = fork { ask_open(base) }
@@ -131,6 +133,7 @@ priv fn find_all(base: Around, told: std.sync.Mutex<Told>, q: std.sync.Mutex<Que
 
         // Only the big ones are finds, so these are measured before they're told.
         say(told, step_line("Looking at the build folders of projects"))
+        all_told.release(workers)
         built.acquire(walked.builds.len())
         std.tasks.for_n_unordered(walked.builds.len(), WIDTH) { i => {
             let .Some(size) = told.with { mut all => all.builds.lookup(walked.builds[i]) } else { return }

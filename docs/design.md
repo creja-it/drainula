@@ -162,7 +162,7 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-**The `size` of a find always comes after its `found`, but not after all of them.** Those that can go are measured first, and one worker begins while finds are still being looked for. After the step `Measuring`, which comes when all are told, the other workers join it, and `look` and `stays` have their turn. Among those with the same verdict the ones that look smaller come first, so most sizes are known early.
+**The `size` of a find always comes after its `found`, but not after all of them.** Those that can go are measured first, and one worker begins while finds are still being looked for. The other workers join it when only the `project-builds` are left to tell, because those are waited for. After the step `Measuring`, which comes when all are told, `look` and `stays` have their turn. Among those with the same verdict the ones that look smaller come first, so most sizes are known early.
 Only `project-builds` are measured before they're told: under 50 MB they aren't finds, and git isn't even asked.
 Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds` the order changes from one scan to the next, and so does the order of the sizes.
 A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.

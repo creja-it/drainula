@@ -1130,7 +1130,7 @@ def again():
     check(r["kept_by"] == "" and r["aside"] == [] and h.git(api, "for-each-ref", "refs/drainula") == "", f"what didn't go names no reference: {r}")
     stage(p["refused"])
     os.rename(p["refused"], f"{h.trees}/refused moved")
-    restore(2, 1, "wasn't removed")
+    restore(2, 1, "because it wasn't removed")
     kept(f"{h.trees}/refused moved", "refused", "never removed")
     note(2, state="started")
     restore(2, 1, f"it's at {h.trees}/refused moved")
@@ -1145,10 +1145,11 @@ def again():
     h.git(api, "worktree", "add", "-q", "--detach", f"{h.root}/other/refused", "origin/main")
     check(restore(2, 0)["branch"] == "refused" and there(f"{h.root}/other/refused/a.txt") and there(entry("refused")), "another worktree with its name is left alone")
 
-    # Cut short for real: the folder goes, and git can't finish.
+    # Cut short for real: the folder goes, and git can't finish. The one above it goes too when it's
+    # empty: then git finds the entry only as it wrote it.
     for n in ("stale", "behind-link", "other-case"):
         name = h.git(p[n], "rev-parse", "--git-dir")
-        h.hook(f"remove-{n}", f"rm -rf '{p[n]}'; echo busy > '{name}/locked'")
+        h.hook(f"remove-{n}", f"rm -rf '{p[n]}'; rmdir '{os.path.dirname(p[n])}'; echo busy > '{name}/locked'")
         h.expect(h.clean(W(n), code=0), W(n), "gone", "Git still lists it")
         os.remove(f"{name}/locked")
         n_ = h.records()[-1]["n"]

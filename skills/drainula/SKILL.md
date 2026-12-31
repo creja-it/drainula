@@ -33,7 +33,9 @@ Run `drainula` alone for its usage, and trust it over this page.
    - `look`: it may be wanted. Say the reason in the user's words, and what would be lost.
    - `stays`: it's in use or it's kept. Only mention it when asked.
    Running things have memory in `bytes`, not disk. A cache comes back by itself, but the next build is slower.
-   Old versions of tools are caches too, `cache:NAME-versions:PATH`: one a project asks for stays.
+   A `size` line with a `why` is only a part, or nothing: say "at least", or that it isn't known.
+   Old versions of tools are caches too, `cache:NAME-versions:PATH`: one a project asks for stays. One that goes may
+   not come back by itself, so read them its `why`.
    In a sandbox the scan may miss things and say so in `warning`: ask to run it outside rather than trust a part.
 3. Ask which ones. Names are for people, ids are for the command.
 4. `drainula clean --dry-run ID... --json` with their choice, and tell them if something would be refused.

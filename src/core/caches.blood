@@ -151,10 +151,11 @@ pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgemen
     if !f.open_app.is_empty() { return stays("${f.open_app} is open") }
     if f.in_use { return stays("A program is using it") }
     if by_builds && f.building { return stays("A build is running") }
-    if !f.known { return look("The Mac couldn't say whether it's in use") }
+    let slow = "It comes back, but it may take long, or not be needed at all"
+    if !f.known { return look_at_all(if verdict is .Look { [slow] } else { [] }, ["The Mac couldn't say whether it's in use"]) }
     match verdict {
         .Goes => goes("It comes back by itself when it's needed")
-        .Look => look("It comes back, but it may take long, or not be needed at all")
+        .Look => look(slow)
         .Stays => stays("")
     }
 }

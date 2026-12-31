@@ -40,7 +40,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 wt dev-foo dev/foo; lonely "$W/dev-foo"
@@ -64,6 +64,8 @@ echo b > "$W/changed/a.txt"; echo b > "$W/new-file/a new file.txt"
 echo 'X=1' > "$W/env-new/production.env"
 echo "OTHER=1" > "$W/env-differs/.env"; echo "SAME=1" > "$W/env-same/.env"; echo "X=1" > "$W/env-only/.env.local"
 ln -s "$DEV/api/.env" "$W/env-link/.env.link"
+echo b > "$W/many-reasons/pubspec.lock"; echo "X=1" > "$W/many-reasons/.env.local"
+git -C "$W/many-reasons" update-index --assume-unchanged a.txt; echo mine > "$W/many-reasons/a.txt"
 mkdir -p "$W/env-in-modules/node_modules/x" "$W/private-key/private/deep"
 echo k > "$W/env-in-modules/node_modules/x/.env"; echo k > "$W/private-key/private/deep/a.pem"
 git init -q "$W/nested-clone/clones/x"
@@ -245,6 +247,7 @@ def expect(f, id, verdict, why="", where="whole"):
     check((l is None) if verdict is None else (l is not None and l["verdict"] == verdict and why in l["why"]), f"{where}: {id.replace(T, '')}: wanted {verdict} {why!r}, got {got}")
 
 lines = load("whole"); f = finds(lines)
+REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: 1"
 trees = {
     "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"),
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
@@ -252,7 +255,7 @@ trees = {
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"),
-    "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
+    "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
     "busy": ("stays", "program"), "busy è": ("stays", "program"), "t3-used": ("stays", "T3 Code"), "t3-asking": ("stays", "T3 Code"),
     "a-routine-7": ("stays", "configuration"), "kept-by-link": ("stays", "configuration"), "a-copy": ("stays", "another folder"), "broken-head": ("stays", "couldn't"),
@@ -317,10 +320,10 @@ def other(name, warns):
     ls = load(name); check(any(l["t"] == "warning" and warns in l["why"] for l in ls) if warns else not any(l["t"] == "warning" for l in ls), f"{name}: warning {warns!r}")
     return finds(ls)
 for name in ["t3-changed", "t3-garbage"]:
-    g = other(name, "T3 Code"); expect(g, pushed, "look", "T3 Code", name); expect(g, dirty, "stays", "1 file", name)
+    g = other(name, "T3 Code"); expect(g, pushed, "look", "T3 Code", name); expect(g, "worktree:" + W + "many-reasons", "look", REASONS + "; T3 Code couldn't", name); expect(g, dirty, "stays", "1 file", name)
     check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), f"{name}: no worktree goes")
 expect(other("no-t3", ""), "worktree:" + W + "t3-used", "goes", "", "no-t3")
-g = other("no-lsof", "lsof"); expect(g, pushed, "look", "lsof", "no-lsof"); expect(g, dirty, "stays", "1 file", "no-lsof")
+g = other("no-lsof", "lsof"); expect(g, pushed, "look", "lsof", "no-lsof"); expect(g, "worktree:" + W + "many-reasons", "look", REASONS + "; lsof couldn't", "no-lsof"); expect(g, dirty, "stays", "1 file", "no-lsof")
 check(not any(l["verdict"] == "goes" for l in g.values()), "no-lsof: nothing goes")
 g = other("no-git", "Git couldn't list"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "worktree"), "no-git: no worktree goes"); expect(g, pushed, "stays", "couldn't", "no-git")
 g = other("no-launchctl", "launchctl"); check(not any(l["verdict"] == "goes" for l in g.values() if l["kind"] == "running"), "no-launchctl: no program goes")

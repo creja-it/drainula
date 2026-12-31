@@ -14,6 +14,8 @@ Every find has a **verdict**, with a reason in plain words:
 - `look`: someone has to look first. Can be ticked by hand.
 - `stays`: can't be ticked, in the window or from the command line.
 
+When there's more than one reason to look, for any kind of find, `why` has them all. A reason depends only on how things are: the same state gives the same words, without ages or times, so that it can be compared with the one somebody saw.
+
 Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything that needs `sudo`.
 
 ## Parts
@@ -61,7 +63,7 @@ Where the commits of all worktrees of a repository are is asked to git once, wit
 `lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
 A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
 
-**`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
+**`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked. `why` then holds **every reason to look**, with `; ` between them: first what couldn't be had back (12, 11, 9), then what couldn't be asked (`lsof`, T3 Code). Who agrees to remove it has read them all. The first `stays` ends it:
 
 1. `keep.folders` matches → `stays`
 2. a program works inside it, or runs from it → `stays`. If `lsof` failed or said nothing → `look`

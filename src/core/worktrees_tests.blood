@@ -73,18 +73,24 @@ test "stays, in its order" {
     assert said(o, g) == "stays 1 file has changes that aren't committed"
     g.changes = .Some(Changes { locks: 1 })
     assert said(o, g) == "stays Hm"
-    // From here on nothing says stays, and the reasons to look come in their order.
+    // From here on nothing says stays, and all the reasons to look are told: first what would be lost.
     g.doubt = ""
-    assert said(o, g).starts_with("look lsof")
-    o.busy = .Some(false)
-    assert said(o, g).starts_with("look T3 Code")
-    o.thread = .No
-    assert said(o, g) == "look Only lockfiles changed: 1"
-    g.changes = .Some(Changes {})
-    assert said(o, g) == "look Git was told not to look at a.txt, and there are changes there"
-    g.hidden = .Some([])
-    assert said(o, g) == "look Git ignores .env, and the main checkout doesn't have the same"
+    let ignored = "Git ignores .env, and the main checkout doesn't have the same"
+    let hidden = "Git was told not to look at a.txt, and there are changes there"
+    let locks = "Only lockfiles changed: 1"
+    let lsof = "lsof couldn't say whether a program is working in it"
+    let threads = "T3 Code couldn't say whether a thread is using it"
+    assert said(o, g) == "look $ignored; $hidden; $locks; $lsof; $threads"
+    g.only_here = .None
+    assert said(o, g) == "look The files git ignores couldn't all be checked; $hidden; $locks; $lsof; $threads"
     g.only_here = .Some([])
+    assert said(o, g) == "look $hidden; $locks; $lsof; $threads"
+    g.hidden = .Some([])
+    o.thread = .No
+    assert said(o, g) == "look $locks; $lsof"
+    g.changes = .Some(Changes {})
+    assert said(o, g) == "look $lsof"
+    o.busy = .Some(false)
     assert said(o, g) == "goes Its work is in main"
     g.unpushed = .Some(0)
     assert said(o, g) == "goes Every commit is on the remote"
@@ -92,6 +98,7 @@ test "stays, in its order" {
 
 test "a repository that is gone" {
     assert judge_worktree(Outside { repository_gone: true, ..calm() }, .None) == look("Its repository is gone, so git can't say what's inside")
+    assert judge_worktree(Outside { repository_gone: true, busy: .None, ..calm() }, .None).why == "Its repository is gone, so git can't say what's inside; lsof couldn't say whether a program is working in it"
     assert judge_worktree(Outside { repository_gone: true, idle_minutes: .Some(1), ..calm() }, .None).verdict == .Stays
     assert judge_worktree(Outside { repository_gone: true, busy: .Some(true), ..calm() }, .None).verdict == .Stays
 }

@@ -23,7 +23,8 @@ test "verdicts on caches" {
     assert judge_cache(.Goes, false, CacheFacts { open_app: "Xcode" }) == stays("Xcode is open")
     assert judge_cache(.Goes, false, CacheFacts { in_use: true }).verdict == .Stays
     assert judge_cache(.Goes, true, CacheFacts { building: true }).verdict == .Stays && judge_cache(.Goes, false, CacheFacts { building: true }).verdict == .Goes
-    assert judge_cache(.Goes, false, CacheFacts { known: false }).verdict == .Look
+    assert judge_cache(.Goes, false, CacheFacts { known: false }) == look("The Mac couldn't say whether it's in use")
+    assert judge_cache(.Look, false, CacheFacts { known: false }) == look("It comes back, but it may take long, or not be needed at all; The Mac couldn't say whether it's in use")
 }
 
 test "a link may lead too far" {

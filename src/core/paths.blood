@@ -21,6 +21,11 @@ pub fn expand_home(path: str, home: str) -> str {
     if path.starts_with("~/") { std.path.join(home, path[2..].clone()) } else { path.clone() }
 }
 
+/// The way back: a path under the home folder with `~` for it.
+pub fn at_home(path: str, home: str) -> str {
+    if home.len() > 1 && path.starts_with(home) && (path.len() == home.len() || path.byte(home.len()) == '/') { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
 /// Whether `text` matches `pattern`, where `*` stands for anything, `/` too: keeping too much is
 /// the safe mistake.
 pub fn matches(pattern: str, text: str) -> bool {

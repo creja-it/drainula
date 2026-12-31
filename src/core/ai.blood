@@ -42,8 +42,11 @@ priv const AI_RULES: str = """
     """
 
 pub fn ai_request(r: AiRequest, home: str) -> str {
+    // The short way: who the owner is doesn't matter to the AI.
+    let known = Config { look_folders: .Some([at_home(f, home) for f in r.config.look_folders ?? []]), keep_folders: [at_home(f, home) for f in r.config.keep_folders], ..r.config.clone() }
+    let keys = all_keys()
     let s = "Propose changes to the settings of Drainula for this person.\n\nBEGIN DATA\nWhat they said: ${std.json.encode(r.words)}\n\nThe settings now:\n"
-    for k in all_keys() { s.push("- ${k.name} = ${shown_value(at_homes(r.config, home), k.name, [])}\n") }
+    for k in keys { s.push("- ${k.name} = ${shown_value(known, k.name, [])}\n") }
     s.push("\nWhat was found on this Mac:\n")
     if r.finds.is_empty() { s.push("- nothing yet\n") }
     for kind in [RUNNING, WORKTREE, CACHE] {
@@ -61,10 +64,10 @@ pub fn ai_request(r: AiRequest, home: str) -> str {
     else { s.push("\nDon't ask anything else: leave \"question\" and \"options\" empty.\n") }
     s.push(AI_RULES)
     s.push("\nSettings:\n")
-    for k in all_keys() { s.push("- ${k.name} (${if k.hi > 0 { "a whole number, ${k.lo} to ${k.hi}" } else { "a list" }}): ${k.about}\n") }
-    let caches: Vec<str> = []
-    for c in plain_caches() { caches.push("${c.name} (${c.title})") }
-    for name in cache_names() { if plain_caches().find_index({ c => c.name == name }) is .None { caches.push(name.clone()) } }
+    for k in keys { s.push("- ${k.name} (${if k.hi > 0 { "a whole number, ${k.lo} to ${k.hi}" } else { "a list" }}): ${k.about}\n") }
+    let plain = plain_caches()
+    let caches = ["${c.name} (${c.title})" for c in plain]
+    for name in cache_names() { if plain.find_index({ c => c.name == name }) is .None { caches.push(name.clone()) } }
     s.push("The caches there are: ${std.text.join(caches, ", ")}.\n")
     s
 }
@@ -76,18 +79,6 @@ priv fn ai_name(name: str, home: str) -> str {
     let n: u64 = 0
     for c in printable(bare).chars() { if n < AI_NAME { std.text.push_scalar(mut out, c) }; n += 1 }
     out
-}
-
-/// `path` the short way: who the owner is doesn't matter to the AI.
-priv fn in_home(path: str, home: str) -> str {
-    if home.len() > 1 && path.starts_with(home) && (path.len() == home.len() || path.byte(home.len()) == '/') { "~${path[home.len()..path.len()]}" } else { path.clone() }
-}
-
-priv fn at_homes(c: Config, home: str) -> Config {
-    Config {
-        look_folders: .Some([in_home(f, home) for f in c.look_folders ?? []]), keep_folders: [in_home(f, home) for f in c.keep_folders]
-        ..c.clone()
-    }
 }
 
 // The answer
@@ -192,6 +183,8 @@ pub struct JudgedEdits {
 /// spoil the others, and any choice among the offers can be made together.
 pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdits {
     let done = JudgedEdits {}
+    let text = config_text(now)
+    let before: Option<Config> = try { .Some(parse_config(text, home)?) } catch { ConfigError { .. } => .None }
     for p in proposed {
         for e in single_edits(now, p.edit, home) {
             let twin = done.offers.find_index { o => o.edit.key == e.key && (e.op is .Set || o.edit.values == e.values) }
@@ -200,9 +193,8 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdi
                 continue
             }
             try {
-                let text = config_text(now)
                 let after = parse_config(apply_edits(text, [e.clone()], home, [])?, home)?
-                if after == parse_config(text, home)? { done.same += 1; continue }
+                if before is .Some(b) && after == b { done.same += 1; continue }
                 let was = if e.key == "wait.worktree_minutes" { now.worktree_minutes } else if e.key == "wait.program_hours" { now.program_hours } else { 0 }
                 done.offers.push(Offer { edit: e.clone(), why: p.why.clone(), loosens: loosens(now, after), was })
             } catch { ConfigError { msg } => done.left.push(LeftOut { what: edit_text(e), why: without_key(msg, e.key), edit: .Some(e.clone()) }) }
@@ -224,7 +216,7 @@ priv fn single_edits(now: Config, e: Edit, home: str) -> Vec<Edit> {
     let values: Vec<str> = []
     for v in e.values {
         let written = v.clone()
-        if e.key == "look.folders" || e.key == "keep.folders" { for h in have { if in_home(h, home) == v { written = h.clone() } } }
+        if e.key == "look.folders" || e.key == "keep.folders" { for h in have { if at_home(h, home) == v { written = h.clone() } } }
         values.push(written)
     }
     let all: Vec<Edit> = []

@@ -15,7 +15,7 @@ pub fn short(s: str, max: u64) -> str {
 }
 
 pub fn at_home(place: str, home: str) -> str {
-    if !home.is_empty() && place.starts_with(home) && (place.len() == home.len() || place.byte(home.len()) == '/') { "~${place[home.len()..place.len()]}" } else { place.clone() }
+    drainula.at_home(place, home)
 }
 
 pub fn hours_text(hours: i64) -> str { if hours >= 48 && hours % 24 == 0 { "${hours / 24} days" } else if hours == 1 { "1 hour" } else { "$hours hours" } }

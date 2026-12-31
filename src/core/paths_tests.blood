@@ -24,6 +24,7 @@ test "what keeps a folder" {
 
 test "home" {
     assert expand_home("~", "/h") == "/h" && expand_home("~/a", "/h") == "/h/a" && expand_home("~a", "/h") == "~a"
+    assert at_home("/h/a", "/h") == "~/a" && at_home("/h", "/h") == "~" && at_home("/ha", "/h") == "/ha" && at_home("/a", "/") == "/a" && at_home("/a", "") == "/a"
 }
 
 test "sizes" {

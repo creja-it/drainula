@@ -214,14 +214,14 @@ priv fn read_way(a: Around, l: Line) -> Result<Way, str> needs { std.sys.Process
 }
 
 /// Removes a cache; when it's a link, only what is in the folder it leads to. `way` is where it was
-/// when it was judged.
-pub fn remove_cache(a: Around, l: Line, way: Way) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
+/// when it was judged, and `told` hears how much has come free so far.
+pub fn remove_cache(a: Around, l: Line, way: Way, told: |u64| -> ()) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     match read_way(a, l) {
         .Ok(now) => if now != way { return failed("It isn't what it was a moment ago") }
         .Err(why) => return failed(why)
     }
     let is_link = way.is_link
-    let d = drain(way.real, way.inode, is_link)
+    let d = drain(way.real, way.inode, is_link, told)
     if d.left == 0 { return Ending { t: GONE.clone(), bytes: d.bytes, total: d.bytes, why: if is_link { "Emptied; the link and its folder are still there" } else { "" } } }
     let why = "${count_text(d.left, "thing", "things")} couldn't be removed: ${d.why}"
     let left = measure(a.env, l.id, l.place).bytes

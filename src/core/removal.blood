@@ -3,6 +3,8 @@ namespace drainula
 
 /// How the cleaning of one thing ends, in the `t` of its line and in the history.
 pub const STARTED: str = "started"
+/// It passed every check and is being removed: `bytes` is how much of it went so far, when that can be known.
+pub const GOING: str = "going"
 pub const GONE: str = "gone"
 /// Something went for good and something is still there.
 pub const PARTLY: str = "partly"

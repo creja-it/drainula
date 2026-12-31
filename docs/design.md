@@ -33,8 +33,10 @@ so people, scripts and agents all go through the same checks.
 
 ### In the window
 
-What moves says something that happened: the flask holds what is ticked, a drop falls when something big is found, and during a drain
-it empties by the weight of what really went. Answers to a hand take less than 200 ms, what comes in up to 400, and only the liquid takes longer.
+What moves says something that happened: the flask of the first page holds what is ticked, a drop falls when something big is found, and during a drain
+it empties by the weight of what really went. The drain's own sheet shows where it goes: a pipe bites the find that is being removed, and its blood goes
+through the test tube of its kind into a second flask, which fills. A cache empties by the `going` lines; a worktree, which git removes without a word, stays
+full until it's `gone` and empties then. What is in the pipes moves only between the first `going` and the end. Answers to a hand take less than 200 ms, what comes in up to 400, and only the liquid takes longer.
 Nothing waits for a movement to end, and when nothing happens nothing is drawn. With Reduce Motion everything is in its place at once.
 
 | Keys | What |
@@ -245,6 +247,7 @@ Only one `clean` or `restore` at a time: a second one is refused. A rehearsal ta
 |---|---|
 | `disk` | `bytes` free of `total`. First of all, and again before `done`: the space before and after. |
 | `started` | It's being judged again, and then removed. Only `id` is filled. |
+| `going` | It passed every check and is being removed now. `bytes` is how much of it went so far, and `total` what it was measured to hold, or 0. The first has 0 bytes; only a cache has others after it, at most ten a second. |
 | `gone` | It went. `bytes` came free of the `total` it held. `why` is empty, or says something to know: `It's in the Trash`. |
 | `partly` | Something went for good and something is still there: `why` says what and why. So is a worktree whose generated files and lockfiles were put back and that git then refused. |
 | `failed` | It was tried and is all still there, `why` says why: a program that doesn't quit, a file that came in at the last moment. |

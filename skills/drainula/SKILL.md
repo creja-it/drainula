@@ -40,6 +40,7 @@ Run `drainula` alone for its usage, and trust it over this page.
 3. Ask which ones. Names are for people, ids are for the command.
 4. `drainula clean --dry-run ID... --json` with their choice, and tell them if something would be refused.
 5. `drainula clean ID... --json`. Each thing is judged again first, so it may be refused now: `why` says the reason.
+   `going` lines only say how far it is: the end is another line.
 6. Report what went (`gone`), what went in part (`partly`), what didn't (`failed`, `refused`, `left`) and why. `bytes` is what
    came free.
 

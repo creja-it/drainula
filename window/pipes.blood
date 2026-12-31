@@ -1,0 +1,99 @@
+/// The ways of the pipes, and the shapes of what they join. Pure.
+namespace drainula.window
+
+/// Half of how wide a pipe is, outside and inside, and how much more where a gulp goes by.
+pub const PIPE_OUT: f64 = 3.75
+pub const PIPE_IN: f64 = 2.1
+pub const SWELL: f64 = 1.8
+/// From a gulp to the next, and half of how long one is.
+priv const APART: f64 = 34.0
+priv const GULP: f64 = 6.0
+
+/// Points along a way, and how far each one is from its beginning.
+pub struct Pipe { points: Vec<Point>, far: Vec<f64>, long: f64 }
+
+pub fn pipe_of(points: Vec<Point>) -> Pipe {
+    let far: Vec<f64> = [0.0]
+    let long = 0.0
+    for i in 1..points.len() {
+        long += std.f64.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+        far.push(long)
+    }
+    Pipe { points: points.clone(), far, long }
+}
+
+/// The piece that is `at` points from the beginning, by its end.
+priv fn Pipe.piece(p: Pipe, at: f64) -> u64 {
+    let (low, high): (u64, u64) = (1, p.points.len() - 1)
+    while low < high {
+        let mid = (low + high) / 2
+        if p.far[mid] < at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+pub fn Pipe.point(p: Pipe, at: f64) -> Point {
+    let i = p.piece(at)
+    let (a, b) = (p.points[i - 1], p.points[i])
+    let len = p.far[i] - p.far[i - 1]
+    let t = if len == 0.0 { 0.0 } else { std.num.clamp((at - p.far[i - 1]) / len, 0.0, 1.0) }
+    Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+/// The points `half` away from it on its two sides, `at` points from its beginning.
+pub fn Pipe.sides(p: Pipe, at: f64, half: f64) -> (Point, Point) {
+    let here = p.point(at)
+    // Where it's going is asked a little before and a little after, so that it turns without a corner.
+    let (a, b) = (p.point(std.num.max(at - 2.0, 0.0)), p.point(std.num.min(at + 2.0, p.long)))
+    let len = std.num.max(std.f64.hypot(b.x - a.x, b.y - a.y), 0.001)
+    let (dx, dy) = ((b.x - a.x) / len * half, (b.y - a.y) / len * half)
+    (Point { x: here.x + dy, y: here.y - dx }, Point { x: here.x - dy, y: here.y + dx })
+}
+
+/// How much of a gulp is there, from 0 to 1, when they have gone `phase` points.
+pub fn gulp(at: f64, phase: f64) -> f64 {
+    let t = (at - phase) / APART
+    let near = (t - std.f64.round(t)).abs() * APART
+    if near >= GULP { 0.0 } else { 0.5 + 0.5 * std.f64.cos(near / GULP * std.f64.PI) }
+}
+
+/// It comes to the mouth of the tube from the left, over the tubes that are above it and never across them.
+pub fn feeder_way(from: Point, mouth: Point) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let y = mouth.y - 12.0
+    bend(mut out, from.x, from.y, from.x + 48.0, from.y, from.x + 38.0, y, mouth.x - 12.0, y)
+    bend(mut out, mouth.x - 12.0, y, mouth.x - 4.0, y, mouth.x, y + 4.0, mouth.x, mouth.y + 8.0)
+    out
+}
+
+/// From the bottom of a tube, up along the trunk they share, and down to `end`.
+pub fn outlet_way(from: Point, trunk: f64, over: f64, end: Point) -> Vec<Point> {
+    let low = from.y + 12.0
+    let out: Vec<Point> = [from]
+    corner(mut out, Point { x: from.x, y: low }, Point { x: 0.0, y: -6.0 }, Point { x: 14.0, y: 0.0 })
+    corner(mut out, Point { x: trunk, y: low }, Point { x: -14.0, y: 0.0 }, Point { x: 0.0, y: -14.0 })
+    corner(mut out, Point { x: trunk, y: over }, Point { x: 0.0, y: 14.0 }, Point { x: 14.0, y: 0.0 })
+    corner(mut out, Point { x: end.x, y: over }, Point { x: -14.0, y: 0.0 }, Point { x: 0.0, y: 14.0 })
+    out.push(end)
+    out
+}
+
+/// A round corner at `c`, from as far as `a` to as far as `b`.
+priv fn corner(mut out: Vec<Point>, c: Point, a: Point, b: Point) {
+    bend(mut out, c.x + a.x, c.y + a.y, c.x + a.x * 0.45, c.y + a.y * 0.45, c.x + b.x * 0.45, c.y + b.y * 0.45, c.x + b.x, c.y + b.y)
+}
+
+pub const TUBE_H: f64 = 66.0
+
+/// A test tube with the middle of its mouth at `x`, `y`.
+pub fn tube_shape(x: f64, y: f64) -> Vec<Point> {
+    let out: Vec<Point> = [Point { x: x - 11.0, y }, Point { x: x + 11.0, y }]
+    let low = y + TUBE_H
+    bend(mut out, x + 11.0, low - 11.0, x + 11.0, low + 3.6, x - 11.0, low + 3.6, x - 11.0, low - 11.0)
+    out
+}
+
+/// A folder 48 points wide and 37 high.
+pub fn folder_shape() -> Vec<Point> {
+    [Point { x: 0.0, y: 4.0 }, Point { x: 3.0, y: 0.0 }, Point { x: 17.0, y: 0.0 }, Point { x: 21.0, y: 5.0 }, Point { x: 48.0, y: 5.0 }, Point { x: 48.0, y: 37.0 }, Point { x: 0.0, y: 37.0 }]
+}

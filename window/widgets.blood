@@ -2,7 +2,7 @@
 namespace drainula.window
 
 /// These sides are shared with the next triangle, so no seam shows between them.
-priv const FAN_EDGES: u32 = 8 | 32
+pub const FAN_EDGES: u32 = 8 | 32
 pub const ALL_EDGES: u32 = 8 | 16 | 32
 
 /// What is pressed, over what is drawn: nothing to see. Where the keyboard is, is drawn once for all, in `reached`.

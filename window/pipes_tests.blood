@@ -1,0 +1,26 @@
+namespace drainula.window
+
+test "a pipe ends where it should, and never leaves the picture" {
+    let end = Point { x: 585.0, y: 124.0 }
+    for y in [96.0f64, 198.0, 300.0] {
+        let p = pipe_of(outlet_way(Point { x: 384.0, y }, 478.0, 64.0, end))
+        assert p.point(0.0).x == 384.0 && p.point(p.long).y == end.y
+        for i in 0..100 {
+            let (a, b) = p.sides(p.long * i.to_f64() / 99.0, 5.0)
+            for q in [a, b] { assert q.x > 378.0 && q.x < 591.0 && q.y > 58.0 && q.y < RIG_H }
+        }
+    }
+}
+
+test "its two sides are as far apart as it's wide" {
+    let p = pipe_of(feeder_way(Point { x: 290.0, y: 280.0 }, Point { x: 384.0, y: 30.0 }))
+    for i in 0..40 {
+        let (a, b) = p.sides(p.long * i.to_f64() / 39.0, 3.0)
+        assert (std.f64.hypot(a.x - b.x, a.y - b.y) - 6.0).abs() < 0.01
+    }
+}
+
+test "a gulp goes on with what pushes it" {
+    assert gulp(0.0, 0.0) > 0.99 && gulp(17.0, 0.0) == 0.0
+    assert gulp(17.0, 17.0) > 0.99 && gulp(34.0, 0.0) > 0.99
+}

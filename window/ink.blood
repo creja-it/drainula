@@ -82,7 +82,7 @@ pub fn flask_shape() -> Vec<Point> {
 }
 
 /// A Bézier curve from `a` to `d`, in short straight steps.
-priv fn bend(mut out: Vec<Point>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) {
+pub fn bend(mut out: Vec<Point>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) {
     for i in 0..25 {
         let t = i.to_f64() / 24.0
         let u = 1.0 - t

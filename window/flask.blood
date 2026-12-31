@@ -10,6 +10,10 @@ namespace drainula.window
     scale: f64 = 1.0
     /// How thick its outline is, before `scale`.
     glass: f64 = 1.9
+    /// A pipe comes down its neck, and this much of a stream out of it, from 0 to 1. `phase` is how far what
+    /// is in the pipe has gone.
+    fed: Option<f64> = .None
+    phase: f64 = 0.0
 }
 
 priv const BELLY: Point = Point { x: 75.0, y: 130.0 }
@@ -27,10 +31,38 @@ pub fn flask(mut v: ui.View<Msg>, key: str, f: Flask, about: str) {
         let inside = inked(shape, 1.0, -f.glass, 9)
         fill(mut v, inside, BELLY, scale, PANEL)
         if fall > 0.0 { drop(mut v, 1.0 - (fall - std.f64.floor(fall)), surface_at(BELLY.x, level, sway), scale) }
+        if f.fed is .Some(much) && much > 0.02 { stream(mut v, much, f.phase, surface_at(BELLY.x, level, sway), scale) }
         if level > 0.001 { pour(mut v, inside, level, sway, scale) }
+        if f.fed is .Some(much) {
+            fill(mut v, box_shape(BELLY.x - PIPE_OUT, 9.0, PIPE_OUT * 2.0, NOZZLE - 9.0), Point { x: BELLY.x, y: 20.0 }, scale, BONE)
+            fill(mut v, box_shape(BELLY.x - PIPE_IN, 9.0, PIPE_IN * 2.0, NOZZLE - 9.0), Point { x: BELLY.x, y: 20.0 }, scale, ui.Color.mix_srgb(PANEL, INK, much.to_f32()))
+        }
         fill(mut v, inked(box_shape(49.0, 9.0, 52.0, 6.5), 1.6, (f.glass - 1.9) / 2.0, 3), Point { x: 75.0, y: 12.0 }, scale, BONE)
         fill(mut v, [Point { x: 58.0, y: 150.0 }, Point { x: 69.0, y: 151.0 }, Point { x: 63.0, y: 166.0 }], Point { x: 63.0, y: 154.0 }, scale, BONE)
         fill(mut v, [Point { x: 81.0, y: 151.0 }, Point { x: 92.0, y: 150.0 }, Point { x: 87.0, y: 166.0 }], Point { x: 87.0, y: 154.0 }, scale, BONE)
+    }
+}
+
+/// Where the pipe in the neck ends.
+priv const NOZZLE: f64 = 34.0
+
+/// What comes out of the pipe, thin and never quite straight, and what it throws up where it lands.
+priv fn stream(mut v: ui.View<Msg>, much: f64, phase: f64, surface: f64, scale: f64) {
+    let tris: Vec<ui.engine.TriInst> = []
+    let steps = std.num.max((surface + 4.0 - NOZZLE) / 5.0, 1.0).to_u64()
+    let last = Point { x: BELLY.x, y: NOZZLE }
+    let wide = PIPE_IN * much
+    for i in 1..steps + 1 {
+        let y = NOZZLE + (surface + 4.0 - NOZZLE) * i.to_f64() / steps.to_f64()
+        let next = Point { x: BELLY.x + 0.9 * std.f64.sin(y / 9.0 - phase / 7.0), y }
+        side_by_side(mut tris, Point { x: last.x - wide, y: last.y }, Point { x: last.x + wide, y: last.y }, Point { x: next.x + wide, y }, Point { x: next.x - wide, y }, scale, INK)
+        last = next
+    }
+    v.tris(tris)
+    for (side, far) in SPLASH {
+        let t = phase / 40.0 + far / 7.0
+        t -= std.f64.floor(t)
+        bead(mut v, BELLY.x + side * (3.0 + far * t), surface + 3.0 - far * 4.0 * t * (1.0 - t), 2.3 * much * (1.0 - t), 1.0, scale)
     }
 }
 
@@ -90,7 +122,7 @@ priv fn pour(mut v: ui.View<Msg>, glass: Vec<Point>, level: f64, sway: f64, scal
     v.tris(tris)
 }
 
-priv fn strip(mut tris: Vec<ui.engine.TriInst>, x0: f64, top0: f64, end0: f64, x1: f64, top1: f64, end1: f64, scale: f64, c: ui.Color) {
+pub fn strip(mut tris: Vec<ui.engine.TriInst>, x0: f64, top0: f64, end0: f64, x1: f64, top1: f64, end1: f64, scale: f64, c: ui.Color) {
     let l = (x0 * scale).to_f32()
     let r = (x1 * scale).to_f32()
     let a = (top0 * scale).to_f32()

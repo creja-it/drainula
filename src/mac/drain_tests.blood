@@ -19,19 +19,34 @@ test "deleting follows no link, wherever it is" {
         std.sys.Fs.symlink("$root/cache", "$root/way")?
 
         // On the way there, and at the end of it.
-        let through = drain("$root/way/a", number_of("$root/way/a")?, false)
+        let through = drain("$root/way/a", number_of("$root/way/a")?, false, { _bytes => })
         assert through.things == 0 && through.left == 1
-        let last = drain("$root/way", number_of("$root/cache")?, false)
+        let last = drain("$root/way", number_of("$root/cache")?, false, { _bytes => })
         assert last.things == 0 && last.left == 1
         assert !remove_file("$root/cache", "link/keep").is_empty()
         assert std.sys.Fs.exists("$root/cache/a/b")? && std.sys.Fs.exists("$root/precious/keep")?
 
         // Nor is another folder at the same path taken for the one that was judged.
-        assert drain("$root/cache", number_of("$root/precious")?, false).things == 0
+        assert drain("$root/cache", number_of("$root/precious")?, false, { _bytes => }).things == 0
 
-        let inside = drain("$root/cache", number_of("$root/cache")?, true)
+        let inside = drain("$root/cache", number_of("$root/cache")?, true, { _bytes => })
         assert inside.left == 0 && inside.things == 3
         assert std.sys.Fs.list("$root/cache")?.is_empty() && std.sys.Fs.exists("$root/precious/keep")?
-        assert drain("$root/cache", number_of("$root/cache")?, false).left == 0 && !std.sys.Fs.exists("$root/cache")?
+        assert drain("$root/cache", number_of("$root/cache")?, false, { _bytes => }).left == 0 && !std.sys.Fs.exists("$root/cache")?
+    }
+}
+
+@target(os: "macos")
+test "a big folder says how it goes while it goes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("drainula")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = std.sys.Fs.resolve(t.path())?
+        for i in 0..400 { make("$root/cache/${i % 7}/$i")? }
+        let heard: Vec<u64> = []
+        let d = drain("$root/cache", number_of("$root/cache")?, false, { bytes => heard.push(bytes) })
+        assert d.left == 0 && !heard.is_empty()
+        for i in 1..heard.len() { assert heard[i] >= heard[i - 1] }
+        assert heard[heard.len() - 1] > 0 && heard[heard.len() - 1] <= d.bytes
     }
 }

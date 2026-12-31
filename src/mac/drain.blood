@@ -53,18 +53,19 @@ priv fn held(st: std.sys.CStat) -> u64 {
 
 /// Removes what is at `path`, or only what is inside it when `keep_folder`. `path` has no links in
 /// it, `inode` is the number of what was judged there, and nothing on another disk is touched.
-pub fn drain(path: str, inode: u64, keep_folder: bool) -> Drained needs { std.os.Libc } {
+/// `told` hears now and then how much has come free so far.
+pub fn drain(path: str, inode: u64, keep_folder: bool, told: |u64| -> ()) -> Drained needs { std.os.Libc } {
     let d = Drained {}
     let parent = try { open_folder(folder_of(path))? } catch { std.os.Errno { code } => {
         d.keep("The folder it's in couldn't be opened: ${std.os.Errno { code }.message()}")
         return d
     } }
-    drain_in(parent, last_name(path), inode, keep_folder, mut d)
+    drain_in(parent, last_name(path), inode, keep_folder, mut d, told)
     std.os.DirFd.close_quiet(move parent)
     d
 }
 
-priv fn drain_in(parent: std.os.DirFd, name: str, inode: u64, keep_folder: bool, mut d: Drained) needs { std.os.Libc } {
+priv fn drain_in(parent: std.os.DirFd, name: str, inode: u64, keep_folder: bool, mut d: Drained, told: |u64| -> ()) needs { std.os.Libc } {
     try {
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         if !is_folder(st) {
@@ -89,12 +90,12 @@ priv fn drain_in(parent: std.os.DirFd, name: str, inode: u64, keep_folder: bool,
             d.keep("It's a whole disk")
             return
         }
-        empty(top, top, 0, mut d)
+        empty(top, top, 0, mut d, told)
         // Whatever couldn't be removed so far, these are finished: they aren't where they were any more.
         let next: u64 = 0
         while next < d.raised.len() {
             let name = d.raised[next].clone()
-            finish(top, name, mut d)
+            finish(top, name, mut d, told)
             next += 1
         }
         if keep_folder || d.left > 0 { return }
@@ -104,17 +105,17 @@ priv fn drain_in(parent: std.os.DirFd, name: str, inode: u64, keep_folder: bool,
 }
 
 /// Removes a raised folder, or counts what is still in it.
-priv fn finish(top: std.os.DirFd, name: Vec<u8>, mut d: Drained) needs { std.os.Libc } {
+priv fn finish(top: std.os.DirFd, name: Vec<u8>, mut d: Drained, told: |u64| -> ()) needs { std.os.Libc } {
     let before = d.left
     for _ in 0..PASSES {
-        remove_one(top, top, name, 0, mut d)
+        remove_one(top, top, name, 0, mut d, told)
         if d.left > before { return }
         try { let _ = top.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)? } catch { std.os.Errno { .. } => return }
     }
     d.keep("Something keeps writing in it")
 }
 
-priv fn empty(top: std.os.DirFd, dir: std.os.DirFd, depth: u64, mut d: Drained) needs { std.os.Libc } {
+priv fn empty(top: std.os.DirFd, dir: std.os.DirFd, depth: u64, mut d: Drained, told: |u64| -> ()) needs { std.os.Libc } {
     // Go keeps its modules in folders nobody may write to. Only the owner's right is added, and only
     // on what is about to go.
     let before = d.left
@@ -133,7 +134,7 @@ priv fn empty(top: std.os.DirFd, dir: std.os.DirFd, depth: u64, mut d: Drained) 
         // Those that were raised have their turn after the rest.
         let names = if depth == 0 { [n.clone() for n in all if !d.raised.contains(n)] } else { all }
         if names.is_empty() { return }
-        for name in names { remove_one(top, dir, name, depth, mut d) }
+        for name in names { remove_one(top, dir, name, depth, mut d, told) }
         if d.left > before { return }
     }
     d.keep("Something keeps writing in it")
@@ -151,13 +152,17 @@ priv fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.Libc } fails 
     all
 }
 
-priv fn remove_one(top: std.os.DirFd, dir: std.os.DirFd, name: Vec<u8>, depth: u64, mut d: Drained) needs { std.os.Libc } {
+/// How many files go between one word and the next to `told`.
+priv const A_WORD: u64 = 128
+
+priv fn remove_one(top: std.os.DirFd, dir: std.os.DirFd, name: Vec<u8>, depth: u64, mut d: Drained, told: |u64| -> ()) needs { std.os.Libc } {
     try {
         let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
         if !is_folder(st) {
             dir.unlink_at_bytes(name, 0)?
             d.things += 1
             d.bytes += held(st)
+            if d.things % A_WORD == 0 { told(d.bytes) }
             return
         }
         if std.sys.stat_dev(st) != d.disk {
@@ -180,7 +185,7 @@ priv fn remove_one(top: std.os.DirFd, dir: std.os.DirFd, name: Vec<u8>, depth: u
             return
         }
         let before = d.left
-        empty(top, inner, depth + 1, mut d)
+        empty(top, inner, depth + 1, mut d, told)
         if d.left > before { return }
         dir.unlink_at_bytes(name, std.os.AT_REMOVEDIR)?
         d.things += 1

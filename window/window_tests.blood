@@ -413,7 +413,33 @@ test "one that can't go stays in the drain's list, and one that goes leaves it" 
     let _ = answer(mut s, 1, "", "it's in use")
     let _ = goes_well(mut s)
     show(mut w, s)
+    // It's seen emptying before the others take its place.
+    let _ = pass(mut w, mut s, 300)
+    assert w.rect_of(items.child("item1")) is .Some(_)
+    let _ = pass(mut w, mut s, 2500)
+    show(mut w, s)
     assert w.rect_of(items.child("item0")) is .Some(_) && w.rect_of(items.child("item1")) is .None && w.rect_of(items.child("item2")) is .Some(_)
+}
+
+test "nothing is drawn while nothing flows, and what goes empties as it's told" {
+    let s = some_finds()
+    s.change(.Ask(.None))
+    s.change(.Drain)
+    let _ = goes_well(mut s)
+    let id = s.drain.items[s.drain.at].id.clone()
+    let _ = s.next_errand()
+    let w = opened()
+    show(mut w, s)
+    let _ = pass(mut w, mut s, 3000)
+    assert pass(mut w, mut s, 300) == 0
+    s.beat()
+    assert s.drain.pulse == EBB_BEATS
+    let all = s.drain.items[s.drain.at].bytes
+    s.errand_says(std.json.encode(told("going", id, "", all / 4, all)))
+    s.beat()
+    assert s.drain.pulse == EBB_BEATS + 1 && s.drain.items[s.drain.at].full() > 0.74 && s.drain.items[s.drain.at].full() < 0.76
+    show(mut w, s)
+    assert pass(mut w, mut s, 300) > 0
 }
 
 test "the outline goes from a control to the next, and stays with one that moves" {

@@ -25,6 +25,8 @@ pub struct Around {
     /// The folders T3 Code's threads are using. `.None` when it's there and couldn't say.
     pub threads: Option<Vec<str>> = .None
     pub warnings: Vec<str> = []
+    /// Folders with projects that couldn't be reached. What is in them nobody knows.
+    pub closed: u64 = 0
 }
 
 /// What is known without asking any program.
@@ -33,15 +35,24 @@ pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process,
     let home = real_path(env, home_path)
     let looks: Vec<str> = []
     let warnings: Vec<str> = []
+    let closed: u64 = 0
     for f in folders_in_force(config, home) {
         let path = expand_home(f, home)
         let there = is_there_in_time(env, path)
-        if there is .None && leads_far(path) { warnings.push("$f is on a disk that doesn't answer") }
-        if !(there is .Some(yes) && yes) { continue }
-        let real = real_path(env, path)
+        if there is .Some(yes) && !yes { continue }
+        // A link to a disk that isn't connected is there, and what it leads to isn't.
+        let .Some(real) = find_path(env, path) else {
+            closed += 1
+            warnings.push(if there is .None && leads_far(path) { "$f is on a disk that doesn't answer" } else { "$f couldn't be read" })
+            continue
+        }
         if !looks.contains(real) { looks.push(real) }
     }
-    Around { home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
+    for f in AGENT_FOLDERS { if is_there("$home/$f") is .None {
+        closed += 1
+        warnings.push("~/$f couldn't be read")
+    } }
+    Around { closed, home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
 }
 
 /// What is running, and what the programs that may be finds are doing.
@@ -118,7 +129,11 @@ pub fn folders_in_force(config: Config, home: str) -> Vec<str> needs { std.sys.F
     let seen: Vec<u64> = []
     for f in USUAL_FOLDERS {
         // `~/Code` and `~/code` are the same folder on most Macs.
-        let s = try { std.sys.Fs.stat(std.path.join(home, f[2..].clone()))? } catch { std.sys.IoError { .. } => continue }
+        let s = try { std.sys.Fs.stat(std.path.join(home, f[2..].clone()))? } catch { std.sys.IoError { kind, .. } => {
+            // Whoever needs it will find that it can't be read.
+            if !(kind is .NotFound) { all.push(f.clone()) }
+            continue
+        } }
         if seen.contains(s.inode) { continue }
         seen.push(s.inode)
         all.push(f.clone())

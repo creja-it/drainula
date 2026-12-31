@@ -61,7 +61,7 @@ Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
 Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. So is the question of step 13, after reading in the files of git's folders which commits are named there. `git status` is asked for each, always.
 `lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
-A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`. So is one of `look.folders` that is there and can't be reached.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked. `why` then holds **every reason to look**, with `; ` between them: first what couldn't be had back (12, 11, 9), then what couldn't be asked (`lsof`, T3 Code). Who agrees to remove it has read them all. The first `stays` ends it:
 
@@ -121,16 +121,19 @@ After an update the old version of a tool stays. Each one installed is a find, `
 | `blood-versions` | `~/.blood/toolchains/v*` | `toolchain` in `workspace.blood` and `package.blood`; `~/.blood/default` | `look` |
 | `gradle-versions` | `~/.gradle/wrapper/dists/gradle-*` | `distributionUrl` in `gradle/wrapper/gradle-wrapper.properties` | `goes` |
 | `flutter-versions` | `~/fvm/versions/*` | `.fvmrc`, `.fvm/fvm_config.json`; `~/fvm/default` | `look` |
-| `node-versions` | the versions of nvm and fnm | `.nvmrc`, `.node-version`, `engines.node` and `volta.node` in `package.json`; the default of nvm and of fnm | `look` |
+| `node-versions` | the versions of nvm and fnm | `.nvmrc`, `.node-version`, `engines.node` and `volta.node` in `package.json`; the aliases of nvm and of fnm, `default` first | `look` |
 | `python-versions` | the versions of uv and pyenv | `.python-version`, `requires-python`, the `home` of `.venv` and `venv`; the tools of uv, the commands in `~/.local/bin`, the `version` of pyenv | `look` |
-| `rust-versions` | `~/.rustup/toolchains/*` | `rust-toolchain`, `rust-toolchain.toml`; the default and the overrides of rustup | `goes`, `look` if rustup is set not to download |
+| `rust-versions` | `~/.rustup/toolchains/*` | `rust-toolchain`, `rust-toolchain.toml`; the default and the overrides of rustup | `look` |
 | `ndk-versions` | `~/Library/Android/sdk/ndk/*` | `ndkVersion` in the Gradle files | `look` |
 
-`goes` is only for a tool that downloads a missing version by itself, without asking. Blood asks first, and refuses where nobody can answer. uv downloads a Python again, but not the environments built on it.
-The projects are those in `look.folders` and in the folders of the agents, with every worktree, also those that could go. The walk that looks for repositories collects these files too, so it has the same limit: five levels deep. A pin in the home folder counts as well.
-`stays` when: `keep.caches` has its name; a project asks for it; it's the default, or the newest; a program runs from it; another tool is built on it. A range or an alias protects every version that satisfies it.
-A request that can't be understood, a file or a folder that couldn't be read, or a walk cut short may be about any version: those of that tool nothing else keeps are `look`, and `why` says it.
-Links are never finds: they are other names of a version. A Node says how many global npm packages go with it.
+Only Gradle's can be `goes`: it downloads a missing one by itself, and its folders have the very name projects ask for. For the others Drainula reads what people wrote its own way, not the tool's, and that isn't enough to remove anything without somebody looking.
+The projects are those in `look.folders` and in the folders of the agents, with every worktree, also those that could go. The walk that looks for repositories collects these files too, so it has the same limit: five levels deep. The files in the folders above each of `look.folders`, up to the home, count too.
+`stays` when: `keep.caches` has its name; a project asks for it; it may be the default; none of the same kind in that folder is newer for certain; a program runs from it; an alias, a command in `~/.local/bin` or another tool leads to it.
+- A range, an alias or a channel protects every version it could mean, not only the one the tool would choose. So does a default.
+- Only two finished versions of the same maker and for the same machine can be told apart by age. A release candidate, a nightly, a channel or somebody's own build always stays.
+
+What may be about any version is a doubt, and with one all those of that tool that nothing keeps are `look`: a request that can't be made out, also when it's empty or only its beginning makes sense; an alias or a default that leads nowhere; anything that is there and couldn't be read, `look.folders` and the agents' folders included. Only what isn't there counts as nothing.
+Links are never finds: they are other names of a version. The reason tells those that would lead nowhere, and how many global npm packages would go.
 `clean` walks again for each version: a project may have begun to ask for it after the scan.
 
 ## Configuration

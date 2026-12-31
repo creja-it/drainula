@@ -2,7 +2,7 @@
 namespace drainula
 
 /// The folders agents make worktrees in.
-priv const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
+pub const AGENT_FOLDERS: [str; 3] = [".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
 
 pub fn agent_folders(a: Around) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Disk } {
     let all: Vec<str> = []

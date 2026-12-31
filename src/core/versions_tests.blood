@@ -1,54 +1,52 @@
 namespace drainula
 
-priv fn wanted(w: Wants, tool: Tool, folder: str) -> bool { is_wanted(w, tool, read_version(tool, folder), [folder.clone()], "/h/$folder") }
+priv fn wanted(w: Wants, folder: str) -> bool { is_wanted(w, read_version(folder), [folder.clone()], "/h/$folder") }
 
 test "names of folders" {
-    assert read_version(.Blood, "v0.0.26") == Version { numbers: [0, 0, 26], short: "0.0.26" }
-    assert read_version(.Gradle, "gradle-9.5.0-all") == Version { numbers: [9, 5, 0], short: "9.5.0-all" }
-    assert read_version(.Gradle, "gradle-9.5-rc-1-bin").early == "-rc-1"
-    assert read_version(.Flutter, "3.50.0-0.1.pre").numbers == [3, 50, 0] && read_version(.Flutter, "3.16.0@beta").numbers.len() == 3
-    // A channel, a commit, somebody's own.
-    for f in ["stable", "3f2a1b", "38f2", "custom_1"] { assert read_version(.Flutter, f).numbers.is_empty() }
-    assert read_version(.Python, "cpython-3.12.13-macos-aarch64-none") == Version { family: "cpython", numbers: [3, 12, 13], short: "3.12.13" }
-    assert read_version(.Python, "3.12.1").family == "cpython" && read_version(.Python, "3.14.0t").numbers == [3, 14, 0]
-    assert read_version(.Python, "cpython-3.14.0+freethreaded-macos-aarch64-none").family == read_version(.Python, "3.14.0t").family
-    assert read_version(.Python, "pypy3.10-7.3.17").family == "pypy" && read_version(.Python, "miniconda3-latest").numbers.is_empty() && read_version(.Python, "mine").numbers.is_empty()
-    assert read_version(.Rust, "1.80.0-aarch64-apple-darwin") == Version { numbers: [1, 80, 0], short: "1.80.0" }
-    assert read_version(.Rust, "nightly-2026-01-02-aarch64-apple-darwin") == Version { family: "nightly", numbers: [2026, 1, 2], short: "nightly-2026-01-02" }
-    assert read_version(.Rust, "stable-aarch64-apple-darwin").numbers.is_empty() && read_version(.Rust, "1.80-mine").numbers.is_empty()
-    assert read_version(.Ndk, "28.2.13676358").numbers == [28, 2, 13676358]
+    assert read_version("v0.0.26") == Version { numbers: [0, 0, 26], plain: true, short: "0.0.26" }
+    assert read_version("gradle-9.5.0-all") == Version { numbers: [9, 5, 0], plain: true, short: "9.5.0-all" }
+    assert read_version("cpython-3.12.13-macos-aarch64-none") == Version { numbers: [3, 12, 13], host: "-macos-aarch64-none", plain: true, short: "3.12.13" }
+    assert read_version("1.80.0-aarch64-apple-darwin") == Version { numbers: [1, 80, 0], host: "-aarch64-apple-darwin", plain: true, short: "1.80.0" }
+    assert read_version("pypy3.10-7.3.17") == Version { maker: "pypy", numbers: [3, 10], short: "pypy3.10-7.3.17" } && read_version("pypy-3.10.16-macos-aarch64-none").maker == "pypy"
+    // Early ones, and somebody's own.
+    for f in ["gradle-9.5-rc-1-bin", "gradle-9.0-milestone-1-all", "v22.0.0-rc.1", "3.50.0-0.1.pre", "3.16.0@beta", "3.12.1rc1", "3.14.0t", "cpython-3.14.0+freethreaded-macos-aarch64-none", "1.80.0-mine"] { assert !read_version(f).plain && !read_version(f).numbers.is_empty() }
+    // A channel, a commit, a date, a name.
+    for f in ["stable", "3f2a1b", "38f2", "custom_1", "stable-aarch64-apple-darwin", "nightly-2026-01-02-aarch64-apple-darwin", "miniconda3-latest", "mine"] { assert !read_version(f).plain && read_version(f).numbers.is_empty() }
 }
 
-priv fn node(folder: str) -> Version { read_version(.Node, folder) }
+priv fn stays_among(v: str, other: str) -> bool { !newest_text(read_version(v), [read_version(other)]).is_empty() }
 
-test "newer" {
-    assert is_newer(node("v22.10.0"), node("v22.9.0")) && !is_newer(node("v22.9.0"), node("v22.10.0")) && !is_newer(node("v22.9.0"), node("v22.9.0"))
-    assert is_newer(node("v22.0.0"), node("v22.0.0-rc.1")) && is_newer(node("v22.0.0-rc.2"), node("v22.0.0-rc.1"))
-    assert !is_newer(read_version(.Rust, "nightly-2026-01-02-aarch64-apple-darwin"), read_version(.Rust, "1.80.0-aarch64-apple-darwin"))
-    let all: Vec<Version> = [node("v22.9.0"), node("v24.0.0-rc.1"), node("v20.1.0")]
-    assert is_newest(all[0], all) && is_newest(all[1], all) && !is_newest(all[2], all) && !is_newest(node("mine"), all)
+test "the newest" {
+    assert !stays_among("v22.9.0", "v22.10.0") && stays_among("v22.10.0", "v22.9.0") && stays_among("v22.9.0", "v22.9.0")
+    // Only two finished ones can be told apart.
+    for (a, b) in [("gradle-9.0-rc-1-bin", "gradle-9.0-milestone-2-bin"), ("gradle-9.0-bin", "gradle-9.1-rc-1-bin"), ("gradle-8.0-mine-bin", "gradle-9.0-bin"), ("nightly-2026-01-02-aarch64-apple-darwin", "nightly-2026-02-02-aarch64-apple-darwin"), ("mine", "1.80.0")] { assert stays_among(a, b) && stays_among(b, a) }
+    // And of the same kind, for the same machine.
+    for (a, b) in [("1.70.0-x86_64-apple-darwin", "1.80.0-aarch64-apple-darwin"), ("pypy-3.10.1-macos-aarch64-none", "cpython-3.12.1-macos-aarch64-none")] { assert stays_among(a, b) && stays_among(b, a) }
+    assert newest_text(read_version("9.1"), [read_version("9.0"), read_version("9.0-rc")]) == "It's the newest of its kind" && newest_text(read_version("9.1"), [read_version("9.2-rc")]) != "It's the newest of its kind"
 }
 
 test "a shorter name" {
-    let long = read_version(.Python, "cpython-3.12.13-macos-aarch64-none")
-    assert is_short_for(read_version(.Python, "cpython-3.12-macos-aarch64-none"), long) && !is_short_for(read_version(.Python, "3.1"), long)
-    assert !is_short_for(long, long) && !is_short_for(read_version(.Python, "mine"), long)
+    let long = read_version("cpython-3.12.13-macos-aarch64-none")
+    assert is_short_for(read_version("cpython-3.12-macos-aarch64-none"), long) && !is_short_for(read_version("cpython-3.1-macos-aarch64-none"), long)
+    assert !is_short_for(long, long) && !is_short_for(read_version("mine"), long) && !is_short_for(read_version("cpython-3.12-macos-x86_64-none"), long)
 }
 
-test "ranges of npm" {
+test "ranges" {
     let yes = [
-        ("22", "v22.14.0"), ("v22.14.0", "v22.14.0"), ("22.x", "v22.1.0"), ("*", "v4.0.0"), (">=22", "v24.0.0"), (">= 22.14.0", "v22.14.0"), ("^18.20.2 || >=20.9.0", "v18.20.8"),
-        ("^18.20.2 || >=20.9.0", "v24.1.0"), ("^22.16 || ^23.11 || >=24.10", "v22.23.4"), (">=20 <23", "v22.99.0"), ("18 - 20", "v20.9.0"), ("~22.14.0", "v22.14.9"), ("^0.12", "v0.12.3"), ("<=22", "v22.14.0"), (">=22.0.0-rc.1", "v22.0.0")
+        ("22", "v22.14.0"), ("v22.14.0", "v22.14.0"), ("22.x", "v22.1.0"), ("22.x.x", "v22.1.0"), ("*", "v4.0.0"), (">=22", "v24.0.0"), (">= 22.14.0", "v22.14.0"), ("^18.20.2 || >=20.9.0", "v18.20.8"),
+        ("^18.20.2 || >=20.9.0", "v24.1.0"), ("^22.16 || ^23.11 || >=24.10", "v22.23.4"), (">=20 <23", "v22.99.0"), ("18 - 20", "v20.9.0"), ("~22.14.0", "v22.14.9"), ("^0.12", "v0.12.3"), ("<=22", "v22.14.0"), ("22", "v22.0.0-rc.1")
     ]
-    for (range, folder) in yes { assert wanted(read_node(range), .Node, folder) }
-    let no = [("22", "v24.0.0"), ("22.14.0", "v22.14.1"), (">=22.14.0", "v22.13.9"), ("^18.20.2 || >=20.9.0", "v20.8.0"), (">=20 <23", "v23.0.0"), ("18 - 20", "v21.0.0"), ("~22.14.0", "v22.15.0"), ("<22", "v22.0.0"), ("^0.12", "v0.13.0")]
-    for (range, folder) in no { assert !wanted(read_node(range), .Node, folder) }
-    for odd in ["", "next", "lts/mars", "lts/-1", ">=", "22 or so", "^^22"] { assert read_node(odd) is .Unclear }
+    for (range, folder) in yes { assert wanted(read_node(range), folder) }
+    let no = [("22", "v24.0.0"), ("22.14.0", "v22.14.1"), (">=22.14.0", "v22.13.9"), ("^18.20.2 || >=20.9.0", "v20.8.0"), (">=20 <23", "v23.0.0"), ("18 - 20", "v21.0.0"), ("~22.14.0", "v22.15.0"), ("<22", "v22.0.0")]
+    for (range, folder) in no { assert !wanted(read_node(range), folder) }
+    // Only a name, which nobody has.
+    for odd in ["next", "lts/mars", "lts/-1", ">=", "22 or so", "^^22", "18-20", "20|22", "20-web", "22x", "20.x-web", "22 ||", ">=22.0.0-rc.1", "!=22.1.0"] { assert read_node(odd) == by_name(odd) }
+    assert read_node(" ") is .Unclear && wanted(read_node("20-web"), "20-web")
 }
 
 test "names of Node's versions" {
-    assert wanted(read_node("lts/*"), .Node, "v22.1.0") && !wanted(read_node("lts/*"), .Node, "v23.1.0")
-    assert wanted(read_node("lts/jod"), .Node, "v22.1.0") && wanted(read_node("lts/Krypton"), .Node, "v24.1.0") && !wanted(read_node("lts/jod"), .Node, "v24.1.0")
+    assert wanted(read_node("lts/*"), "v22.1.0") && !wanted(read_node("lts/*"), "v23.1.0")
+    assert wanted(read_node("lts/jod"), "v22.1.0") && wanted(read_node("lts/Krypton"), "v24.1.0") && !wanted(read_node("lts/jod"), "v24.1.0")
     assert read_node("node") is .Nothing && read_node("system") is .Nothing
     assert read_node_file("# ours\n\nv22.14.0 # until spring\n") == read_node("v22.14.0") && read_node_file("a=b\n22") == read_node("22") && read_node_file("") is .Unclear
 }
@@ -59,37 +57,46 @@ test "package.json" {
     assert read_package("{") == [Wants.Unclear] && read_package("{\"engines\":{\"node\":22}}") == [Wants.Unclear]
 }
 
+test "aliases" {
+    let all: Vec<(str, str)> = [("default", "work"), ("work", "lts/jod"), ("lts/jod", "v22.2.0"), ("a", "b"), ("b", "a"), ("empty", "")]
+    // Any 22 may have been the newest when it was written.
+    assert follow(read_node("default"), all, HOPS) == [read_node("lts/jod"), read_node("v22.2.0")]
+    assert follow(read_node("22"), all, HOPS) == [read_node("22")] && follow(read_node("nobody"), all, HOPS) == [by_name("nobody")]
+    assert follow(read_node("a"), all, HOPS) == [Wants.Unclear] && follow(read_node("empty"), all, HOPS) == [Wants.Unclear]
+}
+
 test "Python" {
     let p = "cpython-3.12.13-macos-aarch64-none"
-    for ask in ["3.12", "3.12.13", "3", "cpython@3.12", "cpython-3.12.13-macos-aarch64-none", "cp312", "python-3.12", ">=3.11,<3.14", "~=3.10", "==3.12.*", ">=3.12, !=3.12.1", "cpython"] { assert wanted(read_python(ask), .Python, p) }
-    for ask in ["3.13", "3.12.1", "<3.12", "~=3.12.14", "cp310", ">=3.13"] { assert !wanted(read_python(ask), .Python, p) }
-    assert read_python("system") is .Nothing && read_python("my-env") == .Named { name: "my-env" } && read_python("/opt/python") == .At { path: "/opt/python" }
+    for ask in ["3.12", "3.12.13", "3", "cpython@3.12", p.clone(), "python-3.12", ">=3.11,<3.14", "~=3.10", "==3.12.*", "cpython"] { assert wanted(read_python(ask), p) }
+    for ask in ["3.13", "3.12.1", "<3.12", "~=3.12.14", ">=3.13", "pypy", "pypy3.12", "cp312", "3.12-web"] { assert !wanted(read_python(ask), p) }
+    assert wanted(read_python("pypy@3.10"), "pypy-3.10.16-macos-aarch64-none") && !wanted(read_python("3.10"), "pypy3.10-7.3.16")
+    assert wanted(read_python("pypy3.10-7.3.16"), "pypy3.10-7.3.16") && !wanted(read_python("pypy3.10-7.3.16"), "pypy3.10-7.3.17") && wanted(read_python("3.12.1rc1"), "cpython-3.12.1rc1-macos-aarch64-none")
+    assert read_python("system") is .Nothing && read_python("my-env") == by_name("my-env") && read_python("/opt/python") == .At { path: "/opt/python" }
     assert read_python_file("# two\n3.12\n3.13\n") == [read_python("3.12"), read_python("3.13")] && read_python_file("\n") == [Wants.Unclear]
-    assert read_pyproject("[project]\nrequires-python = \">=3.12\"\n") == [read_range(">=3.12")] && read_pyproject("[tool.ruff]\nx = 1\n").is_empty()
-    assert read_pyproject("[project\n") == [Wants.Unclear] && read_pyproject("[project]\nrequires-python = \"three\"\n") == [Wants.Unclear]
+    assert read_pyproject("[project]\nrequires-python = \">=3.12\"\n") == [read_python(">=3.12")] && read_pyproject("[tool.ruff]\nx = 1\n").is_empty()
+    assert read_pyproject("[project\n") == [Wants.Unclear] && read_pyproject("[project]\nrequires-python = \"\"\n") == [Wants.Unclear]
     assert read_environment("home = /h/a b/bin\nversion = 3.12\n") == .At { path: "/h/a b/bin" } && read_environment("version = 3") is .Unclear
 }
 
 test "Rust" {
     let stable = "stable-aarch64-apple-darwin"
-    assert wanted(read_rust_file("stable\n"), .Rust, stable) && wanted(read_channel(stable), .Rust, stable) && !wanted(read_channel("nightly"), .Rust, "nightly-2026-01-02-aarch64-apple-darwin")
-    assert wanted(read_rust_file("[toolchain]\nchannel = \"1.80\"\n"), .Rust, "1.80.1-aarch64-apple-darwin") && !wanted(read_channel("1.80.0"), .Rust, "1.80.1-aarch64-apple-darwin")
-    assert !wanted(read_channel("1"), .Rust, "nightly-2026-01-02-aarch64-apple-darwin")
+    assert wanted(read_rust_file("stable\n"), stable) && wanted(read_channel(stable), stable) && !wanted(read_channel("nightly"), "nightly-2026-01-02-aarch64-apple-darwin")
+    assert wanted(read_rust_file("[toolchain]\nchannel = \"1.80\"\n"), "1.80.1-aarch64-apple-darwin") && wanted(read_channel("1.80"), "1.80-aarch64-apple-darwin") && !wanted(read_channel("1.80.0"), "1.80.1-aarch64-apple-darwin")
+    assert wanted(read_channel("1.80-aarch64-apple-darwin"), "1.80-aarch64-apple-darwin") && !wanted(read_channel("1.80-aarch64-apple-darwin"), "1.80-x86_64-apple-darwin")
     assert read_rust_file("[toolchain]\ncomponents = [\"clippy\"]\n") is .Nothing && read_rust_file("[toolchain]\npath = \"/h/rust\"\n") == .At { path: "/h/rust" }
     assert read_rust_file("") is .Unclear && read_rust_file("[other]\na = 1\n") is .Unclear && read_rust_file("[toolchain]\nchannel = 1\n") is .Unclear
-    let r = read_rustup("default_toolchain = \"$stable\"\nauto_install = \"disable\"\n[overrides]\n\"/w/a.b\" = \"1.80.0-aarch64-apple-darwin\"\n")
-    assert r.chosen == .Named { name: stable.clone() } && !r.again && r.folders == [("/w/a.b", read_channel("1.80.0"))]
-    assert read_rustup("").again && read_rustup("").chosen is .Nothing && read_rustup("?").chosen is .Unclear && !read_rustup("?").again
+    assert read_rustup("default_toolchain = \"$stable\"\n[overrides]\n\"/w/a.b\" = \"1.80.0-aarch64-apple-darwin\"\n") == [("", by_name(stable)), ("/w/a.b", by_name("1.80.0-aarch64-apple-darwin"))]
+    assert read_rustup("").is_empty() && read_rustup("?") == [("", Wants.Unclear)]
 }
 
 test "Flutter, Gradle, Blood and the NDK" {
-    assert read_fvm("{\"flutter\":\"3.50.1\",\"flavors\":{\"beta\":\"beta\"}}") == [Wants.Named { name: "3.50.1" }, Wants.Named { name: "beta" }]
-    assert read_fvm("{\"flutterSdkVersion\":\"stable\",\"flavors\":{}}") == [Wants.Named { name: "stable" }] && read_fvm("{}") == [Wants.Unclear] && read_fvm("no") == [Wants.Unclear]
-    assert read_wrapper("#distributionUrl=x\ndistributionBase=GRADLE_USER_HOME\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip\n") == .Named { name: "gradle-9.5.0-all" }
-    assert read_wrapper("distributionUrl : https\\://a/gradle-8.14-bin.zip?token=1") == .Named { name: "gradle-8.14-bin" } && read_wrapper("a=b") is .Unclear && read_wrapper("distributionUrl=$$url") is .Unclear
-    assert read_wants(.Blood, "Workspace {\n    // toolchain: \"0.0.1\"\n    members: [\"https://toolchain: x\"]\n    toolchain: \"0.0.26\"\n}") == [Wants.Named { name: "v0.0.26" }]
+    assert read_fvm("{\"flutter\":\"3.50.1\",\"flavors\":{\"beta\":\"beta\"}}") == [by_name("3.50.1"), by_name("beta")]
+    assert read_fvm("{\"flutterSdkVersion\":\"stable\",\"flavors\":{}}") == [by_name("stable")] && read_fvm("{}") == [Wants.Unclear] && read_fvm("no") == [Wants.Unclear]
+    assert read_wrapper("#distributionUrl=x\ndistributionBase=GRADLE_USER_HOME\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip\n") == by_name("gradle-9.5.0-all")
+    assert read_wrapper("distributionUrl : https\\://a/gradle-8.14-bin.zip?token=1") == by_name("gradle-8.14-bin") && read_wrapper("a=b") is .Unclear && read_wrapper("distributionUrl=$$url") is .Unclear && read_wrapper("distributionUrl=https\\://a/gradle-$$v-bin.zip") is .Unclear && read_wrapper("distributionUrl=a/.zip") is .Unclear
+    assert read_wants(.Blood, "Workspace {\n    // toolchain: \"0.0.1\"\n    members: [\"https://toolchain: x\"]\n    toolchain: \"0.0.26\"\n}") == [by_name("0.0.26")]
     assert read_wants(.Blood, "Package { name: \"a\" }").is_empty() && read_wants(.Blood, "toolchain: PIN") == [Wants.Unclear]
-    let ndk = Wants.Named { name: "28.2.13676358" }
+    let ndk = by_name("28.2.13676358")
     for text in ["ndkVersion = \"28.2.13676358\"", "ndkVersion \"28.2.13676358\"", "ndkVersion '28.2.13676358'", "android.ndkVersion = \"28.2.13676358\"", "ndkVersion(\"28.2.13676358\")"] { assert read_wants(.GradleBuild, text) == [ndk.clone()] }
     for text in ["ndkVersion flutter.ndkVersion", "ndkVersion = flutter.ndkVersion", "ndkVersion = property(\"ndkVersion\")", "ndkVersion \"$$ndk\"", "ndkVersion = \"\""] { assert read_wants(.GradleBuild, text) == [Wants.Unclear] }
     for text in ["// ndkVersion \"1\"", "/* ndkVersion \"1\" */", "println(\"ndkVersion\")", "minSdk = 21", "if (ndkVersion == \"1\") {}", "myndkVersion = \"1\""] { assert read_wants(.GradleBuild, text).is_empty() }
@@ -105,20 +112,22 @@ test "files that count" {
     assert source_of("README.md") is .None
 }
 
-priv fn free_version() -> VersionFacts { VersionFacts { cache: CacheFacts {}, again: true } }
+priv fn free_version() -> VersionFacts { VersionFacts { cache: CacheFacts {} } }
 
 test "verdicts on versions" {
     let gradle = Tool.Gradle.facts()
     let node = Tool.Node.facts()
-    assert judge_version(gradle, free_version()).verdict == .Goes && judge_version(node, free_version()).verdict == .Look
+    assert judge_version(gradle, free_version()).verdict == .Goes
+    // Nobody else's folders have the very name projects ask for.
+    for t in TOOLS { assert t is .Gradle || judge_version(t.facts(), free_version()) == look("$UNUSED. ${t.facts().note}") }
     assert judge_version(gradle, VersionFacts { users: ["api"], ..free_version() }) == stays("Used by api")
-    assert judge_version(gradle, VersionFacts { users: ["api", "b", "c"], ..free_version() }) == stays("Used by api and 2 more")
-    assert judge_version(gradle, VersionFacts { is_default: true, ..free_version() }).verdict == .Stays && judge_version(gradle, VersionFacts { is_newest: true, ..free_version() }).verdict == .Stays
-    assert judge_version(gradle, VersionFacts { built: "ruff is built on it", ..free_version() }) == stays("ruff is built on it")
-    for c in [CacheFacts { kept: true }, CacheFacts { in_use: true }, CacheFacts { open_app: "Android Studio" }, CacheFacts { building: true }, CacheFacts { too_wide: true }] { assert judge_version(gradle, VersionFacts { cache: c.clone(), doubt: "?", ..free_version() }).verdict == .Stays }
+    assert judge_version(gradle, VersionFacts { users: ["api", "b", "c"], needed: "x", ..free_version() }) == stays("Used by api and 2 more") && judge_version(gradle, VersionFacts { needed: "x", ..free_version() }) == stays("x")
+    for c in [CacheFacts { kept: true }, CacheFacts { in_use: true }, CacheFacts { open_app: "Android Studio" }, CacheFacts { building: true }, CacheFacts { too_wide: true }] { assert judge_version(gradle, VersionFacts { cache: c.clone(), doubts: ["?"], ..free_version() }).verdict == .Stays }
+    assert judge_version(gradle, VersionFacts { cache: CacheFacts { kept: true }, users: ["api"], ..free_version() }).why.contains("configuration")
     assert judge_version(gradle, VersionFacts { cache: CacheFacts { known: false }, ..free_version() }).verdict == .Look
-    for f in [VersionFacts { doubt: "?", ..free_version() }, VersionFacts { comparable: false, ..free_version() }, VersionFacts { link: "mine", ..free_version() }, VersionFacts { again: false, ..free_version() }] { assert judge_version(gradle, f).verdict == .Look }
-    assert judge_version(node, VersionFacts { packages: 2, ..free_version() }).why.ends_with("2 npm packages installed in it would go with it")
+    // Every reason, what would be lost first; and with a doubt nobody says that it's unused.
+    assert judge_version(gradle, VersionFacts { lost: ["The link mine leads to it"], ..free_version() }) == look("The link mine leads to it; $UNUSED")
+    assert judge_version(node, VersionFacts { lost: ["a"], doubts: ["b", "c"], ..free_version() }) == look("a; ${node.note}; b; c") && judge_version(gradle, VersionFacts { doubts: ["b"], ..free_version() }) == look("b")
 }
 
 priv fn in_p(name: str, kind: std.sys.FileKind) -> str { version_file("/p", Entry { name: name.clone(), is_folder: kind is .Dir, is_file: kind is .File }) }

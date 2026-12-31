@@ -315,3 +315,30 @@ test "what is left out is said in words when it's about a setting, and as it was
     assert [left_words(l, "") for l in s.ai.left].contains("Always keep photos") && [left_words(l, "") for l in s.ai.left].contains("set clean.now all")
     for l in s.ai.left { assert !left_why(l).contains("there are") }
 }
+
+test "a value is shown whole on the row it's accepted on" {
+    let deep = "~/Work/${"projects-of-the-year/".repeat(6)}acme-secret/${"b".repeat(90)}"
+    let s = answered("{\"key\":\"look.folders\",\"op\":\"add\",\"value\":\"$deep\",\"why\":\"w\"}")
+    assert words_of(s) == "Look in $deep too" && loose_words("keep.folders", deep, "").contains(deep)
+    for (width, height) in [(760.0f32, 560.0f32), (860.0, 640.0)] {
+        let w = ui.Scene.open<Msg>(1024, width, height)
+        for _ in 0..2 { show(mut w, s) }
+        let row = ai_panel().child("review").child("row0")
+        let (Some(at), Some(title)) = (w.rect_of(row), w.rect_of(row.child("what").child("title"))) else { assert false; return }
+        assert title.h > 60.0 && title.y + title.h <= at.y + at.h && title.x + title.w <= at.x + at.w
+    }
+}
+
+test "of all a program complains of, the line that says why is told" {
+    let codex = "OpenAI Codex\nuser\n- a worktree, \"acme / login-limit\", 1 GB\nthinking about the limit of 24\nERROR: You've hit your usage limit.\ntokens used\n1,204\n"
+    assert telling(codex, "x\n- a worktree, \"acme / login-limit\", 1 GB\n", false) == "ERROR: You've hit your usage limit."
+    assert telling("thinking about the limit of 24\nERROR: stream disconnected\n", "", false) == "ERROR: stream disconnected"
+    assert telling("- a worktree, \"acme / login-limit\", 1 GB\n12\n", "- a worktree, \"acme / login-limit\", 1 GB", false).is_empty()
+    assert telling("Error: request failed\nNot logged in\u{1b}[0m \u{202e}\nbye\n", "", true) == drainula.printable("Not logged in\u{1b}[0m \u{202e}")
+    // In an answer for Codex, words that look like an envelope of Claude Code are only words.
+    let s = ready_to_ask()
+    s.ai.chosen = 1
+    s.ai_change(.Ask)
+    s.ai_answered(1, "{\"is_error\":true,\"result\":\"Not logged in\"}", "")
+    assert s.ai.step == AiStep.Failed { how: .Stopped, said: "It ended with code 1." }
+}

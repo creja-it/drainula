@@ -330,7 +330,7 @@ pub fn is_wait(key: str) -> bool { key.starts_with("wait.") }
 /// What an edit would do. `was` is the number it changes.
 pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) -> str {
     let out = op is .Remove
-    let v = short(at_home(value, home), 60)
+    let v = at_home(value, home)
     let n = std.num.parse_i64(value) ?? 0
     match key {
         "look.folders" => if out { "Don't look in $v any more" } else { "Look in $v too" }
@@ -350,16 +350,16 @@ pub fn aside_words(key: str, value: str) -> str {
 
 /// What was left out, said like the rest. A wait that doesn't fit has no sentence of its own, nor has what isn't a setting.
 pub fn left_words(l: drainula.LeftOut, home: str) -> str {
-    if l.edit is .Some(e) && drainula.is_one_of(e.key, KEYS) && !is_wait(e.key) && e.values.len() == 1 { return edit_words(e.key, e.op, e.values[0], 0, home) }
-    short(at_home(l.what, home), 100)
+    if l.edit is .Some(e) && drainula.is_one_of(e.key, KEYS) && !is_wait(e.key) && e.values.len() == 1 { return short(drainula.printable(edit_words(e.key, e.op, e.values[0], 0, home)), 140) }
+    short(drainula.printable(at_home(l.what, home)), 100)
 }
 
 /// The list of all the caches there are helps who writes the file, not who reads why something was left out.
-pub fn left_why(l: drainula.LeftOut) -> str { std.text.split(l.why, "; there are ")[0].clone() }
+pub fn left_why(l: drainula.LeftOut) -> str { drainula.printable(std.text.split(l.why, "; there are ")[0]) }
 
 /// What an edit that loosens stops protecting.
 pub fn loose_words(key: str, value: str, home: str) -> str {
-    let v = short(at_home(value, home), 60)
+    let v = at_home(value, home)
     let n = std.num.parse_i64(value) ?? 0
     match key {
         "keep.folders" => "Protects less: what is in $v could be removed like the rest."

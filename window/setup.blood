@@ -15,11 +15,7 @@ priv const CACHE_ROWS: u64 = 3
 pub fn setup(s: State, mut v: ui.View<Msg>) {
     scrolled(mut v, "setup", .Fill, ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 32.0, top: 4.0, right: 32.0, bottom: MIST + 4.0 } }, PAPER, MIST) { mut v =>
         head(mut v, "ai-head", "TELL IT HOW YOU WORK", false, 0.0)
-        let panel = v.style(ui.Style { bg: .Some(PANEL), border_w: 1.0, border: .Some(LINE), radius: 5.0, pad: ui.Insets.xy(16.0, 12.0) })
-        v.col("ai", ui.Box { gap: 4.0, style: panel }) { mut v =>
-            words(mut v, "what", "Your own Claude or Codex will be able to turn a few words into these settings.", 13.0, BONE)
-            words(mut v, "when", "It isn't here yet. Everything below works without it.", 12.0, DIM)
-        }
+        by_words(s, mut v)
         if s.settings is .Some(known) {
             let lists: [Vec<str>; 3] = [known.folders.clone(), known.keep_folders.clone(), known.keep_programs.clone()]
             for i in 0..3 { list(s, i, lists[i], mut v) }
@@ -44,7 +40,7 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
         else if s.elsewhere { "config.toml was changed outside this window too. This is how it is now." }
         else if s.wrong.find_index({ w => !w.is_empty() }) is .Some(_) { "Not saved: the reason is next to it." }
         else if !s.unread.is_empty() && s.settings is .Some(_) { "The settings couldn't be read again, so this is from before." }
-        else if s.saved { "Saved. The next look uses it." } else if s.stale { "The settings changed: look again to use them." } else { "Changes are saved right away, in config.toml." }
+        else if s.saved { "Saved. The next look uses it." } else if s.stale { "The settings changed: look again to use them." } else { "What you change by hand is saved right away, in config.toml." }
     foot(mut v, Status { text: now }) { mut v =>
         if !s.unread.is_empty() && s.settings is .Some(_) { button(mut v, "again", "Try again", .Plain, .Settings) }
         if s.stale || s.looking() { look_button(s, mut v) }
@@ -52,7 +48,7 @@ pub fn setup(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn folders_field() -> ui.Id { ui.key("root").child("page").child("setup").child("rows").child(LISTS[0]).child("new").child("field") }
+pub fn folders_field() -> ui.Id { page_id().child("setup").child("rows").child(LISTS[0]).child("new").child("field") }
 
 priv fn marked_head(s: State, at: u64, key: str, title: str, mut v: ui.View<Msg>) {
     v.row("$key-row", ui.Box { align: .End }) { mut v =>

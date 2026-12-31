@@ -13,11 +13,12 @@ pub struct Job {
 /// What there was to hear since the last time.
 pub struct Heard { lines: Vec<str> = [], code: Option<i64> = .None, said: str = "" }
 
-/// `$1` is where to write, the rest is the program and its arguments.
+/// `$1` is where to write, and where what the program reads may be; the rest is the program and its arguments.
 priv const START: str = """
     set -m
     d=$$1; shift
-    { "$$@" >"$$d/out" 2>"$$d/err" </dev/null; echo $$? >"$$d/end.tmp"; mv "$$d/end.tmp" "$$d/end"; } >/dev/null 2>&1 &
+    in=/dev/null; [ -e "$$d/in" ] && in="$$d/in"
+    { "$$@" >"$$d/out" 2>"$$d/err" <"$$in"; echo $$? >"$$d/end.tmp"; mv "$$d/end.tmp" "$$d/end"; } >/dev/null 2>&1 &
     echo $$!
 
     """
@@ -40,9 +41,12 @@ pub fn find_engine() -> str needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists(path) ?? false { path } else { "" }
 }
 
-pub fn start(engine: str, desk: str, number: u64, args: Vec<str>) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+pub fn start(engine: str, desk: str, number: u64, args: Vec<str>, input: str = "") -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
     let dir = "$desk/$number"
-    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { .. } => return .None }
+    try {
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        if !input.is_empty() { std.sys.Fs.write_atomic("$dir/in", input)? }
+    } catch { std.sys.IoError { .. } => return .None }
     let all: Vec<str> = ["-c", START, "sh", dir.clone(), engine.clone()]
     for a in args { all.push(a.clone()) }
     let .Some(pid) = attempt("/bin/sh", all) else { return .None }
@@ -60,7 +64,7 @@ pub fn Job.listen(mut j: Job) -> Heard needs { std.sys.Fs } {
     heard
 }
 
-/// Whole lines only: the last one may still be half written.
+/// Whole lines only.
 priv fn Job.new_lines(mut j: Job, over: bool) -> Vec<str> needs { std.sys.Fs } {
     let bytes = std.bytes.Bytes.new()
     try {
@@ -72,20 +76,31 @@ priv fn Job.new_lines(mut j: Job, over: bool) -> Vec<str> needs { std.sys.Fs } {
         }
     } catch { std.sys.IoError { .. } => return [] }
     let end = bytes.len()
+    // The last one may still be half written.
     if !over { while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 } }
-    if end == 0 { return [] }
     j.at += end
-    // A name that isn't text spoils its own line, not the others.
+    lines_in(bytes.view_of()[0..end])
+}
+
+/// A name that isn't text spoils its own line, not the others; and that line is there to be counted, as one that
+/// can't be read.
+pub fn lines_in(bytes: [u8]) -> Vec<str> {
     let lines: Vec<str> = []
     let from: u64 = 0
-    for i in 0..end {
-        if bytes.view_of()[i] != '\n' && i + 1 < end { continue }
-        let line = std.text.from_utf8_slice(bytes.view_of()[from..i + 1]) ?? ""
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' && i + 1 < bytes.len() { continue }
+        let line = std.text.from_utf8_slice(bytes[from..i + 1]) ?? "?"
         if !line.trim().is_empty() { lines.push(line.trim().clone()) }
         from = i + 1
     }
     lines
 }
+
+/// How big a file of its folder is so far, in bytes.
+pub fn Job.size_of(j: Job, name: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat("${j.dir}/$name")?.len } catch { std.sys.IoError { .. } => 0 } }
+
+/// All it complained of. Only for what is known to be short.
+pub fn Job.complaints(j: Job) -> Vec<str> needs { std.sys.Fs } { try { lines_in(std.sys.Fs.read("${j.dir}/err")?) } catch { std.sys.IoError { .. } => [] } }
 
 pub fn Job.stop(j: Job) needs { std.sys.Process } { let _ = attempt("/bin/sh", ["-c", STOP, "sh", j.dir.clone(), j.pid.clone()]) }
 

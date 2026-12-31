@@ -85,16 +85,16 @@ pub fn close_queue(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers:
     if over { ready.release(workers) }
 }
 
-/// What each worker does, until the queue is closed and empty. `told` is called with
-/// each size.
-pub fn work(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, told: |Line| -> () from {}) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Disk } {
+/// What each worker does, until the queue is closed and empty. `far` is what `far_folders` said.
+/// `told` is called with each size.
+pub fn work(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, far: Vec<str>, told: |Line| -> () from {}) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Disk } {
     let buffer = std.bytes.Bytes.zeroed(BUFFER)
     while true {
         ready.acquire(1)
         let now = std.sys.Clock.now()
         let errand = q.with { mut all => next(mut all, now) }
         let size = match errand {
-            .Begin { count, id, path } => begin(q, ready, workers, env, count, id, path, mut buffer)
+            .Begin { count, id, path } => begin(q, ready, workers, env, far, count, id, path, mut buffer)
             .Read { count, dev, at } => {
                 let gone = false
                 let f = Disk.read_folder(dev, at, mut buffer, mut gone)
@@ -184,16 +184,18 @@ priv fn done(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, 
 }
 
 /// Begins a find: a file is measured at once, a folder has its first entries put in the queue.
-priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, count: u64, id: str, path: str, mut buffer: std.bytes.Bytes) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
-    let spot: Option<Spot> = if leads_far(path) { .None } else { Disk.look_up(path) }
+priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, far: Vec<str>, count: u64, id: str, path: str, mut buffer: std.bytes.Bytes) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
+    let spot: Option<Spot> = if leads_far(path, far) { .None } else { Disk.look_up(path) }
     if spot is .Some(p) {
-        if !p.is_folder { return done(q, ready, workers, count, size_line(id, p.bytes, "")) }
+        if p.bytes is .Some(bytes) { return done(q, ready, workers, count, size_line(id, bytes, "")) }
         let gone = false
-        if Disk.read_folder(p.dev, Place { inode: p.inode, entries: std.u64.MAX }, mut buffer, mut gone) is .Some(f) {
+        if p.is_folder && Disk.read_folder(p.dev, Place { inode: p.inode }, mut buffer, mut gone) is .Some(f) {
             q.with { mut all => all.counts[count].dev = p.dev }
             return add_up(q, ready, workers, count, f)
         }
     }
+    // Who measures on a dead disk can't be stopped.
+    if is_there_in_time(env, far, path) is .None { return done(q, ready, workers, count, size_line(id, 0, "Couldn't be measured: its disk doesn't answer")) }
     // A disk that isn't of this Mac, or whose folders don't open by number, or a closed folder: `du`
     // takes longer, but it can be stopped, and it knows what couldn't be read.
     done(q, ready, workers, count, ask_du(env, id, path))
@@ -202,12 +204,13 @@ priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64,
 /// The size of one folder, or why it couldn't be measured. A partial size comes with its reason too.
 pub fn measure(env: Vec<str>, id: str, path: str) -> Line needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk } {
     let workers = worker_count()
+    let far = far_folders()
     let q = std.sync.Mutex.new(Queue.new())
     let ready = std.sync.Semaphore.new(0)
     add_wish(q, ready, Wish { id: id.clone(), path: path.clone(), rank: 0 })
     close_queue(q, ready, workers)
     let size = std.sync.Mutex.new(size_line(id, 0, "Couldn't be measured"))
-    std.tasks.for_n_unordered(workers, workers) { _ => work(q, ready, workers, env) { l => size.with { mut kept => kept = l.clone() } } }
+    std.tasks.for_n_unordered(workers, workers) { _ => work(q, ready, workers, env, far) { l => size.with { mut kept => kept = l.clone() } } }
     let _ = std.sync.Mutex.into_inner(move q)
     std.sync.Mutex.into_inner(move size)
 }

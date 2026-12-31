@@ -1,0 +1,26 @@
+namespace drainula
+
+priv fn folder(name: str, is_mount: bool) -> Entry { Entry { name: name.clone(), is_folder: true, is_file: false, is_mount } }
+
+/// `/p` has two folders, and a disk mounted on two more: `own` is of this Mac, `net` never answers.
+priv layer Mounted: Disk {
+    fn look_up(path: str) -> Option<Spot> { .None }
+    fn read_folder(dev: u32, at: Place, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Folder> { .None }
+    fn list_names(path: str, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Vec<Entry>> {
+        if path == "/p" { return .Some([folder("api", false), folder("own", true), folder("net", true), folder("not-yet", true), folder("closed", false)]) }
+        // Whoever goes in finds a repository, so that it shows.
+        if path == "/p/closed" { .None } else { .Some([folder(".git", false)]) }
+    }
+    fn mounts() -> Option<Vec<Mount>> { .Some([Mount { path: "/", is_local: true }, Mount { path: "/p/own", is_local: true }, Mount { path: "/p/net", is_local: false }]) }
+    fn space(path: str) -> Option<(u64, u64)> { .None }
+    fn fast_cores() -> u64 { 1 }
+}
+
+test "a walk doesn't enter disks that aren't of this Mac, and says so" {
+    provide { Mounted, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let a = Around { home: "/h", env: [], far: ["/p/net"], config: Config {}, keep: [], looks: [], agents: [], now: 0, folders: Map.new<u64, str>() }
+        let w = walk(a, ["/p"], [])
+        assert w.repositories == ["/p/api/.git", "/p/own/.git"]
+        assert w.mounts == ["/p/net", "/p/not-yet"] && w.closed == 3
+    }
+}

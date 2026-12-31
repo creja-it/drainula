@@ -22,7 +22,7 @@ pub struct Cache {
 pub fn plain_caches() -> Vec<Cache> {
     [
         Cache { name: "derived-data", title: "Xcode build data", folders: ["Library/Developer/Xcode/DerivedData"], by_builds: true, apps: ["Xcode"] },
-        Cache { name: "gradle", title: "Gradle", folders: [".gradle/caches", ".gradle/wrapper/dists"], by_builds: true, apps: ["Android Studio"] },
+        Cache { name: "gradle", title: "Gradle", folders: [".gradle/caches"], by_builds: true, apps: ["Android Studio"] },
         Cache { name: "coredevice", title: "Installs on iPhone and iPad", folders: ["Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas"], by_builds: true, apps: ["Xcode"], guarded: true },
         Cache { name: "dart-server", title: "Dart analysis", folders: [".dartServer"], signs: ["dart language-server", "analysis_server"] },
         Cache { name: "npm", title: "npm downloads", folders: [".npm/_cacache"], by_builds: true },
@@ -67,36 +67,117 @@ pub fn cache_names() -> Vec<str> {
     let all: Vec<str> = []
     for c in plain_caches() { all.push(c.name.clone()) }
     for v in versioned_caches() { all.push(v.name.clone()) }
+    for t in TOOLS { all.push(t.facts().name.clone()) }
     all.push(PROJECT_BUILDS.clone())
     all
 }
 
-priv fn numbers(s: str) -> Vec<u64> {
+/// What the name of a version's folder says: a maker, numbers, a machine.
+@derive(Eq, Show)
+pub struct Version {
+    /// Which Python, for instance; "" for the usual one.
+    pub maker: str = ""
+    pub numbers: Vec<u64> = []
+    /// `-aarch64-apple-darwin`
+    pub host: str = ""
+    /// It's finished and nobody's own: there's nothing else in the name. Only two of these can be told
+    /// apart by age.
+    pub plain: bool = false
+    /// For people, and for the files that leave the rest out.
+    pub short: str
+}
+
+priv const HOSTS: [str; 6] = ["-aarch64-", "-x86_64-", "-arm64e-", "-macos-", "-darwin-", "-linux-"]
+
+pub fn read_version(folder: str) -> Version {
+    let end = folder.len()
+    for h in HOSTS { if first_at(folder, h) is .Some(at) { end = std.num.min(end, at) } }
+    let text = folder[0..end].clone()
+    let (maker, rest) = split_maker(text)
+    let version = rest.strip_suffix("-bin") ?? rest.strip_suffix("-all") ?? rest.clone()
+    let (numbers, used) = leading_numbers(version)
+    // A commit may start with a digit too.
+    if numbers.len() < 2 { return Version { maker, host: folder[end..].clone(), short: text } }
+    Version { maker, numbers, host: folder[end..].clone(), plain: used == version.len(), short: if maker.is_empty() { rest } else { text } }
+}
+
+/// `pypy` and `3.10` in `pypy3.10`, `pypy-3.10` and `pypy@3.10`. The usual maker of each tool is "".
+pub fn split_maker(text: str) -> (str, str) {
+    let at: u64 = 0
+    while at < text.len() && is_letter(text.byte(at)) { at += 1 }
+    let maker = fold(text[0..at].clone())
+    let rest = text[at..].clone()
+    if at > 0 && (rest.starts_with("-") || rest.starts_with("@")) { rest = rest[1..].clone() }
+    (if is_one_of(maker, ["v", "gradle", "cpython", "python"]) { "" } else { maker }, rest)
+}
+
+pub fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Numbers with dots between them, and where they end.
+pub fn leading_numbers(text: str) -> (Vec<u64>, u64) {
     let all: Vec<u64> = []
-    let run = ""
-    for i in 0..s.len() + 1 {
-        let c: u8 = if i < s.len() { s.byte(i) } else { ' ' }
-        if c >= '0' && c <= '9' { run.push_byte(c) }
-        else if !run.is_empty() {
-            all.push(number(run) ?? std.u64.MAX)
-            run = ""
-        }
+    let at: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) {
+        let end = at
+        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+        all.push(number(text[at..end]) ?? std.u64.MAX)
+        at = end
+        if at + 1 < text.len() && text.byte(at) == '.' && is_digit(text.byte(at + 1)) { at += 1 } else { break }
     }
-    all
+    (all, at)
 }
 
-/// Whether version `a` is older than `b`, number by number: 2.9 is older than 2.10.
-pub fn is_older(a: str, b: str) -> bool {
-    let x = numbers(a)
-    let y = numbers(b)
-    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return x[i] < y[i] } }
-    x.len() < y.len()
+/// The number at `i`, where one that isn't written is a zero.
+priv fn at_or_zero(all: Vec<u64>, i: u64) -> u64 { if i < all.len() { all[i] } else { 0 } }
+
+/// -1, 0 or 1.
+pub fn compare(a: Vec<u64>, b: Vec<u64>) -> i64 {
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x = at_or_zero(a, i)
+        let y = at_or_zero(b, i)
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    0
 }
 
-/// `iPhone16,1` in `iPhone16,1 27.2.1 (24B156)`, and the rest. Xcode used to leave the model out.
-priv fn model_and_version(name: str) -> (str, str) {
+/// Whether `a` is older than `b` for certain. Two can be told apart only when both are finished, of the
+/// same maker and for the same machine: `1.0.0-beta.1` stays next to `1.0.0`, and neither goes for it.
+pub fn is_older(a: Version, b: Version) -> bool {
+    a.plain && b.plain && a.maker == b.maker && a.host == b.host && compare(a.numbers, b.numbers) < 0
+}
+
+/// `iPhone16,1`, `27.2.1` and `24B156` in `iPhone16,1 27.2.1 (24B156)`. Xcode used to leave the model out.
+priv fn model_and_version(name: str) -> (str, str, str) {
     let first = name.split(" ")[0].clone()
-    if first.contains(",") && first.len() < name.len() { (first.clone(), name[first.len() + 1..].clone()) } else { ("", name.clone()) }
+    let has_model = first.contains(",") && first.len() < name.len()
+    let rest = if has_model { name[first.len() + 1..].clone() } else { name.clone() }
+    let build = ""
+    if first_at(rest, " (") is .Some(at) && rest.ends_with(")") {
+        build = rest[at + 2..rest.len() - 1].clone()
+        rest = rest[0..at].clone()
+    }
+    (if has_model { first } else { "" }, rest, build)
+}
+
+/// Whether the build `a` surely came before `b`, both of the same version: `24B100` before `24B156`.
+/// The builds given out before a version is finished have numbers in the thousands, or a small letter
+/// at the end, and don't say when they came.
+priv fn is_older_build(a: str, b: str) -> bool {
+    let .Some((line, count)) = read_build(a) else { return false }
+    read_build(b) is .Some((other, more)) && other == line && count < more
+}
+
+/// `24B` and 156 in `24B156`.
+priv fn read_build(text: str) -> Option<(str, u64)> {
+    let at: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+    if at == 0 || at + 1 >= text.len() || text.byte(at) < 'A' || text.byte(at) > 'Z' { return .None }
+    let rest = text[at + 1..].clone()
+    for i in 0..rest.len() { if !is_digit(rest.byte(i)) { return .None } }
+    let .Some(n) = number(rest) else { return .None }
+    if n < 1000 { .Some((text[0..at + 1].clone(), n)) } else { .None }
 }
 
 /// An old version, and whether it's one that surely has a newer one.
@@ -108,16 +189,22 @@ pub struct Old { pub name: str, pub sure: bool }
 pub fn superseded(names: Vec<str>, by_model: bool) -> Vec<Old> {
     let old: Vec<Old> = []
     for a in names {
-        let (model, version) = if by_model { model_and_version(a) } else { ("", a.clone()) }
+        let (model, version, build) = if by_model { model_and_version(a) } else { ("", a.clone(), "") }
         if !is_version(version) { continue }
         if by_model && model.is_empty() {
             old.push(Old { name: a.clone(), sure: false })
             continue
         }
+        // Given out before its version was finished, it can't be told apart from any other.
+        if !build.is_empty() && read_build(build) is .None { continue }
         let replaced = false
         for b in names {
-            let (other, newer) = if by_model { model_and_version(b) } else { ("", b.clone()) }
-            if other == model && is_version(newer) && is_older(version, newer) { replaced = true }
+            let (other, newer, newer_build) = if by_model { model_and_version(b) } else { ("", b.clone(), "") }
+            if other != model || !is_version(newer) || (!newer_build.is_empty() && read_build(newer_build) is .None) { continue }
+            let (x, y) = (read_version(version), read_version(newer))
+            // The build only tells apart two of the same version.
+            let same = x.plain && y.plain && compare(x.numbers, y.numbers) == 0
+            if is_older(x, y) || (same && is_older_build(build, newer_build)) { replaced = true }
         }
         if replaced { old.push(Old { name: a.clone(), sure: true }) }
     }
@@ -136,6 +223,8 @@ pub fn is_too_wide(real: str, home: str, projects: Vec<str>) -> bool {
 
 pub struct CacheFacts {
     pub kept: bool = false
+    /// Nobody could say where it really is, so nobody can say who's using it either.
+    pub lost: bool = false
     /// It's a link that leads to more than a cache.
     pub too_wide: bool = false
     /// The app that owns it and is open, or "".
@@ -145,14 +234,17 @@ pub struct CacheFacts {
     pub building: bool = false
     /// Whether `ps` and `lsof` could say what is running, and where.
     pub known: bool = true
+    pub holds: Holds = Holds {}
 }
 
 pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgement {
     if f.kept { return stays("Your configuration keeps it") }
+    if f.lost { return stays("What it leads to isn't there, or doesn't answer: its disk may not be connected") }
     if f.too_wide { return stays("It's a link to a folder that holds more than a cache") }
     if !f.open_app.is_empty() { return stays("${f.open_app} is open") }
     if f.in_use { return stays("A program is using it") }
     if by_builds && f.building { return stays("A build is running") }
+    if stays_for(f.holds) is .Some(j) { return j.clone() }
     let slow = "It comes back, but it may take long, or not be needed at all"
     if !f.known { return look_at_all(if verdict is .Look { [slow] } else { [] }, ["The Mac couldn't say whether it's in use"]) }
     match verdict {
@@ -162,13 +254,34 @@ pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgemen
     }
 }
 
+/// The files that say what a project is built with, and a folder the build fills next to each. A name
+/// that ends in `*` may go on in any way.
+priv const MARKERS: [(str, str); 9] = [
+    ("pubspec.yaml", "build"), ("pubspec.yaml", ".dart_tool"), ("next.config.*", ".next"), ("Cargo.toml", "target"), ("pom.xml", "target"),
+    ("build.gradle", "build"), ("build.gradle.kts", "build"), ("settings.gradle", "build"), ("settings.gradle.kts", "build"),
+]
+
+priv fn is_called(name: [u8], marker: str) -> bool {
+    let open = marker.ends_with("*")
+    let len = if open { marker.len() - 1 } else { marker.len() }
+    if name.len() < len || (!open && name.len() > len) { return false }
+    for i in 0..len { if name[i] != marker.byte(i) { return false } }
+    true
+}
+
+/// Whether a file with this name says what a project is built with. Asked about every file of a walk,
+/// so it makes no text of the name.
+pub fn is_marker(name: [u8]) -> bool {
+    for (marker, _) in MARKERS { if is_called(name, marker) { return true } }
+    false
+}
+
 /// The folders a build fills in a project with this file in it.
-pub fn build_folders(marker: str) -> Vec<str> {
-    if marker == "pubspec.yaml" { return ["build", ".dart_tool"] }
-    if marker.starts_with("next.config.") { return [".next"] }
-    if marker == "Cargo.toml" || marker == "pom.xml" { return ["target"] }
-    if is_one_of(marker, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) { return ["build"] }
-    []
+pub fn build_folders(name: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let bytes = std.bytes.of_str(name)
+    for (marker, folder) in MARKERS { if is_called(bytes.view_of(), marker) { all.push(folder.clone()) } }
+    all
 }
 
 /// How to ask git about the file or folder at `path`, counted from the top of its repository, and all

@@ -15,11 +15,48 @@ pub fn is_inside(path: str, folder: str) -> bool {
 pub fn last_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
 pub fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
 
-/// `~` and `~/x` with the home written out.
+/// `~` and `~/x` with the home written out. `~//x` is in there too: joined as it is, it'd be `/x`.
 pub fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
-    if path.starts_with("~/") { std.path.join(home, path[2..].clone()) } else { path.clone() }
+    if !path.starts_with("~/") { return path.clone() }
+    let from: u64 = 2
+    while from < path.len() && path.byte(from) == '/' { from += 1 }
+    std.path.join(home, path[from..].clone())
 }
+
+/// The way back: a path under the home folder with `~` for it, however the home was spelled.
+pub fn at_home(path: str, home: str) -> str {
+    let h = bare_home(home)
+    if h.len() > 1 && fold(path).starts_with(fold(h)) && (path.len() == h.len() || path.byte(h.len()) == '/') { "~${path[h.len()..path.len()]}" } else { path.clone() }
+}
+
+/// `HOME` may end with a slash.
+pub fn bare_home(home: str) -> str {
+    let end = home.len()
+    while end > 1 && home.byte(end - 1) == '/' { end -= 1 }
+    home[0..end].clone()
+}
+
+/// `at_home` for the home anywhere in `text`, also in the middle of a command.
+pub fn without_home(text: str, home: str) -> str {
+    let h = fold(bare_home(home))
+    if h.len() < 2 { return text.clone() }
+    let low = fold(text)
+    let out = ""
+    let from: u64 = 0
+    while first_at(low[from..].clone(), h) is .Some(i) {
+        let end = from + i + h.len()
+        // A longer name that begins the same is somebody else's.
+        let ours = end == low.len() || !is_name_byte(low.byte(end))
+        out.push(text[from..from + i])
+        out.push(if ours { "~" } else { text[from + i..end] })
+        from = end
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn is_name_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b >= 128 }
 
 /// Whether `text` matches `pattern`, where `*` stands for anything, `/` too: keeping too much is
 /// the safe mistake.
@@ -77,11 +114,43 @@ pub fn size_text(bytes: u64) -> str {
     if tenths >= 1000 { "${tenths / 10} GB" } else { "${tenths / 10}.${tenths % 10} GB" }
 }
 
-/// Text from the disk made safe for a terminal: a file name may hold escape sequences.
+/// Text from the disk made safe to show: a file name may hold escape sequences, start a line of its own, or
+/// turn around the order in which the rest is read.
 pub fn printable(s: str) -> str {
     let out = ""
-    for c in s.chars() { if c < 32 || (c >= 127 && c < 160) { out.push("?") } else { std.text.push_scalar(mut out, c) } }
+    for c in s.chars() { if is_control(c) { out.push("?") } else { std.text.push_scalar(mut out, c) } }
     out
+}
+
+/// Line and paragraph separators, and the marks that set the direction of writing, are no less control
+/// characters than the old ones.
+priv fn is_control(c: u32) -> bool {
+    c < 32 || (c >= 127 && c < 160) || c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+/// One word of a command to copy, as zsh and bash read it. What `printable` hides is spelled out: a
+/// name with an escape sequence must neither play with the terminal nor come back changed.
+pub fn shell_word(s: str) -> str {
+    let odd = printable(s) != s
+    let out = std.bytes.Bytes.new()
+    out.push_str(if odd { "$'" } else { "'" })
+    for c in s.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        if odd && printable(one) != one {
+            for i in 0..one.len() {
+                let b = one.byte(i).to_u64()
+                out.push_str("\\x${HEX[b / 16..b / 16 + 1]}${HEX[b % 16..b % 16 + 1]}")
+            }
+        }
+        else if odd && (one == "'" || one == "\\") { out.push_str("\\$one") }
+        else if one == "'" { out.push_str("'\\''") }
+        else { out.push_str(one) }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
 }
 
 pub fn count_text(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }

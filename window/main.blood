@@ -4,7 +4,7 @@ namespace drainula.window
 priv bundle System = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live }
 
 /// What is running and where it writes.
-priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, printed: str = "" }
+priv struct Work { engine: str, desk: str, count: u64 = 0, scan: Option<Job> = .None, errand: Option<Job> = .None, talk: Option<Talk> = .None, printed: str = "" }
 
 /// How long the pointer stays on something before it's said what it is.
 priv const HINT_MS: i64 = 550
@@ -18,7 +18,7 @@ priv const STILL_MS: i64 = 450
 pub fn main() -> u8 {
     provide { System, ui.WindowHost } {
         let w = Work { engine: find_engine(), desk: new_desk() }
-        let s = State { home: std.sys.Env.var("HOME") ?? "", halfway: read_halfway() }
+        let s = State { home: drainula.bare_home(std.sys.Env.var("HOME") ?? ""), halfway: read_halfway() }
         s.errands.push(.History)
         look(mut s, mut w)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -34,7 +34,9 @@ pub fn main() -> u8 {
                     capacity: 1024
                 })
                 shell.on_change({ i => .Front(i.focused) })
-                if s.looking() || s.busy is .Some(_) { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+                if s.looking() || s.busy is .Some(_) || s.ai.thinking() { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+                // Twice for each frame of most displays, so that none is without its step; only while a list is on its way.
+                if s.glide is .Some(_) { shell.every("glide", std.time.millis(8), .Glide) }
                 if s.hint.waits() { shell.every("hint", std.time.millis(HINT_MS), .Hinted) }
             },
             { _w, s, mut v => draw(s, mut v) },
@@ -51,13 +53,15 @@ pub fn main() -> u8 {
         if w.scan is .Some(job) { job.stop() }
         if s.busy is .Some(.Settings) || s.busy is .Some(.History) { if w.errand is .Some(job) { job.stop() } }
         if s.drain.running() { let _ = write_halfway(s.drain) }
-        let _ = sweep(w.desk)
+        // Something may still write there: who stops it takes the folder away, after.
+        if w.talk is .Some(t) { hang_up(t, w.desk) } else { let _ = sweep(w.desk) }
         0
     }
 }
 
 priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let draining = s.drain.running()
+    let step_was = s.ai.first_control()
     s.clock = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
     match msg {
         .Beat => {
@@ -74,12 +78,14 @@ priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui
         .Look => if !s.drain.running() { s.sheet = .None; s.halfway = .None; look(mut s, mut w) }
         .StopLook => { end_scan(mut w); s.change(msg) }
         .Leave => { w.errand = .None; s.change(msg) }
-        .OpenFile => if attempt("/usr/bin/open", ["-t", config_file()]) is .None { s.notice = "There's no config.toml yet: the first change made here writes it." }
+        .OpenFile => if attempt("/usr/bin/open", ["-t", drainula.config_path(s.home)]) is .None { s.notice = "There's no config.toml yet: the first change made here writes it." }
         .Show(place) => { let _ = attempt("/usr/bin/open", ["-R", place.clone()]) }
         _ => s.change(msg)
     }
     match msg {
         .Ask(_) | .Details => if !(s.sheet is .None) { cmds.focus(first_answer()) }
+        // The button that was pressed isn't there any more.
+        .Drain => if s.drain.running() { cmds.focus(stop_button()) }
         .Folders => cmds.focus(folders_field())
         .Slide { .. } => cmds.after(std.time.millis(STILL_MS), .Slid(s.slide_turn))
         _ => {}
@@ -89,6 +95,10 @@ priv fn update(mut s: State, mut w: Work, reached: ui.Id, msg: Msg, mut cmds: ui
         look(mut s, mut w)
         cmds.focus(first_answer())
     }
+    tend(mut s, mut w.talk, w.desk, mut w.count)
+    // What the keyboard was on went with the step before.
+    let first = s.ai.first_control()
+    if first != step_was && (reached == step_was || msg is .Ai(_)) { cmds.focus(first) }
     run_next(mut s, mut w)
 }
 
@@ -111,16 +121,16 @@ priv fn end_scan(mut w: Work) needs { std.sys.Fs, std.sys.Process } {
     w.scan = .None
 }
 
-priv fn Work.run(mut w: Work, args: Vec<str>) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
+priv fn Work.run(mut w: Work, args: Vec<str>, input: str = "") -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
     w.count += 1
-    start(w.engine, w.desk, w.count, args)
+    start(w.engine, w.desk, w.count, args, input)
 }
 
 priv fn run_next(mut s: State, mut w: Work) needs { std.sys.Fs, std.sys.Process } {
     if s.missing { return }
     while s.next_errand() is .Some(args) {
         w.printed = ""
-        w.errand = w.run(args)
+        w.errand = w.run(args, if s.busy is .Some(e) { e.input() } else { "" })
         if w.errand is .Some(_) { return }
         s.errand_ended(1, "", "It couldn't be started.")
     }
@@ -168,11 +178,4 @@ priv fn read_halfway() -> Option<(u64, u64)> needs { std.sys.Fs, std.sys.Env } {
     if parts.len() != 2 { return .None }
     let _ = sweep(path)
     .Some((std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0))
-}
-
-priv fn config_file() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    // The same place where the command line looks for it.
-    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.config" }
-    "$base/drainula/config.toml"
 }

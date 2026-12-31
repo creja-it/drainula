@@ -88,6 +88,14 @@ test "a server is what runs, not what it's told" {
     ] { assert kind(c) == .Some(.Mcp) }
 }
 
+test "a script isn't a runner, and each runner has its options" {
+    for c in [
+        "python3 /app/env.py /app/mcp.yaml", "node /a/npx.js foo-mcp", "python3 python_tool.py /a/mcp.py", "/a/node.py mcp.js", "ruby -I /a/mcp /a/server.rb", "ruby -E /a/mcp x.rb", "ruby -x /a/mcp a.rb", "sh -s /a/mcp", "bash -o /a/mcp x.sh",
+        "node --allow-fs-read /a/mcp /a/server.js", "node --disable-warning /a/mcp x.js", "uv run --no-group mcp server.py", "python3 -y /a/mcp.py", "npx --watch /a/mcp",
+    ] { assert kind(c) is .None }
+    for c in ["ruby -I /a /a/mcp.rb", "python3.13 -s /a/mcp.py", "bash -e /a/mcp", "node --inspect /a/mcp.js", "pnpm -w exec foo-mcp"] { assert kind(c) == .Some(.Mcp) }
+}
+
 test "a headless browser is a browser" {
     for c in [
         "python3 /p/headless/crawl.py --headless", "node /p/chromatic/server.js --headless", "/usr/bin/python3 /c/chromium/run.py --headless=new", "node /p/node_modules/.bin/next dev --headless", "claude /p/webkit --headless",

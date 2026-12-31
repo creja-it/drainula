@@ -248,6 +248,9 @@ priv fn guest_in(a: Around, l: Line, thing: Thing) -> str needs { std.sys.Fs, st
     }
 }
 
+/// How long it waits before it says again how much of a cache went.
+priv const BETWEEN_NS: i64 = 100_000_000
+
 /// From the judgement to the end, for one thing. What comes back is its last line. A rehearsal goes
 /// through the same steps up to the first that would change something.
 priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Option<u64>, mut places: Places, mut v: Voice) -> Line needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
@@ -331,9 +334,18 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
     }
     try { add_record(fd, r)? } catch { HistoryError { msg } => return ending_line(NOT_TOUCHED, l, "$msg, so it wasn't touched", 0, size) }
 
+    // The first says that it's really going now, and those after it how much went.
+    v.say(ending_line(GOING, l, "", 0, size))
+    let said = std.sys.Clock.wall().ns
     let e = match thing {
         .Worktree { tree } => if tree.orphan { trash_worktree(l, r, size) } else { remove_worktree(a, l, tree, r, size) }
-        .Cache { way } => remove_cache(a, l, way)
+        .Cache { way } => remove_cache(a, l, way, { bytes =>
+            let now = std.sys.Clock.wall().ns
+            if now - said >= BETWEEN_NS || now < said {
+                said = now
+                v.say(ending_line(GOING, l, "", bytes, size))
+            }
+        })
         .Simulator => stop_simulator(a, l)
         .Program => stop_program(a, l)
     }

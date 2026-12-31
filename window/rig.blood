@@ -1,0 +1,294 @@
+/// What is seen while it drains: a pipe bites what is going, its blood goes through the test tube of its kind and
+/// falls into the flask. Everything here follows what the command line said: a find empties by what went of it, or all
+/// at once when it's gone and nobody could tell before. What is in the pipes moves only while something goes.
+namespace drainula.window
+
+pub const RIG_W: f64 = 664.0
+pub const RIG_H: f64 = 330.0
+
+/// How many finds are listed while it works, and how tall each one is.
+pub const NEAR: u64 = 5
+priv const NEAR_H: f64 = 62.0
+
+priv const ICON_X: f64 = 238.0
+priv const TUBE_X: f64 = 384.0
+priv const TUBE_TOPS: [f64; 3] = [30.0, 132.0, 234.0]
+priv const TRUNK_X: f64 = 478.0
+priv const TRUNK_Y: f64 = 64.0
+priv const FLASK_X: f64 = 510.0
+priv const FLASK_Y: f64 = 112.0
+
+/// In the order they're drained in.
+priv const TUBES: [(Kind, str); 3] = [(.Running, "RUNNING"), (.Worktree, "WORKTREES"), (.Cache, "CACHES")]
+
+/// How far what is in the pipes goes in a beat.
+priv const STEP: f64 = 18.0
+/// From when a find went to when its place is somebody else's.
+priv const EBB: motion.Token = motion.Token { enter: motion.Spring { duration: 2.2, bounce: 0.0 }, exit: motion.INSTANT.exit }
+/// Up to here on that way it empties, and from there to here it shrinks and fades. Only then do the others come up:
+/// two names in one place can't be read.
+priv const EMPTIES: f64 = 0.5
+priv const LEAVES: f64 = 0.74
+priv const REACH: motion.Token = motion.Token { enter: motion.Spring { duration: 0.6, bounce: 0.0 }, exit: motion.Spring { duration: 0.6, bounce: 0.0 } }
+
+/// One that is on screen, in the numbers it's drawn with.
+@derive(Copy)
+priv struct Seen {
+    item: u64
+    tube: u64
+    /// The middle of its row.
+    y: f64
+    /// How much of the pipe holds it, from 0 to 1.
+    bitten: f64
+    /// How much is still in it.
+    full: f64
+    /// How far what comes out of it has got in its pipe, and how far the end of it.
+    front: f64
+    tail: f64
+    /// From 0 to 1 once it's empty: it shrinks, and is gone.
+    fades: f64
+}
+
+priv fn tube_of(kind: Kind) -> u64 { match kind { .Running => 0, .Worktree => 1, .Cache => 2 } }
+
+/// A part of the way from `from` to `to`, as a whole one.
+priv fn part(t: f64, from: f64, to: f64) -> f64 { std.num.clamp((t - from) / (to - from), 0.0, 1.0) }
+
+pub fn rig(s: State, mut v: ui.View<Msg>) {
+    let d = s.drain
+    v.stack("work", ui.Box { w: .Fixed { pt: RIG_W.to_f32() }, h: .Fixed { pt: RIG_H.to_f32() } }) { mut v =>
+        let all = shown_now(d, mut v)
+        // With Reduce Motion nothing swells and nothing runs: what is full is full.
+        let phase = if s.still { 0.0 } else { v.spring("phase", d.pulse.to_f32(), SWAY).to_f64() * STEP }
+        // For each kind: 0 before anything of it goes, up to 1 as it reaches the flask, and up to 2 as the last of it does.
+        let ways: [f64; 3] = [0.0, 0.0, 0.0]
+        let levels: [f64; 3] = [0.0, 0.0, 0.0]
+        for (kind, name) in TUBES {
+            let k = tube_of(kind)
+            let flows = all.find_index({ a => a.tube == k && a.front > 0.0 && a.tail < 1.0 }) is .Some(_)
+            let begun = d.items.find_index({ i => i.kind == kind && (i.going || i.end is .Gone) }) is .Some(_)
+            let more = d.items.find_index({ i => i.kind == kind && i.end is .Waiting }) is .Some(_)
+            ways[k] = v.spring("way$k", if !begun { 0.0 } else if flows || more { 1.0 } else { 2.0 }, REACH).to_f64()
+            levels[k] = v.spring("level$k", if flows { 0.72 } else { 0.0 }, REACH).to_f64()
+        }
+        v.stack("pipes", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            for a in all { if a.fades == 0.0 && !(d.items[a.item].end is .Kept { .. } | .Partly { .. } | .Unsure { .. }) { feeder(mut v, a, phase) } }
+            // Those that rest are under the one at work.
+            for k in 0..3 { if !at_work(ways[k]) { outlet(mut v, k, ways[k], phase) } }
+            for k in 0..3 { if at_work(ways[k]) { outlet(mut v, k, ways[k], phase) } }
+        }
+        for (kind, name) in TUBES {
+            let k = tube_of(kind)
+            test_tube(mut v, name, k, levels[k], at_work(ways[k]), d.score(kind), phase)
+        }
+        v.stack("items", ui.Box { w: .Fixed { pt: (ICON_X + 60.0).to_f32() }, h: .Fill }) { mut v => for a in all { draining_row(s, a, phase, mut v) } }
+        let arrived = false
+        for w in ways { if w > 0.9 && w < 1.95 { arrived = true } }
+        let pours = v.spring("pours", if arrived && all.find_index({ a => a.front > 0.0 && a.tail < 1.0 }) is .Some(_) { 1.0 } else { 0.0 }, ENTER).to_f64()
+        v.stack("glass", ui.Box { h: .Fill, pad: ui.Insets { left: FLASK_X.to_f32(), top: FLASK_Y.to_f32(), right: 0.0, bottom: 0.0 } }) { mut v => drunk(s, 1.0, .Some(pours), phase, mut v) }
+    }
+}
+
+/// The flask with what was drained in it.
+pub fn drunk(s: State, scale: f64, fed: Option<f64>, phase: f64, mut v: ui.View<Msg>) {
+    let level = 1.0 - s.drain.left()
+    flask(mut v, "flask", Flask { level: level * 0.9, stirs: s.stirs, scale, glass: 2.2, fed, phase }, "A flask with ${(level * 100.0 + 0.5).to_i64()} percent of what was ticked in it.")
+}
+
+priv fn at_work(way: f64) -> bool { way > 0.0 && way < 2.0 }
+
+/// Those to draw, from the top: the last that couldn't go, those that are still emptying, the one it's on and the next.
+priv fn shown_now(d: Drain, mut v: ui.View<Msg>) -> Vec<Seen> {
+    let near = d.near(NEAR)
+    let out: Vec<Seen> = []
+    let row: u64 = 0
+    let from = std.num.min(if near.is_empty() { d.at } else { near[0] }, d.at - std.num.min(d.at, NEAR))
+    for i in from..std.num.min(d.at + NEAR, d.items.len()) {
+        let item = d.items[i]
+        let gone = item.end is .Gone
+        // One that went before it was ever drawn begins where it ends, and isn't drawn.
+        let ebb = v.spring("ebb$i", if gone { 1.0 } else { 0.0 }, EBB).to_f64()
+        if gone && ebb >= LEAVES || !gone && !near.contains(i) || row >= NEAR { continue }
+        let flows = gone || item.going && item.end is .Waiting
+        let on = flows || i == d.at && item.end is .Waiting
+        let left = v.spring("full$i", if gone { 1.0 } else { item.full().to_f32() }, ENTER).to_f64()
+        out.push(Seen {
+            item: i, tube: tube_of(item.kind)
+            y: v.spring("y$i", ((row.to_f64() + 0.5) * NEAR_H).to_f32(), ENTER).to_f64()
+            bitten: v.spring("bite$i", if on { 1.0 } else { 0.0 }, ANSWER).to_f64()
+            full: if gone { item.so_far_full() * (1.0 - part(ebb, 0.0, EMPTIES)) } else { left }
+            front: v.spring("front$i", if flows { 1.0 } else { 0.0 }, REACH).to_f64()
+            tail: part(ebb, EMPTIES * 0.7, EMPTIES), fades: part(ebb, EMPTIES, LEAVES)
+        })
+        row += 1
+    }
+    out
+}
+
+/// How full it was when the last word about it came, for one that went.
+priv fn Item.so_far_full(i: Item) -> f64 { if i.bytes == 0 { 1.0 } else { 1.0 - std.num.min(i.so_far, i.bytes).to_f64() / i.bytes.to_f64() } }
+
+// The pipes
+
+priv const RESTS: ui.Color = ui.Color.srgb(74, 74, 74, 1.0)
+
+/// From a find to the test tube of its kind. One that waits has only a thread.
+priv fn feeder(mut v: ui.View<Msg>, a: Seen, phase: f64) {
+    let top = TUBE_TOPS[a.tube]
+    let p = pipe_of(feeder_way(Point { x: ICON_X + 52.0, y: a.y }, Point { x: TUBE_X, y: top }))
+    let tris: Vec<ui.engine.TriInst> = []
+    if a.bitten < 0.03 {
+        ribbon(mut tris, p, 0.0, 1.0, 1.0, 0.0, phase, LINE)
+        v.tris(tris)
+        return
+    }
+    let swell = if a.front > 0.0 { SWELL } else { 0.0 }
+    ribbon(mut tris, p, 0.0, 1.0, 1.0 + (PIPE_OUT - 1.0) * a.bitten, swell, phase, ui.Color.mix_srgb(LINE, BONE, a.bitten.to_f32()))
+    ribbon(mut tris, p, 0.0, 1.0, PIPE_IN * a.bitten, 0.0, phase, PANEL)
+    ribbon(mut tris, p, a.tail, a.front, PIPE_IN * a.bitten, swell, phase, INK)
+    v.tris(tris)
+}
+
+/// From a test tube to the neck of the flask.
+priv fn outlet(mut v: ui.View<Msg>, k: u64, way: f64, phase: f64) {
+    let p = pipe_of(outlet_way(Point { x: TUBE_X, y: TUBE_TOPS[k] + TUBE_H }, TRUNK_X, TRUNK_Y, Point { x: FLASK_X + 75.0, y: FLASK_Y + 12.0 }))
+    let tris: Vec<ui.engine.TriInst> = []
+    let swell = if at_work(way) { SWELL } else { 0.0 }
+    ribbon(mut tris, p, 0.0, 1.0, PIPE_OUT, swell, phase, if at_work(way) { BONE } else { RESTS })
+    ribbon(mut tris, p, 0.0, 1.0, PIPE_IN, 0.0, phase, PANEL)
+    if at_work(way) { ribbon(mut tris, p, std.num.max(way - 1.0, 0.0), std.num.min(way, 1.0), PIPE_IN, swell, phase, INK) }
+    v.tris(tris)
+}
+
+/// The part of `p` between `from` and `to`, each from 0 to 1, `half` wide on each side of it. It swells by
+/// `swell` where a gulp goes by.
+priv fn ribbon(mut tris: Vec<ui.engine.TriInst>, p: Pipe, from: f64, to: f64, half: f64, swell: f64, phase: f64, color: ui.Color) {
+    if to <= from || half <= 0.0 { return }
+    let (a, b) = (from * p.long, to * p.long)
+    let steps = std.num.max(std.f64.ceil((b - a) / 3.5), 1.0).to_u64()
+    let was: Option<(Point, Point)> = .None
+    for i in 0..steps + 1 {
+        let at = a + (b - a) * i.to_f64() / steps.to_f64()
+        let (l, r) = p.sides(at, half + swell * gulp(at, phase))
+        if was is .Some((l0, r0)) { side_by_side(mut tris, l0, r0, r, l, 1.0, color) }
+        was = .Some((l, r))
+    }
+}
+
+/// Two triangles for a piece with `a` beside `b` at one end and `d` beside `c` at the other. Only its long sides are
+/// edges: the ends go on in the next piece.
+pub fn side_by_side(mut tris: Vec<ui.engine.TriInst>, a: Point, b: Point, c: Point, d: Point, scale: f64, color: ui.Color) {
+    let ((ax, ay), (bx, by)) = (sized(a, scale), sized(b, scale))
+    let ((cx, cy), (dx, dy)) = (sized(c, scale), sized(d, scale))
+    tris.push(ui.engine.tri_inst(ax, ay, bx, by, cx, cy, color, color, color, 1.0, ui.engine.NO_CLIP, FAN_EDGES))
+    tris.push(ui.engine.tri_inst(cx, cy, dx, dy, ax, ay, color, color, color, 1.0, ui.engine.NO_CLIP, FAN_EDGES))
+}
+
+priv fn sized(p: Point, scale: f64) -> (f32, f32) { ((p.x * scale).to_f32(), (p.y * scale).to_f32()) }
+
+/// What is under a waving surface inside `glass`, which any upright line crosses twice.
+priv fn liquid(mut v: ui.View<Msg>, glass: Vec<Point>, from: f64, count: u64, top: f64, wave: f64, phase: f64) {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(count * 4)
+    let columns = spans(glass, from, count)
+    for i in 1..count {
+        let ((top0, end0), (top1, end1)) = (columns[i - 1], columns[i])
+        if end0 == 0.0 || end1 == 0.0 { continue }
+        let x1 = from + i.to_f64()
+        let (y0, y1) = (std.num.max(top + wave * ripple(x1 - 1.0, phase), top0), std.num.max(top + wave * ripple(x1, phase), top1))
+        if y0 >= end0 && y1 >= end1 { continue }
+        let (low0, low1) = (std.num.max(y0, end0), std.num.max(y1, end1))
+        strip(mut tris, x1 - 1.0, y0, low0, x1, y1, low1, 1.0, INK)
+        strip(mut tris, x1 - 1.0, y0, std.num.min(y0 + 3.0, low0), x1, y1, std.num.min(y1 + 3.0, low1), 1.0, EMBER.with_alpha(0.6))
+    }
+    v.tris(tris)
+}
+
+priv fn ripple(x: f64, phase: f64) -> f64 { std.f64.sin(x / 6.0 + phase / 9.0) }
+
+priv fn test_tube(mut v: ui.View<Msg>, name: str, k: u64, level: f64, on: bool, score: (u64, u64), phase: f64) {
+    let (went, all) = score
+    let ink = if on { BONE } else { DIM }
+    v.stack(name, ui.Box { h: .Fill, pad: ui.Insets { left: (TUBE_X - 20.0).to_f32(), top: (TUBE_TOPS[k] - 6.0).to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("tube", ui.Box { w: .Fixed { pt: 90.0 }, h: .Fixed { pt: 80.0 } }) { mut v =>
+            let shape = tube_shape(20.0, 6.0)
+            let middle = Point { x: 20.0, y: 40.0 }
+            fill(mut v, inked(shape, 1.2, 2.0, 11 + k), middle, 1.0, ink)
+            let inside = inked(shape, 0.7, -0.4, 12)
+            fill(mut v, inside, middle, 1.0, PANEL)
+            if level > 0.01 { liquid(mut v, inside, 6.0, 29, 6.0 + TUBE_H - (TUBE_H - 4.0) * level, 1.3, phase) }
+            for i in 1..4 { fill(mut v, box_shape(24.0, 18.0 + i.to_f64() * 11.0, 6.0, 1.4), Point { x: 27.0, y: 18.7 + i.to_f64() * 11.0 }, 1.0, DIM) }
+            fill(mut v, inked(box_shape(5.0, 2.0, 30.0, 4.0), 1.2, 0.6, 13), Point { x: 20.0, y: 4.0 }, 1.0, ink)
+            v.col("said", ui.Box { h: .Fill, gap: 3.0, pad: ui.Insets { left: 37.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let small = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(ink) })
+                v.text("name", name, small)
+                let dim = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(DIM) })
+                v.text("score", if all == 0 { "none" } else { "$went of $all" }, dim)
+            }
+        }
+    }
+}
+
+// What goes
+
+/// One that goes empties, shrinks and leaves, and the others come up in its place. One that can't stays, still full,
+/// with the reason under its name.
+priv fn draining_row(s: State, a: Seen, phase: f64, mut v: ui.View<Msg>) {
+    let d = s.drain
+    let item = d.items[a.item]
+    let now = a.item == d.at
+    let size = if item.known { size_about(item.kind is .Running, item.bytes, item.least) } else { "size unknown" }
+    let (why, color) = match item.end {
+        .Kept { why } => (why.clone(), EMBER)
+        .Partly { why } => ("Only in part: $why", EMBER)
+        .Unsure { why } => (why.clone(), EMBER)
+        .Gone => ("Gone, $size", DIM)
+        _ => (if !now { size } else if !(s.busy is .Some(.Clean { .. })) { "Waiting for what was going on before…" } else if item.so_far > 0 && item.so_far < item.bytes { "${drainula.size_text(item.bytes - item.so_far)} left" } else if item.going { "Going, $size" } else if d.step.is_empty() { "Checking it again…" } else { d.step.clone() }, DIM)
+    }
+    let place = ui.Insets { left: 0.0, top: std.num.max(a.y - NEAR_H / 2.0, 0.0).to_f32(), right: 0.0, bottom: 0.0 }
+    let comes = v.style(ui.Style { fade_enter: true, opacity: (1.0 - a.fades).to_f32(), transition: .Curve(motion.SWIFT.enter) })
+    v.stack("item${a.item}", ui.Box { h: .Fill, pad: place, style: comes }) { mut v =>
+        v.stack("row", ui.Box { h: .Fixed { pt: NEAR_H.to_f32() } }) { mut v =>
+            v.row("said", ui.Box { w: .Fixed { pt: (ICON_X - 12.0).to_f32() }, h: .Fill, align: .Center }) { mut v =>
+                v.col("what", ui.Box { gap: 4.0 }) { mut v =>
+                    words(mut v, "name", short(item.name, 32), 13.5, if now || !(item.end is .Waiting) { BONE } else { DIM })
+                    words(mut v, "why", short(why, 38), 12.0, color)
+                    if now { v.describe_live_polite() }
+                }
+            }
+            icon(mut v, a, item, now, phase)
+        }
+    }
+}
+
+/// Where a point of an icon is in its row. An empty one sinks towards its bottom, `flat` as high as it was.
+priv fn placed(p: Point, flat: f64) -> Point { Point { x: ICON_X + p.x, y: NEAR_H / 2.0 + 18.0 + (p.y - 37.0) * flat } }
+
+priv fn icon(mut v: ui.View<Msg>, a: Seen, item: Item, now: bool, phase: f64) {
+    let program = item.kind is .Running
+    let shape = if program { box_shape(0.0, 2.0, 48.0, 35.0) } else { folder_shape() }
+    let flat = 1.0 - 0.55 * a.fades
+    let middle = placed(Point { x: 24.0, y: 22.0 }, flat)
+    let bright = now || !(item.end is .Waiting)
+    let outside: Vec<Point> = [placed(p, flat) for p in inked(shape, 1.5, 1.6, 4)]
+    fill(mut v, outside, middle, 1.0, if bright && a.full > 0.02 { BONE } else { DIM })
+    let inside: Vec<Point> = [placed(p, flat) for p in inked(shape, 0.8, -1.0, 8)]
+    fill(mut v, inside, middle, 1.0, PANEL)
+    let top = placed(Point { x: 0.0, y: 9.0 + 29.0 * (1.0 - a.full) }, flat).y
+    if a.full > 0.01 { liquid(mut v, inside, ICON_X - 2.0, 53, top, 1.1, if a.front > 0.0 { phase } else { 0.0 }) }
+    if program {
+        for mark in [[Point { x: 9.0, y: 14.0 }, Point { x: 16.0, y: 20.0 }, Point { x: 9.0, y: 26.0 }], [Point { x: 21.0, y: 27.0 }, Point { x: 26.0, y: 27.0 }, Point { x: 31.0, y: 27.0 }]] {
+            let line: Vec<Point> = [placed(p, flat) for p in mark]
+            for quad in stroke(line.view_of(), 1.0, 2.6) { fill(mut v, quad, Point { x: (quad[0].x + quad[2].x) / 2.0, y: (quad[0].y + quad[2].y) / 2.0 }, 1.0, BONE) }
+        }
+    }
+    if !bright { fill(mut v, outside, middle, 1.0, PANEL.with_alpha(0.4)) }
+    // The end of the pipe is two fangs.
+    if a.bitten > 0.03 && a.fades == 0.0 && !(item.end is .Kept { .. } | .Partly { .. } | .Unsure { .. }) {
+        let x = ICON_X + 56.0 - 7.0 * a.bitten
+        let y = NEAR_H / 2.0
+        let bone = BONE.with_alpha(a.bitten.to_f32())
+        for (up, tip) in [(-10.0f64, -5.0f64), (2.0, 5.0)] { fill(mut v, [Point { x: x + 6.0, y: y + up }, Point { x: x + 6.0, y: y + up + 8.0 }, Point { x: x - 9.0, y: y + tip }], Point { x: x + 1.0, y: y + up + 4.0 }, 1.0, bone) }
+        fill(mut v, inked(box_shape(x + 4.0, y - 11.0, 5.0, 22.0), 1.0, 0.4, 3), Point { x: x + 6.5, y }, 1.0, bone)
+    }
+}

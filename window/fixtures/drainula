@@ -147,6 +147,10 @@ ROW
     first="Look first: "; [ $looked = yes ] && first="Look again, it isn't the reason you saw: "
     ended 1 refused "$id" "$k" look "$n" "$p" "$first$w" 0 0
   fi
+  say going "$id" "$k" goes "$n" "$p" "" 0 0
+  if [ "$k" = cache ] && [ "$PACE" != 0 ]; then
+    for i in 1 2 3 4 5 6 7 8 9; do sleep "$PACE"; say going "$id" "$k" goes "$n" "$p" "" $((b / 10 * i)) 0; done
+  fi
   plays cleanpartly && [ "$k" = cache ] && ended 1 partly "$id" "$k" goes "$n" "$p" "3 files couldn't be removed: they belong to somebody else, and are where they were. The rest went" $((b / 2)) "$b"
   sleep "$PACE"
   echo "$id" >>"$gone"

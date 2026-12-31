@@ -84,6 +84,9 @@ pub enum End {
 pub struct Item { id: str, kind: Kind, name: str, place: str, bytes: u64, known: bool, seen: Option<str> = .None, end: End = .Waiting, asks: bool = false
     /// `bytes` is only the part that could be measured.
     least: bool = false
+    /// The command line said that it's being removed, and how much of it went so far when it can tell.
+    going: bool = false
+    so_far: u64 = 0
     /// What came free of one that went only in part.
     came: u64 = 0
     /// Something to know about one that went.
@@ -95,6 +98,8 @@ pub struct Drain {
     at: u64 = 0
     /// What the command line says it's doing with the one it's on.
     step: str = ""
+    /// Grows as long as something flows: what is in the pipes goes on by a step for each.
+    pulse: u64 = 0
     stopping: bool = false
     over: bool = false
     /// Free space when it began, and the last time it was measured since; 0 is not known.
@@ -397,6 +402,9 @@ pub fn State.looking(s: State) -> bool { s.scan is .Looking }
 /// What is on screen isn't everything.
 pub fn State.partial(s: State) -> bool { s.scan is .Cut { .. } | .Stopped && !s.again }
 
+/// How many beats what is in the pipes goes on for, after one went.
+pub const EBB_BEATS: u64 = 6
+
 /// How often a beat comes while something runs, and how many of them are a long silence.
 pub const BEAT_MS: i64 = 120
 priv const QUIET: u64 = 170
@@ -408,6 +416,10 @@ pub fn State.beat(mut s: State) {
     s.together = 0
     s.scan_quiet = if s.looking() { s.scan_quiet + 1 } else { 0 }
     s.errand_quiet = if s.busy is .Some(_) { s.errand_quiet + 1 } else { 0 }
+    if s.drain.flowing() {
+        s.drain.pulse += 1
+        s.stirring = true
+    }
 }
 
 pub fn State.scan_silent(s: State) -> bool { s.looking() && s.scan_quiet > QUIET }
@@ -610,6 +622,8 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
     if s.index_of(id) is .Some(i) && s.now.finds[i].verdict is .Look { s.now.finds[i].ticked = false }
     if gone {
         s.drain.items[at].end = .Gone
+        // It empties now, also when nobody could say how it was going.
+        s.drain.pulse += EBB_BEATS
         s.drain.items[at].note = std.text.join(notes, ". ")
         s.now.finds.retain { f => f.id != id }
     } else if partly {
@@ -641,7 +655,7 @@ pub fn Drain.gone(d: Drain, disk: bool) -> Sum {
     let all = Sum {}
     for i in d.items {
         if (i.kind is .Running) == disk { continue }
-        all.bytes += i.came
+        all.bytes += if i.end is .Waiting { i.so_far } else { i.came }
         if !(i.end is .Gone) { continue }
         all.count += 1
         all.bytes += i.bytes
@@ -667,7 +681,7 @@ pub fn Drain.left(d: Drain) -> f64 {
     for i in d.items {
         let heavy = if i.kind is .Running || i.bytes == 0 { light } else { i.bytes }
         all += heavy
-        left += match i.end { .Gone => 0, .Partly { .. } => heavy - std.num.min(i.came, heavy), _ => heavy }
+        left += match i.end { .Gone => 0, .Partly { .. } => heavy - std.num.min(i.came, heavy), .Waiting => heavy - std.num.min(i.so_far, heavy), _ => heavy }
     }
     if all == 0 { 0.0 } else { left.to_f64() / all.to_f64() }
 }
@@ -681,6 +695,30 @@ pub fn Drain.near(d: Drain, most: u64) -> Vec<u64> {
     let out = past.slice(from, past.len())
     for i in at..d.items.len() { if out.len() < most { out.push(i) } }
     out
+}
+
+/// Whether something is being removed right now.
+pub fn Drain.flowing(d: Drain) -> bool { d.running() && d.at < d.items.len() && d.items[d.at].going }
+
+/// How many of a kind there are, and how many of them went.
+pub fn Drain.score(d: Drain, kind: Kind) -> (u64, u64) {
+    let (went, all): (u64, u64) = (0, 0)
+    for i in d.items {
+        if i.kind != kind { continue }
+        all += 1
+        if i.end is .Gone { went += 1 }
+    }
+    (went, all)
+}
+
+/// How much of one is still there, from 1 to 0.
+pub fn Item.full(i: Item) -> f64 {
+    match i.end {
+        .Gone => 0.0
+        .Waiting => if i.bytes == 0 { 1.0 } else { 1.0 - std.num.min(i.so_far, i.bytes).to_f64() / i.bytes.to_f64() }
+        .Partly { .. } => if i.bytes == 0 { 1.0 } else { 1.0 - std.num.min(i.came, i.bytes).to_f64() / i.bytes.to_f64() }
+        _ => 1.0
+    }
 }
 
 pub fn Drain.running(d: Drain) -> bool { !d.items.is_empty() && !d.over }
@@ -729,7 +767,14 @@ pub fn State.next_errand(mut s: State) -> Option<Vec<str>> {
 pub fn State.errand_says(mut s: State, text: str) {
     s.errand_quiet = 0
     if s.busy is .Some(.Clean { .. }) { s.stirring = true }
-    if s.busy is .Some(.Clean { .. }) && drainula.read_line(text) is .Some(line) && !line.why.is_empty() { s.drain.step = line.why.clone() }
+    if !(s.busy is .Some(.Clean { .. })) { return }
+    let .Some(line) = drainula.read_line(text) else { return }
+    if !line.why.is_empty() { s.drain.step = line.why.clone() }
+    let at = s.drain.at
+    if line.t == drainula.GOING && at < s.drain.items.len() && s.drain.items[at].id == line.id {
+        s.drain.items[at].going = true
+        s.drain.items[at].so_far = line.bytes
+    }
 }
 
 /// The errand that was out is over: `printed` is all of its output, `said` the last thing it complained of.

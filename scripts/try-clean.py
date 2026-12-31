@@ -145,12 +145,16 @@ class Home:
         lines = [json.loads(x) for x in text.splitlines()]
         check(all(list(l) == FIELDS for l in lines), f"{where}: every line has every field")
         check([l["t"] for l in lines][:1] == ["disk"] and [l["t"] for l in lines][-2:] == ["disk", "done"], f"{where}: disk first, disk and done last")
-        ends, open_ = {}, None
+        ends, open_, went = {}, None, {}
         for l in lines[1:-2]:
             if l["t"] == "started":
                 check(open_ is None, f"{where}: one at a time")
                 open_ = l["id"]
+            elif l["t"] == "going":
+                check(open_ == l["id"] and l["bytes"] >= went.get(l["id"], 0), f"{where}: {l['id']} goes between its start and its end, and only forward")
+                went[l["id"]] = l["bytes"]
             elif l["t"] != "warning":
+                check(l["t"] != "gone" or l["id"] in went, f"{where}: {l['id']} was going before it was gone")
                 check(l["t"] == "left" or open_ == l["id"], f"{where}: {l['id']} started before it ended")
                 check(l["t"] in ("gone", "partly", "failed", "refused", "left", "would"), f"{where}: {l['t']}")
                 check(l["id"] not in ends and l["bytes"] <= l["total"], f"{where}: one end each, and no more freed than held")
@@ -662,8 +666,8 @@ def interruptions():
         ids = [W(f"slow-{i}"), W(f"next-{i}"), "cache:nothing"]
         run = h.run("clean", *ids, "--json", wait=False)
         until(lambda: there(f"{h.root}/now-{i}"), "git to be asked")
-        said = [run.stdout.readline() for _ in range(2)]
-        check([json.loads(l)["t"] for l in said] == ["disk", "started"], "each line comes as soon as it's known")
+        said = [run.stdout.readline() for _ in range(3)]
+        check([json.loads(l)["t"] for l in said] == ["disk", "started", "going"], "each line comes as soon as it's known")
         if i == 1:
             # Two at once: the second is refused, and so is restoring.
             for args in (["clean", W("a")], ["restore", "1"]):

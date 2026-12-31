@@ -15,9 +15,11 @@ pub fn sheet(s: State, mut v: ui.View<Msg>) {
         if !scrolls(s).is_none() { for (key, pages) in TURNS { v.key(key, ui.Mods {}, .Turn(pages)) } }
         v.col("middle", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
             let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), pad: ui.Insets.all(PAD.to_f32()), animate: true, transition: .Curve(ENTER.enter) })
-            v.col("paper", ui.Box { w: .Fixed { pt: WIDE.to_f32() }, gap: 16.0, style: paper }) { mut v =>
+            // What drains needs more room than a question.
+            let wide = if s.sheet is .Drain { RIG_W + PAD * 2.0 } else { WIDE }
+            v.col("paper", ui.Box { w: .Fixed { pt: wide.to_f32() }, gap: 16.0, style: paper }) { mut v =>
                 v.describe_dialog()
-                torn(mut v, WIDE, PAD) { mut v => if s.ring is .Some(at) { reached(s, at, mut v) } }
+                torn(mut v, wide, PAD) { mut v => if s.ring is .Some(at) { reached(s, at, mut v) } }
                 match s.sheet {
                     .None => {}
                     .Ask { only } => ask(s, only, mut v)
@@ -86,21 +88,11 @@ priv fn amount(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// How many things are listed while it works, and how tall each one is.
-priv const NEAR: u64 = 5
-priv const NEAR_H: f32 = 44.0
-
 priv fn going(s: State, mut v: ui.View<Msg>) {
     let d = s.drain
     let near = d.near(NEAR)
     amount(s, mut v)
-    v.row("work", ui.Box { h: .Fixed { pt: std.num.max(std.num.min(d.items.len(), NEAR), 4).to_f32() * NEAR_H }, gap: 24.0, align: .Center }) { mut v =>
-        let left = d.left()
-        flask(mut v, "flask", Flask { level: left * 0.9, stirs: s.stirs, scale: 0.8, glass: 2.4 }, "A flask with ${(left * 100.0 + 0.5).to_i64()} percent of what was ticked still in it.")
-        v.col("items", ui.Box { h: .Fill }) { mut v =>
-            for i in near { item_row(s, i, mut v) }
-        }
-    }
+    rig(s, mut v)
     let above: u64 = 0
     for i in d.kept() { if !near.contains(i) { above += 1 } }
     for i in d.partly() { if !near.contains(i) { above += 1 } }
@@ -113,33 +105,6 @@ priv fn going(s: State, mut v: ui.View<Msg>) {
     answers(mut v) { mut v =>
         if s.clean_silent() { button(mut v, "leave", "Stop waiting", .Plain, .Leave) }
         button(mut v, "stop", if d.stopping { "Stopping…" } else { "Stop after this one" }, press_if(!d.stopping, .Plain), .Stop)
-    }
-}
-
-/// One that goes leaves, and the others come up in its place. One that can't stays, with the reason under it.
-priv fn item_row(s: State, i: u64, mut v: ui.View<Msg>) {
-    let d = s.drain
-    let item = d.items[i]
-    let now = i == d.at
-    let (why, color) = match item.end {
-        .Kept { why } => (why.clone(), EMBER)
-        .Partly { why } => ("Only in part: $why", EMBER)
-        .Unsure { why } => (why.clone(), EMBER)
-        _ => (if now && !(s.busy is .Some(.Clean { .. })) { "Waiting for what was going on before…" } else if now { if d.step.is_empty() { "Checking it again…" } else { d.step.clone() } } else { "Waiting" }, DIM)
-    }
-    // A new one comes from a row below, together with those that move up.
-    let moves = v.style(ui.Style { enter_dy: NEAR_H, ..moving_row(0) })
-    v.stack("item$i", ui.Box { h: .Fixed { pt: NEAR_H }, style: moves }) { mut v =>
-        // At the last one all of them leave together, and how it went takes their place.
-        let leaves = v.style(leaving(!d.stopping && d.at + 1 < d.items.len()))
-        v.row("row", ui.Box { h: .Fill, gap: 12.0, align: .Center, style: leaves }) { mut v =>
-            v.col("what", ui.Box { gap: 4.0 }) { mut v =>
-                words(mut v, "name", short(item.name, 40), 13.5, if now || !(item.end is .Waiting) { BONE } else { DIM })
-                words(mut v, "why", short(why, 52), 12.0, color)
-                if now { v.describe_live_polite() }
-            }
-            figure(mut v, "size", if item.known { size_about(item.kind is .Running, item.bytes, item.least) } else { "size unknown" }, DIM)
-        }
     }
 }
 
@@ -164,13 +129,17 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
     if asks > 0 { said.push(many(asks, "has a reason to look that you hadn't read. If it can go all the same, tick it in its list.", "have reasons to look that you hadn't read. If they can go all the same, tick them in their lists.")) }
     if skipped > 0 { said.push("${many(skipped, "was left alone: you stopped.", "were left alone: you stopped.")}") }
     if !said.is_empty() { words(mut v, "said", std.text.join(said, " "), 13.0, DIM); v.describe_live_polite() }
-    let comes = v.style(coming())
-    v.col("space", ui.Box { style: comes }) { mut v =>
-        line(mut v, "line0")
-        space(mut v, "before", "Free before", size_or_not(d.before, false))
-        line(mut v, "line1")
-        space(mut v, "after", "Free now", size_or_not(d.after, s.looking()))
-        line(mut v, "line2")
+    v.row("work", ui.Box { gap: 28.0, align: .Center }) { mut v =>
+        // The same flask as while it worked, so that the last of it is seen coming in.
+        v.stack("glass", ui.Box { w: .Fixed { pt: (FLASK_W * 0.55).to_f32() }, h: .Fixed { pt: (FLASK_H * 0.55).to_f32() } }) { mut v => drunk(s, 0.55, .None, 0.0, mut v) }
+        let comes = v.style(coming())
+        v.col("space", ui.Box { style: comes }) { mut v =>
+            line(mut v, "line0")
+            space(mut v, "before", "Free before", size_or_not(d.before, false))
+            line(mut v, "line1")
+            space(mut v, "after", "Free now", size_or_not(d.after, s.looking()))
+            line(mut v, "line2")
+        }
     }
     // Their place is there also while the history is being read, or the sheet would grow twice.
     let back = [i for i in 0..d.items.len() if d.items[i].end is .Gone && d.items[i].kind is .Worktree && (s.reading_past() || s.past_at(d.items[i].place) is .Some(_))]
@@ -181,7 +150,7 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
         for i in kept { if d.items[i].end is .Kept { why } { all += tall_of(why, TOLD_WIDE) } }
         for i in unsure { if d.items[i].end is .Unsure { why } { all += tall_of(why, TOLD_WIDE) } }
         for i in noted { all += tall_of(d.items[i].note, TOLD_WIDE) }
-        let tall = std.num.min(all, std.num.max(v.vp().h - 330.0, 120.0).to_u64())
+        let tall = std.num.min(all, std.num.max(v.vp().h - 350.0, 120.0).to_u64())
         let shown = if tall < all { mid_row(tall) } else { all }
         let mist = if tall < all { MIST } else { 0.0 }
         // Room for the bar that scrolls, only when there's one.

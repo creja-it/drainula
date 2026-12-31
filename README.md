@@ -8,7 +8,11 @@ worktrees and heavy caches, says why each one can go, and removes only what you 
 
 ![The first page: 33.5 GB can go tonight, plus about 6 GB of memory](docs/images/tonight.png)
 
-*Not released yet: there's nothing to download, but you can [build it](#install). The pictures show made-up projects.*
+```sh
+brew install --cask creja-it/tap/drainula
+```
+
+Signed and notarized, for Apple Silicon. The pictures show made-up projects.
 
 ## What it finds
 
@@ -46,6 +50,10 @@ In doubt it's never "Can go", and a question the Mac didn't answer is not a "no"
 anything, Drainula judges it all over again. A worktree that went can be made again with **Bring back**, on the
 Worktrees page.
 
+While it works you see where it goes: a pipe bites each folder, and it empties into the flask.
+
+![A drain going on: a cache empties through a test tube into the flask, and two things that couldn't go say why](docs/images/draining.png)
+
 ## What it never does
 
 - Clean on its own. No schedules, no background helper: you press the button.
@@ -59,8 +67,14 @@ what git had: not the ignored files. Caches don't come back from Drainula; the t
 
 ## Install
 
-From source, for now. You need an Apple Silicon Mac, the Xcode Command Line Tools and
-[Blood](https://github.com/anomalyco/blood#get-started) 0.0.26. It's written for macOS 27 (see [limits](#limits-honestly)).
+```sh
+brew install --cask creja-it/tap/drainula
+```
+
+Or download the app from the [latest release](https://github.com/creja-it/drainula/releases/latest) and drag it to Applications.
+You need an Apple Silicon Mac. It's written for macOS 27 (see [limits](#limits-honestly)).
+
+To build it yourself you also need the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.26:
 
 ```sh
 git clone https://github.com/creja-it/drainula && cd drainula
@@ -68,12 +82,11 @@ scripts/bundle.sh
 open dist/Drainula.app
 ```
 
-Drag `dist/Drainula.app` to Applications to keep it. The signature is ad hoc, which is fine for an app
-you built yourself.
+The signature of one you build is ad hoc, which is fine on your own Mac.
 
 ## Command line
 
-The app carries the `drainula` command. To have it in your terminal (with `~/.local/bin` in your `PATH`):
+The app carries the `drainula` command, and Homebrew puts it in your terminal. Without Homebrew (with `~/.local/bin` in your `PATH`):
 
 ```sh
 ln -s /Applications/Drainula.app/Contents/MacOS/drainula ~/.local/bin/drainula
@@ -128,7 +141,6 @@ idles at 0.1% CPU. Your Mac and your folders will give other numbers.
 **Not tried yet**
 
 - It's written for macOS 27 on Apple Silicon. The build asks for macOS 15 or later, but it has never run on an older one, or on Intel.
-- It isn't notarized.
 - Stopping real simulators, projects on network disks and the permission to use the Trash haven't been tried on a real setup.
 - Codex has never been tried with a real answer.
 
@@ -147,7 +159,7 @@ Both are good, more mature than this, and may be what you want. What follows is 
 
 **[Poo](https://github.com/morajabi/poo)** (MIT) is the closest: made for people who work with agents,
 with an app, a CLI and an MCP server. **Choose it** if you want cleaning that happens by itself
-(schedules, a low disk trigger, agent hooks), a signed download you can install today, far more kinds of
+(schedules, a low disk trigger, agent hooks), far more kinds of
 junk covered by editable rules, backups of uncommitted work before a worktree goes, or a CLI on Linux.
 
 **[Mole](https://github.com/tw93/Mole)** (GPL-3.0, with a separate paid app) is a cleaner for the whole
@@ -173,7 +185,7 @@ After that git may discard commits nothing else holds, and `restore` can't bring
 **2. The app and its files.** Quit it, then:
 
 ```sh
-rm -rf /Applications/Drainula.app
+rm -rf /Applications/Drainula.app                       # or: brew uninstall --cask drainula
 rm -f ~/.local/bin/drainula                             # if you linked the command
 rm -rf ~/.claude/skills/drainula ~/.codex/skills/drainula   # if you copied the skill
 rm -rf ~/.config/drainula                               # settings ($XDG_CONFIG_HOME/drainula if you set it)

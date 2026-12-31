@@ -1,7 +1,10 @@
 /// Not part of the app: scripts/shots.sh puts this in a copy of the window, to take its pictures.
 namespace drainula.window
 
-priv const PICTURES: [(Page, str); 2] = [(.Tonight, "tonight"), (.Worktrees, "worktrees")]
+priv const PICTURES: [(Page, str); 4] = [(.Tonight, "tonight"), (.Worktrees, "worktrees"), (.Caches, "caches"), (.Setup, "setup")]
+
+/// What is typed on SETUP, for the last picture. The made-up AI answers the same whatever it says.
+priv const WORDS: str = "Keep everything of acme and my Storybook servers, and give old branches a week."
 
 /// Where it got to: which picture, and since when the page has had nothing left to do.
 pub struct Shots { dir: str, at: u64 = 0, since: u64 = 0 }
@@ -9,9 +12,17 @@ pub struct Shots { dir: str, at: u64 = 0, since: u64 = 0 }
 /// `true` when every picture is taken.
 pub fn snap(mut s: State, mut shots: Shots, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64()
-    if s.looking() || !s.errands.is_empty() || s.busy is .Some(_) { shots.since = 0; return false }
+    if s.looking() || !s.errands.is_empty() || s.busy is .Some(_) || s.ai.thinking() { shots.since = 0; return false }
     let (page, name) = PICTURES[shots.at]
     if s.page != page { s.change(.Go(page)); shots.since = 0; return false }
+    // The last one shows what an AI proposed, before anything is accepted.
+    if page is .Setup && s.ai.step is .Tell {
+        if s.ai.agent() is .None { return false }
+        s.change(.Ai(.Say(WORDS)))
+        s.change(.Ai(.Ask))
+        shots.since = 0
+        return false
+    }
     if shots.since == 0 { shots.since = now }
     // The liquid has to come to rest.
     if now - shots.since < 3_000_000_000 { return false }

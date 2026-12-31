@@ -1,6 +1,6 @@
 #!/bin/sh
 # Takes the pictures of the README again, in docs/images: the real window, drawn off screen, talking to
-# the made-up command line of window/fixtures. Nothing of this Mac is in them.
+# the made-up command line and AI of window/fixtures. Nothing of this Mac is in them.
 set -eu
 cd "$(dirname "$0")/.."
 command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
@@ -10,9 +10,11 @@ trap 'rm -rf "$work"' EXIT
 cp -R package.blood package.lock workspace.blood src window "$work/"
 cp scripts/shots.blood.in "$work/window/shots.blood"
 main="$work/window/main.blood"
-# No window on screen, and a look at each turn of the loop.
+# No window on screen, a look at each turn of the loop, and a clock that always ticks: the pictures
+# change the page behind the window's back, and what that asks for has to be started.
 sed -i '' \
   -e 's/ui\.app\.Runner\.open<ui\.app\.Main, Msg>()/ui.app.Runner.open_headless<ui.app.Main, Msg>()/' \
+  -e 's/^\( *\)if s\.looking() .*{ \(shell\.every("beat".*\) }$/\1\2/' \
   -e 's/^\( *\)let reached = ui\.Id\.none()$/&\
 \1let shots = Shots { dir: std.sys.Env.var("SHOTS") ?? "" }\
 \1let taken = false/' \
@@ -22,14 +24,16 @@ sed -i '' \
   -e 's/^\( *\)r\.restore_slot(slot, move open)$/&\
 \1if taken { break }/' \
   "$main"
-for added in open_headless 'let shots' 'snap(mut s' 'if taken'; do
-  grep -qF "$added" "$main" || { echo "window/main.blood has changed: scripts/shots.sh doesn't fit it any more" >&2; exit 1; }
+for added in open_headless '^ *shell\.every("beat"' 'let shots' 'snap(mut s' 'if taken'; do
+  grep -q "$added" "$main" || { echo "window/main.blood has changed: scripts/shots.sh doesn't fit it any more" >&2; exit 1; }
 done
 (cd "$work" && blood pkg fetch && blood build drainula.window.main --release -o "$work/bin/drainula-window")
-cp window/fixtures/drainula "$work/bin/drainula"
-chmod +x "$work/bin/drainula"
+# The stand-ins for claude and codex too: the real ones are never asked.
+cp window/fixtures/drainula window/fixtures/claude window/fixtures/codex "$work/bin/"
+chmod +x "$work/bin/"*
 mkdir -p docs/images
 # The made-up person's home, so that their folders are shown as ~.
-env -i HOME=/Users/sam TMPDIR="$work" PATH=/usr/bin:/bin FAKE_HOME="$work/fake" PACE=0 SHOTS="$repo/docs/images" \
-  "$work/bin/drainula-window"
+# It ends by itself once every picture is taken. The alarm is for a step that never comes.
+perl -e 'alarm 120; exec @ARGV' env -i HOME=/Users/sam TMPDIR="$work" PATH="$work/bin:/usr/bin:/bin" FAKE_HOME="$work/fake" PACE=0 \
+  SHOTS="$repo/docs/images" "$work/bin/drainula-window" || { echo "not every picture was taken: the window was stopped" >&2; exit 1; }
 ls docs/images

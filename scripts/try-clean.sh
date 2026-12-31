@@ -22,9 +22,9 @@ finish() {
   # Whatever fails here, the rest has to be tidied up too.
   set +e
   # Many have quit by now, and their pids may be other programs': only what runs from here is asked.
-  # INT for those that don't listen to TERM.
+  # HUP for those that don't listen to TERM; to INT nobody does that a shell left in the background.
   cat "$T"/*/pids 2>/dev/null | while read -r p; do
-    for s in TERM INT; do case "$(/bin/ps -ww -o command= -p "$p" 2>/dev/null)" in *"$T/"*) kill -"$s" "$p" 2>/dev/null ;; esac; done
+    for s in TERM HUP; do case "$(/bin/ps -ww -o command= -p "$p" 2>/dev/null)" in *"$T/"*) kill -"$s" "$p" 2>/dev/null ;; esac; done
   done
   mount | grep -F " on $T/" | sed "s/ on .*//" | while read -r d; do hdiutil detach -quiet -force "$d" 2>/dev/null || true; done
   if mount | grep -qF " on $T/"; then echo "a disk image is still mounted in $T" >&2; exit 1; fi

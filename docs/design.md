@@ -28,6 +28,23 @@ Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything tha
 The window never judges and never deletes by itself. It runs `drainula scan --json` and `drainula clean`,
 so people, scripts and agents all go through the same checks.
 
+### In the window
+
+What moves says something that happened: the flask holds what is ticked, a drop falls when something big is found, and during a drain
+it empties by the weight of what really went. Answers to a hand take less than 200 ms, what comes in up to 400, and only the liquid takes longer.
+Nothing waits for a movement to end, and when nothing happens nothing is drawn. With Reduce Motion everything is in its place at once.
+
+| Keys | What |
+|---|---|
+| ⌘1 … ⌘5 | The five pages |
+| ⌘R | Look again |
+| ⌘D | Drain what is ticked on this page: it asks first |
+| ↑ ↓ | The rows of a list. Space ticks |
+| Page Up, Page Down, Home, End | Scroll |
+| Escape | Close what is open. It never stops a drain |
+
+What can't be pressed can still be reached, with the pointer or with Tab, and says why.
+
 ## What is running
 
 A program is a find when all of these hold: its parent is `launchd` (pid 1); neither it nor its process

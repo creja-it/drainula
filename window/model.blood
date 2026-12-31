@@ -155,6 +155,8 @@ pub struct State {
     stale: bool = false
     /// A worktree came back after it.
     behind: bool = false
+    /// Caches ticked or unticked here, until the settings say the same.
+    wished: Vec<(str, bool)> = []
     drafts: [str; 3] = ["", "", ""]
     slides: [Option<i64>; 2] = [.None, .None]
     slide_turn: u64 = 0
@@ -180,6 +182,10 @@ pub struct State {
     still: bool = false
     /// What the keyboard is on, when that has to be seen.
     ring: Option<ui.Rect> = .None
+    ring_on: ui.Id = ui.NO_KEY
+    /// Where it was on the control before, and how many times it moved to another one.
+    ring_was: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    ring_moves: u64 = 0
     errands: Vec<Errand> = []
     busy: Option<Errand> = .None
     /// For showing places the short way.
@@ -636,6 +642,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
             } else if !refusal(printed.trim()).is_empty() { s.broken = why }
             else { s.unread = if why.is_empty() { "It ended with code $code." } else { why } }
             s.touched = []
+            if !s.saving() { s.wished = [] }
         }
         .History => s.books = if code == 0 && s.take_past(printed) { .Read } else { .Failed }
         .Clean { .. } => s.item_ended(code, why, printed)
@@ -663,6 +670,7 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
                 s.marked = .None
                 // Back to what is saved.
                 if at > 3 { s.slides[at - 4] = .None }
+                s.wished.retain { w => w.0 != value }
             }
             s.errands.push(.Settings)
         }
@@ -671,6 +679,15 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
 
 /// A change is on its way to the file.
 pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. }) || s.errands.find_index({ e => e is .Change { .. } }) is .Some(_) }
+
+/// Whether a cache is kept, as it was just asked: the hand mustn't wait for the file.
+pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
+    for (wished, keep) in s.wished { if wished == name { return keep } }
+    known.keep_caches.contains(name)
+}
+
+/// What was removed is being read again.
+pub fn State.reading_past(s: State) -> bool { s.busy is .Some(.History) || s.errands.find_index({ e => e is .History }) is .Some(_) }
 
 /// Why it went as it did: the last reason among the lines, or else what was complained of.
 priv fn reason(printed: str, said: str) -> str {
@@ -791,7 +808,7 @@ pub fn State.change(mut s: State, msg: Msg) {
             s.errands.push(.Change { op: "add", key: LISTS[field].clone(), value })
         }
         .Remove { key, value } => s.errands.push(.Change { op: "remove", key: key.clone(), value: value.clone() })
-        .Cache { name, keep } => s.errands.push(.Change { op: if keep { "add" } else { "remove" }, key: "keep.caches", value: name.clone() })
+        .Cache { name, keep } => { s.wished.retain { w => w.0 != name }; s.wished.push((name.clone(), keep)); s.errands.push(.Change { op: if keep { "add" } else { "remove" }, key: "keep.caches", value: name.clone() }) }
         .Slide { which, value } => { s.slides[which] = .Some(value); s.slide_turn += 1; s.wrong[which + 4] = ""; s.marked = .None }
         // Only once the slider is still: each value would be a run of its own.
         .Slid(turn) => {

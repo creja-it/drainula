@@ -72,9 +72,7 @@ pub fn row_id(list: ui.Id, id: str) -> ui.Id { list.child(id).child("press") }
 /// has to be drawn for it.
 pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
     let on = if !w.hovered().is_none() { w.hovered() } else if w.focus_visible() { w.focused() } else { ui.Id.none() }
-    let ring = if w.focus_visible() { seen(w, s, w.focused()) } else { Option<ui.Rect>.None }
-    let changed = ring != s.ring
-    s.ring = ring
+    let changed = s.ring_goes(if w.focus_visible() { w.focused() } else { ui.Id.none() }, if w.focus_visible() { outline(w, s) } else { .None })
     let shown = s.hint.at is .Some(_)
     let from_row = s.hint.at is .Some(at) && at.w > ROW_WIDE
     if on != s.hint.on {
@@ -91,6 +89,23 @@ pub fn notice(w: ui.Scene<Msg>, mut s: State) -> bool {
     // It has scrolled away from under what is said of it.
     if s.hint.at is .Some(at) && seen(w, s, on) != .Some(at) { s.hint.at = .None }
     changed || shown != (s.hint.at is .Some(_))
+}
+
+/// Where the outline goes. In a sheet it's told from the sheet itself, which may be on its way somewhere.
+priv fn outline(w: ui.Scene<Msg>, s: State) -> Option<ui.Rect> {
+    let .Some(at) = seen(w, s, w.focused()) else { return .None }
+    if s.sheet is .None { return .Some(at) }
+    let .Some(paper) = w.rect_of(ui.key("root").child("sheet").child("middle").child("paper")) else { return .None }
+    .Some(ui.Rect { x: at.x - paper.x - PAD.to_f32(), y: at.y - paper.y - PAD.to_f32(), ..at })
+}
+
+/// True when it has to be drawn again.
+pub fn State.ring_goes(mut s: State, on: ui.Id, to: Option<ui.Rect>) -> bool {
+    let was = s.ring
+    if on != s.ring_on && was is .Some(before) && to is .Some(_) { s.ring_was = before; s.ring_moves += 1 }
+    s.ring_on = on
+    s.ring = to
+    was != to
 }
 
 pub fn Hint.waits(h: Hint) -> bool { !h.text.is_empty() && h.at is .None && !h.due }

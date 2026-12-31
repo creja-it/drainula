@@ -176,10 +176,11 @@ pub fn scrolled(mut v: ui.View<Msg>, key: str, h: ui.Sizing, inside: ui.Box, pap
 }
 
 /// The upper edge of a sheet, `w` wide and `pad` above what is being declared: torn, and wet with ink.
-pub fn torn(mut v: ui.View<Msg>, w: f64, pad: f64) {
+pub fn torn(mut v: ui.View<Msg>, w: f64, pad: f64, over: |mut ui.View<Msg>| -> ()) {
     v.stack("torn", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
         v.decorative()
         fill(mut v, inked(box_shape(-pad, -pad - 3.0, w, 6.0), 2.4, 0.0, 11), Point { x: w / 2.0 - pad, y: -pad }, 1.0, INK)
+        over(mut v)
     }
 }
 

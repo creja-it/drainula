@@ -13,7 +13,7 @@ pub fn sheet(s: State, mut v: ui.View<Msg>) {
             let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), pad: ui.Insets.all(PAD.to_f32()), animate: true, transition: .Curve(ENTER.enter) })
             v.col("paper", ui.Box { w: .Fixed { pt: WIDE.to_f32() }, gap: 16.0, style: paper }) { mut v =>
                 v.describe_dialog()
-                torn(mut v, WIDE, PAD)
+                torn(mut v, WIDE, PAD) { mut v => if s.ring is .Some(at) { reached(s, at, mut v) } }
                 match s.sheet {
                     .None => {}
                     .Ask { only } => ask(s, only, mut v)
@@ -26,7 +26,7 @@ pub fn sheet(s: State, mut v: ui.View<Msg>) {
 }
 
 priv const WIDE: f64 = 560.0
-priv const PAD: f64 = 24.0
+pub const PAD: f64 = 24.0
 
 /// A height that cuts a row in its middle: a list that ends exactly between two of them looks finished.
 priv fn mid_row(tall: u64) -> u64 { if tall < 128 { tall } else { 36 + (tall - 36 - 24) / 46 * 46 + 24 } }
@@ -122,7 +122,8 @@ priv fn item_row(s: State, i: u64, mut v: ui.View<Msg>) {
         .Partly { why } => ("Only in part: $why", EMBER)
         _ => (if now { if d.step.is_empty() { "Checking it again…" } else { d.step.clone() } } else { "Waiting" }, DIM)
     }
-    let moves = v.style(moving_row(0))
+    // A new one comes from a row below, together with those that move up.
+    let moves = v.style(ui.Style { enter_dy: NEAR_H, ..moving_row(0) })
     v.stack("item$i", ui.Box { h: .Fixed { pt: NEAR_H }, style: moves }) { mut v =>
         // At the last one all of them leave together, and how it went takes their place.
         let leaves = v.style(leaving(!d.stopping && d.at + 1 < d.items.len()))
@@ -160,8 +161,8 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
         line(mut v, "line2")
     }
     let kept = d.kept()
-    let back: Vec<u64> = []
-    for item in d.items { if item.end is .Gone && item.kind is .Worktree && s.past_at(item.place) is .Some(i) { back.push(i) } }
+    // Their place is there also while the history is being read, or the sheet would grow twice.
+    let back = [i for i in 0..d.items.len() if d.items[i].end is .Gone && d.items[i].kind is .Worktree && (s.reading_past() || s.past_at(d.items[i].place) is .Some(_))]
     let noted = [i for i in 0..d.items.len() if !d.items[i].note.is_empty()]
     if !kept.is_empty() || !partly.is_empty() || !back.is_empty() || !noted.is_empty() {
         let rows = kept.len() + back.len() + noted.len()
@@ -204,14 +205,17 @@ priv fn went(s: State, mut v: ui.View<Msg>) {
             }
             if !back.is_empty() { head(mut v, "back-head", "CAN COME BACK · ${back.len()}", false, 0.0) }
             for i in back {
-                let p = s.past[i]
-                v.row("back${p.n}", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
+                v.row("back$i", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: edge, bottom: 0.0 } }) { mut v =>
+                    let known = s.past_at(d.items[i].place)
                     v.col("what", ui.Box { gap: 4.0 }) { mut v =>
-                        words(mut v, "name", short(p.name, 48), 13.5, BONE)
-                        if p.back is .Refused { why } { words(mut v, "why", short(why, 58), 12.0, EMBER) }
-                        else if p.back is .Done && !p.note.is_empty() { words(mut v, "why", short(p.note, 58), 12.0, DIM) }
+                        words(mut v, "name", short(d.items[i].name, 48), 13.5, BONE)
+                        if known is .Some(at) {
+                            let p = s.past[at]
+                            if p.back is .Refused { why } { words(mut v, "why", short(why, 58), 12.0, EMBER) }
+                            else if p.back is .Done && !p.note.is_empty() { words(mut v, "why", short(p.note, 58), 12.0, DIM) }
+                        }
                     }
-                    bring_back(s, p, mut v)
+                    if known is .Some(at) { bring_back(s, s.past[at], mut v) }
                 }
             }
         }

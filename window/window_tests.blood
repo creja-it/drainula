@@ -60,7 +60,8 @@ test "draining asks once, says how it went, and brings a worktree back" {
     for _ in 0..4 { let _ = answer(mut s, 0, "", "") }
     assert s.drain.over
     let _ = answer(mut s, 0, "{\"ok\":true,\"items\":[{\"n\":7,\"state\":\"gone\",\"kind\":\"worktree\",\"name\":\"w1\",\"place\":\"/a/w1\",\"commit\":\"c1\"}]}", "")
-    press(mut w, mut s, paper().child("list").child("rows").child("back7").child("back").child("press").child("press"))
+    let at = s.drain.items.find_index({ i => i.id == "w1" }) ?? 99
+    press(mut w, mut s, paper().child("list").child("rows").child("back$at").child("back").child("press").child("press"))
     assert s.past[0].back == Back.Asked
 }
 
@@ -328,4 +329,13 @@ test "one that can't go stays in the drain's list, and one that goes leaves it" 
     let _ = answer(mut s, 0, "", "")
     show(mut w, s)
     assert w.rect_of(items.child("item0")) is .Some(_) && w.rect_of(items.child("item1")) is .None && w.rect_of(items.child("item2")) is .Some(_)
+}
+
+test "the outline goes from a control to the next, and stays with one that moves" {
+    let s = State {}
+    let at = ui.Rect { x: 10.0, y: 10.0, w: 50.0, h: 20.0 }
+    assert s.ring_goes(ui.key("a"), .Some(at)) && s.ring_moves == 0
+    assert !s.ring_goes(ui.key("a"), .Some(at))
+    assert s.ring_goes(ui.key("a"), .Some(ui.Rect { y: 90.0, ..at })) && s.ring_moves == 0
+    assert s.ring_goes(ui.key("b"), .Some(at)) && s.ring_moves == 1 && s.ring_was.y == 90.0
 }

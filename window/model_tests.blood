@@ -494,3 +494,23 @@ test "why nothing can be drained" {
     assert why_not(State { scan: .Done }, .None) == "There's nothing here that can go."
     assert sentence("line 4: expected a number") == "Line 4: expected a number." && sentence("") == ""
 }
+
+test "a cache is ticked at once, and goes back if it's refused" {
+    let s = State { settings: .Some(Settings {}) }
+    let known = Settings {}
+    s.change(.Cache { name: "npm", keep: true })
+    assert s.keeps(known, "npm") && !s.keeps(known, "gradle")
+    let _ = answer(mut s, 1, "{\"ok\":false,\"error\":\"no\"}", "")
+    assert !s.keeps(known, "npm") && s.wrong[3] == "no"
+    s.change(.Cache { name: "npm", keep: true })
+    s.change(.Cache { name: "npm", keep: false })
+    assert !s.keeps(known, "npm") && s.wished.len() == 1
+}
+
+test "a worktree that went has its place before the history is read" {
+    let s = some_finds()
+    s.change(.Ask(.Some(.Worktree)))
+    s.change(.Drain)
+    for _ in 0..2 { let _ = answer(mut s, 0, "", "") }
+    assert s.drain.over && s.reading_past() && s.past.is_empty()
+}

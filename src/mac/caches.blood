@@ -22,7 +22,7 @@ priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process
             if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
             else if !(is_there_in_time(a.env, path) is .Some(yes) && yes) { continue }
             let name = "${c.title}${if c.folders.len() > 1 { " ${last_name(f)}" } else { "" }}"
-            all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, path, c.apps, c.signs)))
+            all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, real_path_of(a, path), c.apps, c.signs)))
         }
     }
     for v in versioned_caches() {
@@ -37,8 +37,9 @@ priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process
             let path = "$folder/${old.name}"
             let id = "$begins${old.name}"
             if !only.is_empty() && id != only { continue }
-            if is_inside(current, real_path_of(a, path)) { continue }
-            all.push(cache_line(id, "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, path, v.apps, [])))
+            let real = real_path_of(a, path)
+            if is_inside(current, real) { continue }
+            all.push(cache_line(id, "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, real, v.apps, [])))
         }
     }
     all
@@ -48,8 +49,8 @@ priv fn cache_line(id: str, name: str, path: str, verdict: Verdict, by_builds: b
     found_line(CACHE, id, name, path, judge_cache(verdict, by_builds, f))
 }
 
-priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { std.sys.Process, std.sys.Fs, Disk } {
-    let real = real_path_of(a, path)
+/// `real` is where its folder really is.
+priv fn cache_facts(a: Around, name: str, real: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts {
     let f = CacheFacts { kept: a.config.keep_caches.contains(name), too_wide: is_too_wide(real, a.home, a.looks), building: a.building ?? false, known: a.building is .Some(_) && a.open is .Some(_) }
     if a.is_busy(real) is .Some(busy) && busy { f.in_use = true }
     if a.programs is .Some(programs) {
@@ -80,7 +81,7 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
     let project = folder_of(path)
     let name = last_name(path)
     if !is_only_built(a, path) { return .None }
-    let f = cache_facts(a, PROJECT_BUILDS, path, [], [])
+    let f = cache_facts(a, PROJECT_BUILDS, real_path_of(a, path), [], [])
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
     .Some(cache_line("$BUILD_ID$path", "${last_name(project)} / $name", path, .Goes, true, f))

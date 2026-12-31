@@ -6,6 +6,20 @@ pub enum Tool { Blood, Gradle, Flutter, Node, Python, Rust, Ndk }
 
 pub const TOOLS: [Tool; 7] = [.Blood, .Gradle, .Flutter, .Node, .Python, .Rust, .Ndk]
 
+/// The files that ask for a version, by what is written in them.
+@derive(Copy, Eq, Show)
+pub enum Source { Blood, Wrapper, Fvm, NodeVersion, Package, PythonVersion, Pyproject, Environment, RustToolchain, GradleBuild }
+
+/// Where a tool keeps its own choice.
+pub enum Chosen {
+    /// It has none, or it's read in another way.
+    Nowhere,
+    /// A link to the version.
+    Link { path: str },
+    /// A file, written as those of projects are.
+    File { path: str, source: Source },
+}
+
 /// A folder with one version in each folder in it.
 pub struct Store {
     /// Under the home folder.
@@ -15,6 +29,8 @@ pub struct Store {
     pub sign: str = ""
     /// Where npm keeps what was installed for everyone, in a version.
     pub packages: str = ""
+    /// The choice among the versions in here, under the home folder too.
+    pub chosen: Chosen = .Nowhere
 }
 
 pub struct ToolFacts {
@@ -34,29 +50,30 @@ pub struct ToolFacts {
 pub fn Tool.facts(t: Tool) -> ToolFacts {
     match t {
         // It asks before downloading, and refuses to when there's no terminal or an agent runs it.
-        .Blood => ToolFacts { name: "blood-versions", title: "Blood", stores: [Store { folder: ".blood/toolchains", sign: "blood" }], note: "Blood asks before it downloads one again, and doesn't do it for agents" }
+        .Blood => ToolFacts { name: "blood-versions", title: "Blood", stores: [Store { folder: ".blood/toolchains", sign: "blood", chosen: .Link { path: ".blood/default" } }], note: "Blood asks before it downloads one again, and doesn't do it for agents" }
         .Gradle => ToolFacts { name: "gradle-versions", title: "Gradle", stores: [Store { folder: ".gradle/wrapper/dists" }], again: true, note: "Gradle downloads it again if one asks for it", by_builds: true, apps: ["Android Studio"] }
-        .Flutter => ToolFacts { name: "flutter-versions", title: "Flutter", stores: [Store { folder: "fvm/versions", sign: "bin/flutter" }], note: "One without a file of FVM uses whichever Flutter it's given", by_builds: true }
+        .Flutter => ToolFacts { name: "flutter-versions", title: "Flutter", stores: [Store { folder: "fvm/versions", sign: "bin/flutter", chosen: .Link { path: "fvm/default" } }], note: "One without a file of FVM uses whichever Flutter it's given", by_builds: true }
         .Node => ToolFacts {
             name: "node-versions", title: "Node"
             stores: [
-                Store { folder: ".nvm/versions/node", sign: "bin/node", packages: "lib/node_modules" }
-                Store { folder: ".local/share/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
-                Store { folder: ".fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
-                Store { folder: "Library/Application Support/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules" }
+                Store { folder: ".nvm/versions/node", sign: "bin/node", packages: "lib/node_modules", chosen: .File { path: ".nvm/alias/default", source: .NodeVersion } }
+                Store { folder: ".local/share/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules", chosen: .Link { path: ".local/share/fnm/aliases/default" } }
+                Store { folder: ".fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules", chosen: .Link { path: ".fnm/aliases/default" } }
+                Store { folder: "Library/Application Support/fnm/node-versions", sign: "installation/bin/node", packages: "installation/lib/node_modules", chosen: .Link { path: "Library/Application Support/fnm/aliases/default" } }
             ]
             note: "You'd have to install it again yourself"
         }
         // uv does download it again, but not the environments elsewhere that were made from it.
-        .Python => ToolFacts { name: "python-versions", title: "Python", stores: [Store { folder: ".local/share/uv/python", sign: "bin" }, Store { folder: ".pyenv/versions", sign: "bin" }], note: "Environments and programs elsewhere may be built on it" }
+        .Python => ToolFacts { name: "python-versions", title: "Python", stores: [Store { folder: ".local/share/uv/python", sign: "bin", chosen: .File { path: ".config/uv/.python-version", source: .PythonVersion } }, Store { folder: ".pyenv/versions", sign: "bin", chosen: .File { path: ".pyenv/version", source: .PythonVersion } }], note: "Environments and programs elsewhere may be built on it" }
         .Rust => ToolFacts { name: "rust-versions", title: "Rust", stores: [Store { folder: ".rustup/toolchains", sign: "bin" }], again: true, note: "rustup downloads it again if one asks for it", by_builds: true }
         .Ndk => ToolFacts { name: "ndk-versions", title: "Android NDK", stores: [Store { folder: "Library/Android/sdk/ndk", sign: "source.properties" }], note: "Gradle or Flutter may choose one for a project that doesn't say which", by_builds: true, apps: ["Android Studio"] }
     }
 }
 
-pub fn is_version_id(id: str) -> bool {
-    for t in TOOLS { if id.starts_with("cache:${t.facts().name}:") { return true } }
-    false
+/// The tool whose version has this id, if it's the id of one.
+pub fn tool_of_id(id: str) -> Option<Tool> {
+    for t in TOOLS { if id.starts_with("cache:${t.facts().name}:") { return .Some(t) } }
+    .None
 }
 
 /// What the name of a version's folder says. `numbers` is empty when it has none to compare: a
@@ -504,24 +521,11 @@ pub fn read_wrapper(text: str) -> Wants {
     found
 }
 
-/// `toolchain` in `workspace.blood` and `package.blood`.
-pub fn read_blood(text: str) -> Vec<Wants> {
+/// The versions given to `word` in a source file, each time: a text in quotes, which is the name of the
+/// folder without `before`. Anything else would have to be worked out. Notes and the inside of texts
+/// don't count.
+priv fn values_of(text: str, word: str, before: str) -> Vec<Wants> {
     let all: Vec<Wants> = []
-    for v in values_of(text, "toolchain") { all.push(if v is .Some(s) { .Named { name: "v$s" } } else { .Unclear }) }
-    all
-}
-
-/// `ndkVersion` in Gradle's files, in either of their languages.
-pub fn read_ndk(text: str) -> Vec<Wants> {
-    let all: Vec<Wants> = []
-    for v in values_of(text, "ndkVersion") { all.push(if v is .Some(s) { .Named { name: s.clone() } } else { .Unclear }) }
-    all
-}
-
-/// What is given to `word` in a source file, each time: a text in quotes, or `.None` for anything
-/// that would have to be worked out. Notes and the inside of texts don't count.
-priv fn values_of(text: str, word: str) -> Vec<Option<str>> {
-    let all: Vec<Option<str>> = []
     let b = std.bytes.of_str(text)
     let n = b.len()
     let at: u64 = 0
@@ -547,9 +551,9 @@ priv fn values_of(text: str, word: str) -> Vec<Option<str>> {
             if next < n && (b[next] == '"' || b[next] == '\'') {
                 let end = end_of_text(b, next)
                 let inside = if end > next + 1 { text[next + 1..end - 1].clone() } else { "" }
-                all.push(if inside.is_empty() || inside.contains("$$") { .None } else { .Some(inside) })
+                all.push(if inside.is_empty() || inside.contains("$$") { .Unclear } else { .Named { name: "$before$inside" } })
                 at = end
-            } else { all.push(.None) }
+            } else { all.push(.Unclear) }
         } else { at += 1 }
     }
     all
@@ -570,34 +574,48 @@ priv fn end_of_text(b: [u8], start: u64) -> u64 {
     std.num.min(at + 1, b.len())
 }
 
-/// The tool a file with this name is about, if any.
-pub fn tool_of_file(name: str) -> Option<Tool> {
+/// What a file with this name may ask for, if anything.
+pub fn source_of(name: str) -> Option<Source> {
     match name {
         "workspace.blood" | "package.blood" => .Some(.Blood)
-        "gradle-wrapper.properties" => .Some(.Gradle)
-        ".fvmrc" | "fvm_config.json" => .Some(.Flutter)
-        ".nvmrc" | ".node-version" | "package.json" => .Some(.Node)
-        ".python-version" | "pyproject.toml" | "pyvenv.cfg" => .Some(.Python)
-        "rust-toolchain" | "rust-toolchain.toml" => .Some(.Rust)
-        "build.gradle" | "build.gradle.kts" => .Some(.Ndk)
+        "gradle-wrapper.properties" => .Some(.Wrapper)
+        ".fvmrc" | "fvm_config.json" => .Some(.Fvm)
+        ".nvmrc" | ".node-version" => .Some(.NodeVersion)
+        "package.json" => .Some(.Package)
+        ".python-version" => .Some(.PythonVersion)
+        "pyproject.toml" => .Some(.Pyproject)
+        "pyvenv.cfg" => .Some(.Environment)
+        "rust-toolchain" | "rust-toolchain.toml" => .Some(.RustToolchain)
+        "build.gradle" | "build.gradle.kts" => .Some(.GradleBuild)
         _ => .None
     }
 }
 
-/// What the file called `name` asks for.
-pub fn read_wants(name: str, text: str) -> Vec<Wants> {
-    match name {
-        "workspace.blood" | "package.blood" => read_blood(text)
-        "gradle-wrapper.properties" => [read_wrapper(text)]
-        ".fvmrc" | "fvm_config.json" => read_fvm(text)
-        ".nvmrc" | ".node-version" => [read_node_file(text)]
-        "package.json" => read_package(text)
-        ".python-version" => read_python_file(text)
-        "pyproject.toml" => read_pyproject(text)
-        "pyvenv.cfg" => [read_environment(text)]
-        "rust-toolchain" | "rust-toolchain.toml" => [read_rust_file(text)]
-        "build.gradle" | "build.gradle.kts" => read_ndk(text)
-        _ => []
+pub fn Source.tool(s: Source) -> Tool {
+    match s {
+        .Blood => .Blood
+        .Wrapper => .Gradle
+        .Fvm => .Flutter
+        .NodeVersion | .Package => .Node
+        .PythonVersion | .Pyproject | .Environment => .Python
+        .RustToolchain => .Rust
+        .GradleBuild => .Ndk
+    }
+}
+
+/// What a file asks for.
+pub fn read_wants(s: Source, text: str) -> Vec<Wants> {
+    match s {
+        .Blood => values_of(text, "toolchain", "v")
+        .Wrapper => [read_wrapper(text)]
+        .Fvm => read_fvm(text)
+        .NodeVersion => [read_node_file(text)]
+        .Package => read_package(text)
+        .PythonVersion => read_python_file(text)
+        .Pyproject => read_pyproject(text)
+        .Environment => [read_environment(text)]
+        .RustToolchain => [read_rust_file(text)]
+        .GradleBuild => values_of(text, "ndkVersion", "")
     }
 }
 
@@ -617,7 +635,7 @@ pub fn version_file(at: str, e: Entry) -> str {
         }
         if !deeper.is_empty() { return deeper }
     }
-    if !e.is_folder && tool_of_file(e.name) is .Some(_) && e.name != "gradle-wrapper.properties" { "$at/${e.name}" } else { "" }
+    if !e.is_folder && source_of(e.name) is .Some(_) && e.name != "gradle-wrapper.properties" { "$at/${e.name}" } else { "" }
 }
 
 /// Everything a version's verdict depends on.

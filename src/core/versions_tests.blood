@@ -87,18 +87,22 @@ test "Flutter, Gradle, Blood and the NDK" {
     assert read_fvm("{\"flutterSdkVersion\":\"stable\",\"flavors\":{}}") == [Wants.Named { name: "stable" }] && read_fvm("{}") == [Wants.Unclear] && read_fvm("no") == [Wants.Unclear]
     assert read_wrapper("#distributionUrl=x\ndistributionBase=GRADLE_USER_HOME\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip\n") == .Named { name: "gradle-9.5.0-all" }
     assert read_wrapper("distributionUrl : https\\://a/gradle-8.14-bin.zip?token=1") == .Named { name: "gradle-8.14-bin" } && read_wrapper("a=b") is .Unclear && read_wrapper("distributionUrl=$$url") is .Unclear
-    assert read_blood("Workspace {\n    // toolchain: \"0.0.1\"\n    members: [\"https://toolchain: x\"]\n    toolchain: \"0.0.26\"\n}") == [Wants.Named { name: "v0.0.26" }]
-    assert read_blood("Package { name: \"a\" }").is_empty() && read_blood("toolchain: PIN") == [Wants.Unclear]
+    assert read_wants(.Blood, "Workspace {\n    // toolchain: \"0.0.1\"\n    members: [\"https://toolchain: x\"]\n    toolchain: \"0.0.26\"\n}") == [Wants.Named { name: "v0.0.26" }]
+    assert read_wants(.Blood, "Package { name: \"a\" }").is_empty() && read_wants(.Blood, "toolchain: PIN") == [Wants.Unclear]
     let ndk = Wants.Named { name: "28.2.13676358" }
-    for text in ["ndkVersion = \"28.2.13676358\"", "ndkVersion \"28.2.13676358\"", "ndkVersion '28.2.13676358'", "android.ndkVersion = \"28.2.13676358\"", "ndkVersion(\"28.2.13676358\")"] { assert read_ndk(text) == [ndk.clone()] }
-    for text in ["ndkVersion flutter.ndkVersion", "ndkVersion = flutter.ndkVersion", "ndkVersion = property(\"ndkVersion\")", "ndkVersion \"$$ndk\"", "ndkVersion = \"\""] { assert read_ndk(text) == [Wants.Unclear] }
-    for text in ["// ndkVersion \"1\"", "/* ndkVersion \"1\" */", "println(\"ndkVersion\")", "minSdk = 21", "if (ndkVersion == \"1\") {}", "myndkVersion = \"1\""] { assert read_ndk(text).is_empty() }
+    for text in ["ndkVersion = \"28.2.13676358\"", "ndkVersion \"28.2.13676358\"", "ndkVersion '28.2.13676358'", "android.ndkVersion = \"28.2.13676358\"", "ndkVersion(\"28.2.13676358\")"] { assert read_wants(.GradleBuild, text) == [ndk.clone()] }
+    for text in ["ndkVersion flutter.ndkVersion", "ndkVersion = flutter.ndkVersion", "ndkVersion = property(\"ndkVersion\")", "ndkVersion \"$$ndk\"", "ndkVersion = \"\""] { assert read_wants(.GradleBuild, text) == [Wants.Unclear] }
+    for text in ["// ndkVersion \"1\"", "/* ndkVersion \"1\" */", "println(\"ndkVersion\")", "minSdk = 21", "if (ndkVersion == \"1\") {}", "myndkVersion = \"1\""] { assert read_wants(.GradleBuild, text).is_empty() }
 }
 
 test "files that count" {
     assert in_p(".nvmrc", .File) == "/p/.nvmrc" && in_p(".nvmrc", .Symlink) == "/p/.nvmrc" && in_p(".nvmrc", .Dir) == "" && in_p("README.md", .File) == "" && in_p("src", .Dir) == ""
     assert in_p("gradle", .Dir) == "/p/gradle/wrapper/gradle-wrapper.properties" && in_p("gradle", .Symlink) == in_p("gradle", .Dir) && in_p("gradle", .File) == "" && in_p(".venv", .Dir) == "/p/.venv/pyvenv.cfg"
-    for name in ["workspace.blood", "gradle-wrapper.properties", ".fvmrc", "package.json", "pyvenv.cfg", "rust-toolchain", "build.gradle.kts"] { assert tool_of_file(name) is .Some(_) && read_wants(name, "?").len() <= 1 }
+    for (name, tool) in [("workspace.blood", Tool.Blood), ("gradle-wrapper.properties", Tool.Gradle), (".fvmrc", Tool.Flutter), ("package.json", Tool.Node), ("pyvenv.cfg", Tool.Python), ("rust-toolchain", Tool.Rust), ("build.gradle.kts", Tool.Ndk)] {
+        let .Some(source) = source_of(name) else { assert false; return }
+        assert source.tool() == tool && read_wants(source, "?").len() <= 1
+    }
+    assert source_of("README.md") is .None
 }
 
 priv fn free_version() -> VersionFacts { VersionFacts { cache: CacheFacts {}, again: true } }
@@ -106,7 +110,7 @@ priv fn free_version() -> VersionFacts { VersionFacts { cache: CacheFacts {}, ag
 test "verdicts on versions" {
     let gradle = Tool.Gradle.facts()
     let node = Tool.Node.facts()
-        assert judge_version(gradle, free_version()).verdict == .Goes && judge_version(node, free_version()).verdict == .Look
+    assert judge_version(gradle, free_version()).verdict == .Goes && judge_version(node, free_version()).verdict == .Look
     assert judge_version(gradle, VersionFacts { users: ["api"], ..free_version() }) == stays("Used by api")
     assert judge_version(gradle, VersionFacts { users: ["api", "b", "c"], ..free_version() }) == stays("Used by api and 2 more")
     assert judge_version(gradle, VersionFacts { is_default: true, ..free_version() }).verdict == .Stays && judge_version(gradle, VersionFacts { is_newest: true, ..free_version() }).verdict == .Stays
@@ -118,3 +122,7 @@ test "verdicts on versions" {
 }
 
 priv fn in_p(name: str, kind: std.sys.FileKind) -> str { version_file("/p", Entry { name: name.clone(), is_folder: kind is .Dir, is_file: kind is .File }) }
+
+test "ids of versions" {
+    assert tool_of_id("cache:node-versions:/h/v22.1.0") == .Some(Tool.Node) && tool_of_id("cache:node-versions") is .None && tool_of_id("cache:codex-versions:/h/1") is .None && tool_of_id("") is .None
+}

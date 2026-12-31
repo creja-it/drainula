@@ -83,14 +83,14 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
 }
 
 /// What an id is about.
-priv enum About { Simulator, Program { pid: u64 }, Worktree { path: str }, Build { path: str }, Version, Cache, Nothing }
+priv enum About { Simulator, Program { pid: u64 }, Worktree { path: str }, Build { path: str }, Version { tool: Tool }, Cache, Nothing }
 
 priv fn about(id: str) -> About {
     if id.starts_with(SIMULATOR_ID) { .Simulator }
     else if pid_of(id) is .Some(pid) { .Program { pid } }
     else if id.starts_with("$WORKTREE:") { .Worktree { path: id[WORKTREE.len() + 1..].clone() } }
     else if id.starts_with(BUILD_ID) { .Build { path: id[BUILD_ID.len()..].clone() } }
-    else if is_version_id(id) { .Version }
+    else if tool_of_id(id) is .Some(tool) { .Version { tool } }
     else if id.starts_with("$CACHE:") { .Cache }
     else { .Nothing }
 }
@@ -114,7 +114,7 @@ priv fn look_now(home: str, it: About) -> Around needs { std.sys.Fs, std.sys.Env
             know_open(mut a, move open)
             know_threads(mut a, move threads)
         }
-        .Build { .. } | .Version | .Cache => {
+        .Build { .. } | .Version { .. } | .Cache => {
             let (running, open) = all { ask_programs(a), ask_open(a) }
             know_running(mut a, move running)
             know_open(mut a, move open)
@@ -142,13 +142,7 @@ priv fn find_now(a: Around, id: str, it: About, mut places: Places) -> Option<Li
             if places.worktrees is .Some(all) && all.contains(path) { look_at_worktree(a, path) } else { .None }
         }
         .Build { path } => if walked_in(a, mut places).builds.contains(path) { look_at_build(a, path) } else { .None }
-        .Version => {
-            // A project may have begun to ask for it a moment ago, so this walk is never an old one.
-            let walked = walk(a.looks, agent_folders(a))
-            let one: Option<Line> = .None
-            for l in find_versions(a, walked, list_worktrees(a, walked)) { if l.id == id { one = .Some(l.clone()) } }
-            one
-        }
+        .Version { tool } => look_at_version(a, tool, id)
         .Cache => look_at_cache(a, id)
         .Nothing => .None
     }

@@ -24,7 +24,7 @@ priv fn judge_one(a: Around, programs: Vec<Program>, p: Program) -> Option<Line>
         hours: if a.now > p.start { (a.now - p.start) / 3600 } else { 0 }
         wait_hours: a.config.program_hours
         jobs_known: a.jobs is .Some(_)
-        building: a.building
+        building: a.building ?? true
         studio_open: is_app_open(programs, "Android Studio")
         // A folder that can't be read isn't gone.
         folder_gone: !folder.is_empty() && is_there_in_time(a.env, folder) is .Some(yes) && !yes
@@ -46,8 +46,8 @@ pub fn judge_simulators(a: Around, answer: Option<Vec<Simulator>>) -> (Vec<Line>
     let .Some(booted) = answer else { return ([], "xcrun couldn't say which simulators are on") }
     let all: Vec<Line> = []
     for s in booted {
-        let j = if a.programs is .None { look("ps couldn't say whether something is using it") } else { judge_simulator(a.building) }
-        let l = found_line(RUNNING, "running:sim:${s.udid}", s.name, "", j)
+        let j = if a.building is .Some(building) { judge_simulator(building) } else { look("ps couldn't say whether something is using it") }
+        let l = found_line(RUNNING, "$SIMULATOR_ID${s.udid}", s.name, "", j)
         if a.programs is .Some(programs) { for p in programs { if runs_simulator(p, s.udid) { l.bytes = memory_of(programs, family_of(programs, p.pid)) } } }
         all.push(l)
     }

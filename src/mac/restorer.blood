@@ -46,11 +46,12 @@ pub fn restore_worktree(env: Vec<str>, r: Record) -> Restored needs { std.sys.Pr
     let done = Restored { branch: "", why: "" }
     if !r.branch.is_empty() {
         let tip = ask_git(env, r.repository, ["rev-parse", "--verify", "--quiet", "refs/heads/${r.branch}"], 20)
-        let list = ask_git(env, r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
         done.why = if !tip.ok { "Its branch, ${r.branch}, is gone" }
             else if tip.out.trim() != r.commit { "Its branch, ${r.branch}, has moved since" }
-            else if !list.ok || is_checked_out(list.out, r.branch) { "Its branch, ${r.branch}, is checked out somewhere else" }
-            else { "" }
+            else {
+                let list = ask_git(env, r.repository, ["worktree", "list", "--porcelain", "-z"], 20)
+                if !list.ok || is_checked_out(list.out, r.branch) { "Its branch, ${r.branch}, is checked out somewhere else" } else { "" }
+            }
         if done.why.is_empty() {
             if add_worktree(env, r.repository, ["--", r.place.clone(), r.branch.clone()]).ok { done.branch = r.branch.clone() }
             // Another worktree may be rebasing it, which the list doesn't say.
@@ -63,6 +64,6 @@ pub fn restore_worktree(env: Vec<str>, r: Record) -> Restored needs { std.sys.Pr
     }
     if ask_git(env, r.place, ["rev-parse", "--verify", "HEAD^{commit}"], 20).out.trim() != r.commit { return refuse("it was made again, but it isn't at ${r.commit}: look at ${r.place}")? }
     // The worktree itself keeps the commit now.
-    if !r.kept_by.is_empty() { let _ = ask_git(env, r.repository, ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", r.kept_by.clone(), r.commit.clone()], 20) }
+    if !r.kept_by.is_empty() { let _ = tell_git(env, r.repository, ["update-ref", "-d", r.kept_by.clone(), r.commit.clone()], 20) }
     done
 }

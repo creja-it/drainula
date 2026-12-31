@@ -225,6 +225,8 @@ priv fn offer_row(s: State, i: u64, mut v: ui.View<Msg>) {
         v.col("what", ui.Box { gap: 4.0 }) { mut v =>
             words(mut v, "title", title, 13.5, if r.on { BONE } else { DIM })
             if r.offer.loosens { words(mut v, "loose", loose_words(e.key, value, s.home), 12.0, EMBER) }
+            let further = further_words(e)
+            if !further.is_empty() { words(mut v, "further", further, 12.0, DIM) }
             if !r.offer.why.is_empty() { words(mut v, "why", short(r.offer.why, 240), 12.0, DIM) }
         }
     }

@@ -61,6 +61,12 @@ test "what loosens starts off, and only what is on is accepted, all in one go" {
     assert s.busy is .Some(e) && e.input() == "[{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\"}]"
 }
 
+test "a new place to look in starts on, and says what it means" {
+    let s = answered("{\"key\":\"look.folders\",\"op\":\"add\",\"value\":\"~/Work\",\"why\":\"w\"},$ACME")
+    assert words_of(s) == "Look in ~/Work too; Always keep folders like *acme*" && s.ai.ticked() == 2
+    assert !further_words(s.ai.rows[0].offer.edit).is_empty() && further_words(s.ai.rows[1].offer.edit).is_empty()
+}
+
 test "nothing can come of an answer but edits: no clean, and no tick" {
     let s = answered("{\"clean\":\"w3\"},{\"key\":\"keep.folders\",\"op\":\"tick\",\"value\":\"w3\"},{\"key\":\"clean\",\"op\":\"set\",\"value\":\"w3\"}")
     assert s.ai.step is .Review && s.ai.rows.is_empty() && s.ai.left.len() == 3
@@ -232,7 +238,7 @@ test "a fake claude and a fake codex, through the script that starts the real on
     provide { std.sys.Host } {
         let here = try { std.sys.Fs.resolve("window/fixtures")? } catch { std.sys.IoError { .. } => std.sys.Fs.resolve("fixtures")? }
         for (play, want) in [
-            ("good", "3 rows, 3 on, 0 left out"), ("fenced", "1 rows, 1 on, 0 left out"), ("question", "asked 2"), ("refused", "1 rows, 1 on, 3 left out"), ("loose", "3 rows, 1 on, 0 left out")
+            ("good", "3 rows, 3 on, 0 left out"), ("fenced", "1 rows, 1 on, 0 left out"), ("question", "asked 2"), ("refused", "1 rows, 1 on, 3 left out"), ("loose", "3 rows, 1 on, 0 left out"), ("further", "2 rows, 2 on, 0 left out")
             ("nothing", "0 rows, 0 on, 0 left out"), ("nonsense", "Trouble.Unreadable"), ("empty", "Trouble.Unreadable"), ("signedout", "Trouble.SignedOut"), ("quota", "Trouble.NoQuota"), ("error", "Trouble.Stopped"),
         ] {
             for i in 0..2 {

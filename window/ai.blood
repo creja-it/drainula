@@ -323,6 +323,12 @@ pub fn loose_words(key: str, value: str, home: str) -> str {
     }
 }
 
+/// What an edit that doesn't loosen means all the same, when its title doesn't say it. Looking in one more place
+/// protects nothing less, but what is there was safe from a drain until now.
+pub fn further_words(e: drainula.Edit) -> str {
+    if e.key == "look.folders" && e.op is .Add { "Looks further: what is found in there could be removed too." } else { "" }
+}
+
 /// What changed, a line for each thing, and whether it came in or went out.
 pub fn moved_words(moved: Vec<Moved>, home: str) -> Vec<str> {
     let all: Vec<str> = []

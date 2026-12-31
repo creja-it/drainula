@@ -273,6 +273,7 @@ names refuses to start: better than starting with a shell. This was checked by r
 It can't clean and it can't tick a find: there's nothing in an answer that means that. So a find whose name gives orders can at most lead to a proposal that the owner reads.
 
 - An edit that `loosens` starts off, and says what it stops protecting.
+- One more folder in `look.folders` protects nothing less, so it starts on, and says that what is found in there could be removed too.
 - Nothing is saved before Accept. Then the settings are read again: if they changed meanwhile, the edits are judged again on the new ones and shown once more.
 - What is on is saved in one go. What really changed is shown, from the reply of `config apply`, and Undo saves its exact opposite. In the lists Undo leaves alone what somebody else changed in between, but a list that wasn't
   in the file stays there empty, and a comment beside a value taken out is lost.

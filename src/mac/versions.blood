@@ -127,7 +127,7 @@ priv fn installed_in(a: Around, t: Tool, s: Store) -> (Vec<Installed>, bool) nee
         if !(e.kind is .Dir) || e.name.starts_with(".") || (t is .Gradle && !e.name.starts_with("gradle-")) { continue }
         let path = "$folder/${e.name}"
         if !s.sign.is_empty() && is_there("$path/${s.sign}") is .Some(yes) && !yes { continue }
-        all.push(Installed { tool: t, store: s.clone(), path: path.clone(), real: real_path(a.env, path), version: read_version(e.name), names: [e.name.clone()] })
+        all.push(Installed { tool: t, store: s.clone(), path: path.clone(), real: real_path_of(a, path), version: read_version(e.name), names: [e.name.clone()] })
     }
     // A link is never a find: it's another name of a version, or of something that isn't ours.
     for e in entries {
@@ -256,7 +256,7 @@ priv fn judge_one_version(a: Around, i: Installed, all: Vec<Installed>, asks: Ve
     // A program may run something of it without running from it, as Gradle does on a Java elsewhere.
     let signs: Vec<str> = ["${i.path}/"]
     if i.real != i.path { signs.push("${i.real}/") }
-    let f = VersionFacts { cache: cache_facts(a, t.name, i.path, t.apps, signs) }
+    let f = VersionFacts { cache: cache_facts(a, t.name, find_path(a.env, a.far, i.path), t.apps, signs) }
     let default = ""
     let built = ""
     let unclear: Vec<str> = []

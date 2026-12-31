@@ -20,9 +20,9 @@ priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process
             let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
             if !only.is_empty() && id != only { continue }
             if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
-            else if !(is_there_in_time(a.env, path) is .Some(yes) && yes) { continue }
+            else if !(is_there_in_time(a.env, a.far, path) is .Some(yes) && yes) { continue }
             let name = "${c.title}${if c.folders.len() > 1 { " ${last_name(f)}" } else { "" }}"
-            all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, path, c.apps, c.signs)))
+            all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, find_path(a.env, a.far, path), c.apps, c.signs)))
         }
     }
     for v in versioned_caches() {
@@ -37,8 +37,9 @@ priv fn caches_called(a: Around, only: str) -> Vec<Line> needs { std.sys.Process
             let path = "$folder/${old.name}"
             let id = "$begins${old.name}"
             if !only.is_empty() && id != only { continue }
-            if is_inside(current, real_path_of(a, path)) { continue }
-            all.push(cache_line(id, "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, path, v.apps, [])))
+            let place = find_path(a.env, a.far, path)
+            if is_inside(current, place ?? path) { continue }
+            all.push(cache_line(id, "${v.title} ${old.name}", path, if old.sure { .Goes } else { .Look }, false, cache_facts(a, v.name, place, v.apps, [])))
         }
     }
     all
@@ -48,10 +49,14 @@ priv fn cache_line(id: str, name: str, path: str, verdict: Verdict, by_builds: b
     found_line(CACHE, id, name, path, judge_cache(verdict, by_builds, f))
 }
 
-priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<str>) -> CacheFacts needs { std.sys.Process, std.sys.Fs, Disk } {
-    let place = find_path(a.env, path)
-    let real = (place ?? path).clone()
-    let f = CacheFacts { kept: a.config.keep_caches.contains(name), lost: place is .None, too_wide: is_too_wide(real, a.home, a.looks), building: a.building ?? false, known: a.building is .Some(_) && a.open is .Some(_) }
+/// `place` is where its folder really is, if anybody could say.
+priv fn cache_facts(a: Around, name: str, place: Option<str>, apps: Vec<str>, signs: Vec<str>) -> CacheFacts {
+    let f = CacheFacts { kept: a.config.keep_caches.contains(name), building: a.building ?? false, known: a.building is .Some(_) && a.open is .Some(_) }
+    let .Some(real) = place else {
+        f.lost = true
+        return f
+    }
+    f.too_wide = is_too_wide(real, a.home, a.looks)
     if a.is_busy(real) is .Some(busy) && busy { f.in_use = true }
     if a.programs is .Some(programs) {
         for app in apps { if f.open_app.is_empty() && is_app_open(programs, app) { f.open_app = app.clone() } }
@@ -60,22 +65,19 @@ priv fn cache_facts(a: Around, name: str, path: str, apps: Vec<str>, signs: Vec<
     f
 }
 
-/// Where a cache really is.
-priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { real_path(a.env, path) }
-
 /// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
 /// sources in `build`. Ignored isn't enough: git says it also of a `build` that it tracks as `Build`.
 priv fn is_only_built(a: Around, path: str) -> bool needs { std.sys.Process } {
     let project = folder_of(path)
     let name = last_name(path)
-    if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
+    if !a.ask_git(project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
     // Counted from the top: git compares the folders above without minding the case only if they're
     // in the question.
-    let above = ask_git(a.env, project, ["rev-parse", "--show-prefix"], 20)
+    let above = a.ask_git(project, ["rev-parse", "--show-prefix"], 20)
     if !above.ok { return false }
     let args: Vec<str> = ["ls-files", "-z", "--"]
     for spec in pathspecs("${above.out.strip_suffix("\n") ?? above.out.clone()}$name") { args.push(spec.clone()) }
-    let tracked = ask_git(a.env, project, args, 20)
+    let tracked = a.ask_git(project, args, 20)
     tracked.ok && tracked.out.is_empty()
 }
 
@@ -84,7 +86,7 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
     let project = folder_of(path)
     let name = last_name(path)
     if !is_only_built(a, path) { return .None }
-    let f = cache_facts(a, PROJECT_BUILDS, path, [], [])
+    let f = cache_facts(a, PROJECT_BUILDS, find_path(a.env, a.far, path), [], [])
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
     .Some(cache_line("$BUILD_ID$path", "${last_name(project)} / $name", path, .Goes, true, f))
@@ -92,6 +94,6 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
 
 /// Free and total bytes of the disk the home is on.
 pub fn disk_of(env: Vec<str>, home: str) -> Option<(u64, u64)> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(home) { return Disk.space(home) }
+    if !leads_far(home, Disk.far_folders()) { return Disk.space(home) }
     read_df(ask(env, "/", "df", ["-kP", home.clone()], 10).out)
 }

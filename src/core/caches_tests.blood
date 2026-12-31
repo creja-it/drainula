@@ -38,6 +38,8 @@ test "a link may lead too far" {
 test "projects" {
     assert build_folders("pubspec.yaml") == ["build", ".dart_tool"] && build_folders("next.config.mjs") == [".next"]
     assert build_folders("Cargo.toml") == ["target"] && build_folders("README.md").is_empty()
+    assert is_marker(b"next.config.ts") && is_marker(b"settings.gradle.kts") && is_marker(b"pom.xml")
+    assert !is_marker(b"next.config") && !is_marker(b"build.gradle.old") && !is_marker(b"") && !is_marker(b"cargo.toml")
 }
 
 test "du and df" {

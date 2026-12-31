@@ -84,43 +84,41 @@ pub fn ask_in_pieces(env: Vec<str>, program: str, args: [str], seconds: u64, hea
 /// we ask about many worktrees at once, and each git would start up to twenty threads of its own.
 priv const QUIET: [str; 10] = ["-c", "core.preloadIndex=false", "-c", "core.fsmonitor=false", "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.required=false"]
 
-pub fn ask_git(env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } {
+pub fn ask_git(env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } { ask_this_git("git", env, folder, args, seconds) }
+
+/// The same with the git called `git`, by name or by path.
+pub fn ask_this_git(git: str, env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } {
     let all: Vec<str> = []
     for q in QUIET { all.push(q.clone()) }
     for a in args { all.push(a.clone()) }
-    ask(env, folder, git_of(env), all, seconds)
+    ask(env, folder, git, all, seconds)
 }
 
-/// Programs are looked for in the `PATH` we were started with, so git's own has to be named whole.
-priv fn git_of(env: Vec<str>) -> str {
+/// The git to start for many questions. Apple's `/usr/bin/git` looks for Xcode's each time, and that
+/// takes longer than starting it: asked once, it says where the other is. Any other git that comes
+/// first in the `PATH` is the one the owner wants, and is left alone.
+pub fn find_git(env: Vec<str>, far: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
     for word in env { if word.starts_with("PATH=") {
         let path = word[5..].clone()
-        let first = if first_at(path, ":") is .Some(end) { path[0..end].clone() } else { path.clone() }
-        if last_name(first) == GIT_FOLDER { return "$first/git" }
+        for folder in path.split(":") {
+            if !(is_there_in_time(env, far, "$folder/git") is .Some(yes) && !yes) {
+                if folder != "/usr/bin" { return "git" }
+                break
+            }
+        }
     } }
-    "git"
-}
-
-/// How git calls the folder of its programs.
-priv const GIT_FOLDER: str = "git-core"
-
-/// `env` with git's own folder first. Apple's `/usr/bin/git` looks for Xcode's each time it's started,
-/// and that takes longer than starting it; asked once, git says where it is.
-pub fn with_git_at_hand(env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
-    let folder = ask_git(env, "/", ["--exec-path"], 20).out.trim()
-    if !folder.starts_with("/") || last_name(folder) != GIT_FOLDER || !(is_there("$folder/git") is .Some(yes) && yes) { return env.clone() }
-    let all: Vec<str> = []
-    for word in env { all.push(if word.starts_with("PATH=") { "PATH=$folder:${word[5..]}" } else { word.clone() }) }
-    all
+    let own = "${ask_git(env, "/", ["--exec-path"], 20).out.trim()}/git"
+    if own.starts_with("/") && own != "/git" && is_there(own) is .Some(yes) && yes { own } else { "git" }
 }
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
 /// have there. `realpath` keeps the caller's spelling, and `lsof` has the disk's.
-pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, path) ?? path.clone() }
+pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(env, Disk.far_folders(), path) ?? path.clone() }
 
-/// The same; `.None` when nothing is there, or the disk it leads to doesn't say.
-pub fn find_path(env: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(path) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
+/// The same for who already knows the disks that aren't of this Mac; `.None` when nothing is there,
+/// or the disk it leads to doesn't say.
+pub fn find_path(env: Vec<str>, far: Vec<str>, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(path, far) { return if Disk.look_up(path) is .Some(spot) { .Some(spot.path) } else { .None } }
     // The shell goes there, and not whoever starts it: we'd wait with it, without a limit.
     let a = ask(env, "/", "/bin/sh", ["-c", "cd -- \"$$1\" && exec /bin/pwd -P", "sh", path.clone()], 5)
     // It may be a file.
@@ -135,8 +133,8 @@ pub fn is_there(path: str) -> Option<bool> needs { std.sys.Fs } {
 }
 
 /// The same, for a path that may lead to a disk that isn't of this Mac: a dead one would never answer.
-pub fn is_there_in_time(env: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs, Disk } {
-    if !leads_far(path) { return is_there(path) }
+pub fn is_there_in_time(env: Vec<str>, far: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
+    if !leads_far(path, far) { return is_there(path) }
     let a = ask(env, "/", "/bin/test", ["-e", path.clone()], 5)
     if a.trouble.is_empty() { .Some(a.ok) } else { .None }
 }

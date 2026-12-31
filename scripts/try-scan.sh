@@ -250,7 +250,7 @@ broken() { mkdir -p "$T/$1"; printf '#!/bin/bash\nexit 1\n' > "$T/$1/$2"; chmod 
 broken no-lsof lsof & broken no-git git & broken no-launchctl launchctl & broken no-ps ps & broken no-xcrun xcrun &
 wait
 # A git that knows everything but which commits are nowhere else.
-mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* && " $* " != *" --exec-path "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
+mkdir "$T/half-git"; printf '#!/bin/bash\n[[ " $* " != *" --reflog "* ]] || exit 1\nPATH="${PATH#*:}" exec git "$@"\n' > "$T/half-git/git"; chmod +x "$T/half-git/git"
 PATH="$T/half-git:$PATH" "$BIN" scan --json > "$OUT/half-git"
 # A Ctrl-C reaches the whole group of whoever is asking: an lsof that only answers from another one.
 mkdir "$T/own-group"; printf '#!/bin/bash\n[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 1\nexec /usr/sbin/lsof "$@"\n' > "$T/own-group/lsof"; chmod +x "$T/own-group/lsof"

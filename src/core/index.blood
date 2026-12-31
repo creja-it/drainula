@@ -1,0 +1,56 @@
+/// Git's list of files, read just enough to know whether some are hidden from `git status`.
+namespace drainula
+
+priv const TAKE_AS_UNCHANGED: u32 = 0x8000
+priv const LONGER: u32 = 0x4000
+/// In the second pair of bytes, there only when `LONGER` is set.
+priv const SKIP: u32 = 0x4000
+/// The dates and numbers before the name of a file, with the 20 bytes of its content's name.
+priv const FIXED: u64 = 62
+priv const HASH: u64 = 20
+
+priv fn pair(d: [u8], at: u64) -> u32 { d[at].to_u32() * 256 + d[at + 1].to_u32() }
+priv fn number_at(d: [u8], at: u64) -> u64 { pair(d, at).to_u64() * 65536 + pair(d, at + 2).to_u64() }
+
+/// Whether an index has files with `assume-unchanged` or `skip-worktree`. `.None` when it isn't one
+/// that can be read here, and git has to be asked: it's split, sparse, of a repository with longer
+/// names, or of a kind not known yet. It's only believed when it can be followed to its very last byte.
+pub fn hides_files(d: [u8]) -> Option<bool> {
+    if d.len() < 12 + HASH || d[0] != 'D' || d[1] != 'I' || d[2] != 'R' || d[3] != 'C' { return .None }
+    let version = number_at(d, 4)
+    if version < 2 || version > 4 { return .None }
+    let end = d.len() - HASH
+    let at: u64 = 12
+    let hides = false
+    for _ in 0..number_at(d, 8) {
+        if at + FIXED + 2 > end { return .None }
+        let flags = pair(d, at + 60)
+        let name = at + FIXED
+        if flags & TAKE_AS_UNCHANGED != 0 { hides = true }
+        if flags & LONGER != 0 {
+            if pair(d, name) & SKIP != 0 { hides = true }
+            name += 2
+        }
+        if version == 4 {
+            // How much of the name before stays, in as many bytes as it takes, then the rest of the name.
+            while name < end && d[name] >= 128 { name += 1 }
+            name += 1
+            if name >= end { return .None }
+            at = d.find_byte(name, end, 0) + 1
+        } else {
+            // A name too long for its place in the flags goes on to the first zero.
+            let len = (flags & 0xFFF).to_u64()
+            let stop = if len < 0xFFF { name + len } else { d.find_byte(name, end, 0) }
+            if stop >= end || d[stop] != 0 { return .None }
+            at += (stop - at + 8) / 8 * 8
+        }
+        if at > end { return .None }
+    }
+    while at < end {
+        if at + 8 > end { return .None }
+        let kind = d[at..at + 4]
+        if kind == b"link" || kind == b"sdir" { return .None }
+        at += 8 + number_at(d, at + 4)
+    }
+    if at == end { .Some(hides) } else { .None }
+}

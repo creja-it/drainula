@@ -123,3 +123,8 @@ test "files git was told not to look at" {
     assert all.len() == 3 && all[0] == Hidden { path: "b c.txt", mode: "100755", hash: "bb" } && all[1].path == "d/è" && all[2].path == "e"
     assert read_hidden("") == .Some([]) && read_hidden("H 100644 aa 0 a.txt\0") is .None
 }
+
+test "the commits of worktrees" {
+    let text = "worktree /a\0HEAD 12\0branch refs/heads/main\0\0worktree /b c\0HEAD 34\0detached\0\0worktree /d\0HEAD 000\0\0worktree /e\0HEAD 56\0prunable gone\0\0"
+    assert read_heads(text) == [("/b c", "34")] && read_heads("") == []
+}

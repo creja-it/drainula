@@ -8,7 +8,7 @@ pub fn find_caches(a: Around) -> Vec<Line> needs { std.sys.Process, std.sys.Fs, 
         for f in c.folders {
             let path = "${a.home}/$f"
             if c.guarded { if !ask(a.env, "/", "/bin/test", ["-d", path.clone()], 5).ok { continue } }
-            else if !(is_there(path) is .Some(yes) && yes) { continue }
+            else if !(is_there_in_time(a.env, path) is .Some(yes) && yes) { continue }
             let id = if c.folders.len() > 1 { "cache:${c.name}:$path" } else { "cache:${c.name}" }
             let name = "${c.title}${if c.folders.len() > 1 { " ${last_name(f)}" } else { "" }}"
             all.push(cache_line(id, name, path, c.verdict, c.by_builds, cache_facts(a, c.name, path, c.apps, c.signs)))
@@ -50,14 +50,21 @@ priv fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.s
     if is_file { std.sys.Fs.resolve(path) ?? path.clone() } else { real_path(a.env, path) }
 }
 
-/// The find about the build folder at `path`. `.None` unless git ignores it and tracks nothing in it:
-/// some projects keep their sources in `build`.
+/// Whether git ignores the folder at `path` and tracks nothing in it: some projects keep their
+/// sources in `build`.
+priv fn is_only_built(a: Around, path: str) -> bool needs { std.sys.Process } {
+    let project = folder_of(path)
+    let name = last_name(path)
+    if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return false }
+    let tracked = ask_git(a.env, project, ["ls-files", "-z", "--", name.clone()], 20)
+    tracked.ok && tracked.out.is_empty()
+}
+
+/// The find about the build folder at `path`, if it's one.
 pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let project = folder_of(path)
     let name = last_name(path)
-    if !ask_git(a.env, project, ["check-ignore", "-q", "--", name.clone()], 20).ok { return .None }
-    let tracked = ask_git(a.env, project, ["ls-files", "-z", "--", name.clone()], 20)
-    if !tracked.ok || !tracked.out.is_empty() { return .None }
+    if !is_only_built(a, path) { return .None }
     let f = cache_facts(a, PROJECT_BUILDS, path, [], [])
     if kept_by(a.keep, path, a.home) is .Some(_) { f.kept = true }
     if a.is_busy(project) is .Some(busy) && busy { f.in_use = true }
@@ -65,4 +72,7 @@ pub fn look_at_build(a: Around, path: str) -> Option<Line> needs { std.sys.Proce
 }
 
 /// Free and total bytes of the disk the home is on.
-pub fn disk_of(a: Around) -> Option<(u64, u64)> needs { std.sys.Process } { read_df(ask(a.env, "/", "df", ["-kP", a.home.clone()], 10).out) }
+pub fn disk_of(a: Around) -> Option<(u64, u64)> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(a.home) { return Disk.space(a.home) }
+    read_df(ask(a.env, "/", "df", ["-kP", a.home.clone()], 10).out)
+}

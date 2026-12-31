@@ -39,6 +39,26 @@ pub fn read_worktree_list(text: str) -> Vec<str> {
     all
 }
 
+/// Path and commit of each worktree but the main checkout, in the same text. One without a commit yet,
+/// or whose folder is gone, is left out.
+pub fn read_heads(text: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let first = true
+    for part in text.split("\0\0") {
+        let path = ""
+        let head = ""
+        let gone = false
+        for field in part.split("\0") {
+            if field.starts_with("worktree ") { path = field[9..].clone() }
+            if field.starts_with("HEAD ") { head = field[5..].clone() }
+            if field.starts_with("prunable") { gone = true }
+        }
+        if !first && !gone && !path.is_empty() && !head.replace("0", "").is_empty() { all.push((path, head)) }
+        first = false
+    }
+    all
+}
+
 /// The branch in a `HEAD` file, or "" when it's detached.
 pub fn read_branch(head: str) -> str {
     let h = head.trim()

@@ -51,14 +51,38 @@ pub fn ask(env: Vec<str>, folder: str, program: str, args: [str], seconds: u64) 
 }
 
 /// Settings that keep git from running somebody's programs, or writing, while it only has to look:
-/// a file watcher, and the large file filter, which stores what it reads.
-priv const QUIET: [str; 8] = ["-c", "core.fsmonitor=false", "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.required=false"]
+/// a file watcher, and the large file filter, which stores what it reads. And from taking all cores:
+/// we ask about many worktrees at once, and each git would start up to twenty threads of its own.
+priv const QUIET: [str; 10] = ["-c", "core.preloadIndex=false", "-c", "core.fsmonitor=false", "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.required=false"]
 
 pub fn ask_git(env: Vec<str>, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } {
     let all: Vec<str> = []
     for q in QUIET { all.push(q.clone()) }
     for a in args { all.push(a.clone()) }
-    ask(env, folder, "git", all, seconds)
+    ask(env, folder, git_of(env), all, seconds)
+}
+
+/// Programs are looked for in the `PATH` we were started with, so git's own has to be named whole.
+priv fn git_of(env: Vec<str>) -> str {
+    for word in env { if word.starts_with("PATH=") {
+        let path = word[5..].clone()
+        let first = if first_at(path, ":") is .Some(end) { path[0..end].clone() } else { path.clone() }
+        if last_name(first) == GIT_FOLDER { return "$first/git" }
+    } }
+    "git"
+}
+
+/// How git calls the folder of its programs.
+priv const GIT_FOLDER: str = "git-core"
+
+/// `env` with git's own folder first. Apple's `/usr/bin/git` looks for Xcode's each time it's started,
+/// and that takes longer than starting it; asked once, git says where it is.
+pub fn with_git_at_hand(env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let folder = ask_git(env, "/", ["--exec-path"], 20).out.trim()
+    if !folder.starts_with("/") || last_name(folder) != GIT_FOLDER || !(is_there("$folder/git") is .Some(yes) && yes) { return env.clone() }
+    let all: Vec<str> = []
+    for word in env { all.push(if word.starts_with("PATH=") { "PATH=$folder:${word[5..]}" } else { word.clone() }) }
+    all
 }
 
 /// The path as the disk itself spells it: links followed, and letters in the case and the form they
@@ -77,6 +101,13 @@ pub fn real_path(env: Vec<str>, path: str) -> str needs { std.sys.Process, std.s
 /// Whether something is there; `.None` when the disk won't say, which is not a no.
 pub fn is_there(path: str) -> Option<bool> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.exists(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The same, for a path that may lead to a disk that isn't of this Mac: a dead one would never answer.
+pub fn is_there_in_time(env: Vec<str>, path: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs, Disk } {
+    if !leads_far(path) { return is_there(path) }
+    let a = ask(env, "/", "/bin/test", ["-e", path.clone()], 5)
+    if a.trouble.is_empty() { .Some(a.ok) } else { .None }
 }
 
 /// The text of a file, or "" when it can't be read.

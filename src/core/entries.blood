@@ -68,6 +68,42 @@ priv fn read_entry(e: [u8], dev: u32, mut f: Folder) {
     if std.bytes.load_u32_le(e, 48) > 1 { f.linked.push(Linked { inode, bytes }) } else { f.bytes += bytes }
 }
 
+/// What a walk for projects needs to know of an entry: its name and kind, and nothing that has to be
+/// looked for elsewhere on the disk.
+pub const NAME_COMMON: u32 = 0x80000009
+
+@derive(Eq, Show)
+pub struct Entry { pub name: str, pub is_folder: bool, pub is_file: bool }
+
+/// Adds the entries in `data` to `all`, without the files a walk has no use for: they're most of
+/// them. `false` when they can't be read to the end.
+pub fn read_names(data: [u8], count: u64, mut all: Vec<Entry>) -> bool {
+    let start: u64 = 0
+    for _ in 0..count {
+        if start + 36 > data.len() { return false }
+        let len = std.bytes.load_u32_le(data, start).to_u64()
+        let from = start + 24 + std.bytes.load_u32_le(data, start + 24).to_u64()
+        let to = from + std.bytes.load_u32_le(data, start + 28).to_u64()
+        // The length counts the zero at the end.
+        if len < 36 || start + len > data.len() || to > start + len || to < from + 2 || std.bytes.load_u32_le(data, start + 4) != NAME_COMMON { return false }
+        let kind = std.bytes.load_u32_le(data, start + 32)
+        let name = data[from..to - 1]
+        let is_file = kind == 1
+        if !is_file || is_sign(name) { all.push(Entry { name: std.text.from_utf8_lossy(name), is_folder: kind == IS_FOLDER, is_file }) }
+        start += len
+    }
+    true
+}
+
+/// Whether a file with this name says what the folder it's in is.
+priv fn is_sign(name: [u8]) -> bool {
+    if name == b".git" { return true }
+    // Few names begin and end like those of `build_folders`.
+    let first = name[0]
+    if first != 'p' && first != 'n' && first != 'C' && first != 'b' && first != 's' { return false }
+    !build_folders(std.text.from_utf8_lossy(name)).is_empty()
+}
+
 /// The folders of `mounts` that aren't on a disk of this Mac, and may keep whoever asks waiting for
 /// ever. `mounts` is what `getfsstat` wrote, `count` disks in all.
 pub fn read_far_folders(mounts: [u8], count: u64) -> Vec<str> {
@@ -81,6 +117,15 @@ pub fn read_far_folders(mounts: [u8], count: u64) -> Vec<str> {
         all.push(std.text.from_utf8_lossy(name[0..end]))
     }
     all
+}
+
+/// The bytes free for whoever asks and in all, in what `statfs` wrote of a disk.
+pub fn read_space(disk: [u8]) -> Option<(u64, u64)> {
+    if disk.len() < MOUNT_SIZE { return .None }
+    let block = std.bytes.load_u32_le(disk, 0).to_u64()
+    let total = std.bytes.load_u64_le(disk, 8)
+    if block == 0 || total == 0 { return .None }
+    .Some((std.bytes.load_u64_le(disk, 24) * block, total * block))
 }
 
 /// `struct statfs` and its flags: the folder starts at byte 88, the flags at 64.

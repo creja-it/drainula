@@ -19,8 +19,13 @@ pub shareable service Disk {
     /// Reads one folder of the disk `dev`. `.None` when it can't be opened: `gone` tells apart one
     /// that isn't there any more.
     fn read_folder(dev: u32, at: Place, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Folder>
+    /// The entries of the folder at `path` a walk for projects needs. `.None` when it couldn't be read
+    /// whole, and `gone` when it isn't there any more.
+    fn list_names(path: str, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Vec<Entry>>
     /// Where disks that aren't of this Mac are mounted. It never waits for them.
     fn far_folders() -> Vec<str>
+    /// The bytes free and in all of the disk `path` is on.
+    fn space(path: str) -> Option<(u64, u64)>
     /// How many of the processor's cores are the fast ones.
     fn fast_cores() -> u64
 }
@@ -32,6 +37,7 @@ pub shareable extern service MacCalls {
     @target(os = "macos") fn getattrlist(path: std.ffi.CStr, mut wanted: Wanted, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlist"
     @target(os = "macos") fn getattrlistbulk(fd: i32, mut wanted: Wanted, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
     @target(os = "macos") fn getfsstat(mut into: [u8], flags: i32) -> i32 fails { std.os.Errno } = "getfsstat"
+    @target(os = "macos") fn statfs(path: std.ffi.CStr, mut into: [u8]) -> i32 fails { std.os.Errno } = "statfs"
     @target(os = "macos") fn sysctlbyname(name: std.ffi.CStr, mut value: u32, mut size: u64, new_value: u64, new_size: u64) -> i32 fails { std.os.Errno } = "sysctlbyname"
 }
 
@@ -77,10 +83,34 @@ pub layer MacDisk: Disk needs { MacCalls, std.os.Libc } {
         .Some(f)
     }
 
+    fn list_names(path: str, mut buffer: std.bytes.Bytes, mut gone: bool) -> Option<Vec<Entry>> {
+        let dir = try { std.os.DirFd.open_dir(path)? } catch { std.os.Errno { code } => {
+            gone = code == std.os.ENOENT
+            return .None
+        } }
+        defer std.os.DirFd.close_quiet(move dir)
+        let all: Vec<Entry> = []
+        let w = Wanted { common: NAME_COMMON }
+        while true {
+            let count = try { MacCalls.getattrlistbulk(dir.borrow().raw_fd(), mut w, mut buffer.slice_mut(0, BUFFER), 0)? } catch { std.os.Errno { .. } => return .None }
+            if count <= 0 { break }
+            if !read_names(buffer.view_of(), count.to_u64(), mut all) { return .None }
+        }
+        .Some(all)
+    }
+
     fn far_folders() -> Vec<str> {
         let data = std.bytes.Bytes.zeroed(MOUNT_SIZE * 128)
         let count = try { MacCalls.getfsstat(mut data.slice_mut(0, MOUNT_SIZE * 128), DONT_WAIT)? } catch { std.os.Errno { .. } => 0 }
         read_far_folders(data.view_of(), std.num.max(count, 0).to_u64())
+    }
+
+    fn space(path: str) -> Option<(u64, u64)> {
+        let data = std.bytes.Bytes.zeroed(MOUNT_SIZE)
+        try { provide { std.mem.Arena } { let _ = MacCalls.statfs(std.ffi.CStr.from_str(path)?, mut data.slice_mut(0, MOUNT_SIZE))? } } catch {
+            std.os.Errno { .. } | std.Malformed { .. } => return .None
+        }
+        read_space(data.view_of())
     }
 
     fn fast_cores() -> u64 {

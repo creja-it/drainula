@@ -1,0 +1,61 @@
+namespace drainula
+
+priv fn long(mut b: std.bytes.Bytes, n: u64) { for shift in [24u64, 16, 8, 0] { b.push_byte(((n >> shift) & 255).to_u8()) } }
+
+priv fn begin_index(version: u64, count: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    long(mut b, version)
+    long(mut b, count)
+    b
+}
+
+/// A file as versions 2 and 3 write it: the name is followed by one to eight zeros.
+priv fn file(mut b: std.bytes.Bytes, name: str, flags: u64, more: u64) {
+    let from = b.len()
+    b.resize(from + 60, 1)
+    let all = flags * 0x8000 + (if more > 0 { 0x4000u64 } else { 0u64 }) + name.len()
+    b.push_byte((all / 256).to_u8())
+    b.push_byte((all % 256).to_u8())
+    if more > 0 { b.push_byte((more / 256).to_u8()); b.push_byte((more % 256).to_u8()) }
+    b.push_str(name)
+    b.push_byte(0)
+    while (b.len() - from) % 8 != 0 { b.push_byte(0) }
+}
+
+/// Something else after the files, and the 20 bytes at the end.
+priv fn close_index(mut b: std.bytes.Bytes, kind: str) {
+    b.push_str(kind)
+    long(mut b, 3)
+    b.push_str("abc")
+    b.resize(b.len() + 20, 9)
+}
+
+test "an index with nothing hidden, and with something" {
+    for (flags, more, hides) in [(0u64, 0u64, false), (1, 0, true), (0, 0x4000, true), (0, 0x2000, false)] {
+        for name in ["a", "folder/name12", "folder/name-123"] {
+            let b = begin_index(3, 2)
+            file(mut b, "a", 0, 0)
+            file(mut b, name, flags, more)
+            close_index(mut b, "TREE")
+            assert hides_files(b.view_of()) == .Some(hides)
+        }
+    }
+}
+
+test "an index that can't be followed to its end isn't believed" {
+    let b = begin_index(2, 1)
+    file(mut b, "a.txt", 0, 0)
+    let cut = b.clone()
+    close_index(mut b, "sdir")
+    assert hides_files(b.view_of()) is .None
+    close_index(mut cut, "TREE")
+    assert hides_files(cut.view_of()) == .Some(false)
+    assert hides_files(cut.view_of()[0..cut.len() - 1]) is .None
+    cut.push_byte(0)
+    assert hides_files(cut.view_of()) is .None
+    let more = begin_index(2, 2)
+    file(mut more, "a.txt", 0, 0)
+    close_index(mut more, "TREE")
+    assert hides_files(more.view_of()) is .None && hides_files(b"") is .None
+}

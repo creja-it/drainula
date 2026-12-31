@@ -15,55 +15,102 @@ pub struct Around {
     pub user: u64 = 0
     pub programs: Option<Vec<Program>> = .None
     pub building: bool = false
-    pub open: Option<Vec<OpenPath>> = .None
     pub jobs: Option<Vec<u64>> = .None
+    /// Where the programs that may be finds are working.
+    pub folders: Map<u64, str>
     pub talks: Option<Vec<Connection>> = .None
+    /// The folders programs work in and the files they run from, as `read_open_paths` gives them.
+    pub open: Option<Vec<str>> = .None
     /// The folders T3 Code's threads are using. `.None` when it's there and couldn't say.
     pub threads: Option<Vec<str>> = .None
     pub warnings: Vec<str> = []
 }
 
-pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
+/// Everything there is to know. The scan asks the same questions, but doesn't wait for all of them
+/// before it tells the first finds.
+pub fn look_around(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, Disk } {
+    let a = settle(home_path, config)
+    let (running, open, threads) = all { ask_running(a), ask_open(a), t3_folders(a.env, a.home) }
+    know_running(mut a, move running)
+    know_open(mut a, move open)
+    know_threads(mut a, move threads)
+    a
+}
+
+/// What is known without asking any program.
+pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, Disk } {
     let env = tools_environment(home_path)
     let home = real_path(env, home_path)
     let looks: Vec<str> = []
+    let warnings: Vec<str> = []
     for f in folders_in_force(config, home) {
         let path = expand_home(f, home)
-        if is_there(path) is .Some(yes) && yes {
-            let real = real_path(env, path)
-            if !looks.contains(real) { looks.push(real) }
-        }
+        let there = is_there_in_time(env, path)
+        if there is .None && leads_far(path) { warnings.push("$f is on a disk that doesn't answer") }
+        if !(there is .Some(yes) && yes) { continue }
+        let real = real_path(env, path)
+        if !looks.contains(real) { looks.push(real) }
     }
-    let a = Around { home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND }
-    let me = std.sys.Process.pid().to_u64()
+    Around { home: home.clone(), env: env.clone(), config: config.clone(), keep: keep_patterns(env, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
+}
 
-    let ps = ask(env, "/", "ps", PS, 20)
+/// What is running, and what the programs that may be finds are doing.
+pub struct Running { pub user: u64 = 0, pub programs: Option<Vec<Program>> = .None, pub jobs: Option<Vec<u64>> = .None, pub folders: Map<u64, str>, pub talks: Option<Vec<Connection>> = .None }
+
+pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Tasks } {
+    let me = std.sys.Process.pid().to_u64()
+    let (ps, jobs, talks) = all {
+        ask(a.env, "/", "ps", PS, 20)
+        ask(a.env, "/", "launchctl", ["list"], 20)
+        ask(a.env, "/", "lsof", ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
+    }
+    let r = Running { folders: Map.new<u64, str>() }
+    if jobs.ok { r.jobs = .Some(read_jobs(jobs.out)) }
     let programs = read_programs(ps.out)
     let mine = false
-    for p in programs { if p.pid == me { a.user = p.user; mine = true } }
-    // Our own children come and go while we ask.
-    programs.retain { p => p.pid != me && p.parent != me }
-    if ps.ok && mine {
-        a.building = is_building(programs)
-        a.programs = .Some(move programs)
-    } else { a.warnings.push("ps couldn't say what is running") }
-
-    // `lsof` says no to a program of the system and goes on, so its status means little.
-    let open = read_open_paths(ask(env, "/", "lsof", ["-w", "-nP", "-d", "cwd,txt", "-Fpfn"], 30).out)
-    open.retain { o => o.pid != me }
-    if open.is_empty() { a.warnings.push("lsof couldn't say where programs are working") } else { a.open = .Some(move open) }
-
-    let jobs = ask(env, "/", "launchctl", ["list"], 20)
-    if jobs.ok { a.jobs = .Some(read_jobs(jobs.out)) } else { a.warnings.push("launchctl couldn't say which programs are its own") }
-
+    for p in programs { if p.pid == me { r.user = p.user; mine = true } }
+    if !ps.ok || !mine { return r }
+    // Our own children, and theirs, come and go while we ask.
+    let ours = family_of(programs, me)
+    programs.retain { p => !ours.contains(p.pid) }
+    let pids: Vec<str> = []
+    for pid in candidates(programs, r.user, if r.jobs is .Some(j) { j.clone() } else { [] }) { pids.push("$pid") }
+    r.programs = .Some(move programs)
+    if pids.is_empty() { return r }
+    // `lsof` takes long to tell what everybody has open, and a moment to tell where a few are working.
+    r.folders = read_folders(ask(a.env, "/", "lsof", ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30).out)
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
     // when it has just shown that it works.
-    let talks = ask(env, "/", "lsof", ["-w", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"], 30)
-    if a.open is .Some(_) && talks.trouble.is_empty() && talks.complaint.trim().is_empty() { a.talks = .Some(read_connections(talks.out)) } else { a.warnings.push("lsof couldn't say which programs talk to each other") }
+    if r.folders.len() > 0 && talks.trouble.is_empty() && talks.complaint.trim().is_empty() { r.talks = .Some(read_connections(talks.out)) }
+    r
+}
 
-    a.threads = t3_folders(env, home)
+/// What programs have open; empty when `lsof` couldn't say. It says no to a program of the system and
+/// goes on, so its status means little.
+pub fn ask_open(a: Around) -> Vec<str> needs { std.sys.Process } {
+    read_open_paths(ask(a.env, "/", "lsof", LSOF, 30).out, std.sys.Process.pid().to_u64())
+}
+
+pub fn know_running(mut a: Around, move r: Running) {
+    let Running { user, programs: all, jobs, folders, talks } = move r
+    a.user = user
+    a.jobs = move jobs
+    a.folders = move folders
+    a.talks = move talks
+    a.programs = move all
+    if a.programs is .Some(programs) { a.building = is_building(programs) } else { a.warnings.push("ps couldn't say what is running") }
+    if a.jobs is .None { a.warnings.push("launchctl couldn't say which programs are its own") }
+    // Without a program that may be a find nobody needs to know.
+    if a.talks is .None && a.programs is .Some(programs) && !candidates(programs, a.user, if a.jobs is .Some(j) { j.clone() } else { [] }).is_empty() { a.warnings.push("lsof couldn't say which programs talk to each other") }
+}
+
+pub fn know_open(mut a: Around, move open: Vec<str>) {
+    if open.is_empty() { a.warnings.push("lsof couldn't say where programs are working") } else { a.open = .Some(move open) }
+}
+
+pub fn know_threads(mut a: Around, move threads: Option<Vec<str>>) {
+    a.threads = move threads
     if a.threads is .None { a.warnings.push("T3 Code's database is there but couldn't be read") }
-    a
 }
 
 /// `look.folders` as written, or the usual ones that exist.
@@ -118,7 +165,5 @@ priv fn ask_t3(env: Vec<str>, address: str) -> Answer needs { std.sys.Process } 
 
 /// Whether a program works in `folder` or runs from it; `.None` when nobody could say.
 pub fn Around.is_busy(a: Around, folder: str) -> Option<bool> {
-    let .Some(open) = a.open else { return .None }
-    for o in open { if is_inside(o.path, folder) { return .Some(true) } }
-    .Some(false)
+    if a.open is .Some(open) { .Some(is_open_inside(open, folder)) } else { .None }
 }

@@ -27,7 +27,7 @@ priv struct Count {
 @derive(Copy)
 priv struct Waiting { count: u64, at: Place }
 
-priv struct Queue {
+pub struct Queue {
     counts: Vec<Count> = []
     /// Folders of finds already begun, for each rank. The last one in is the first one out: it keeps
     /// the queue short.
@@ -51,60 +51,55 @@ priv enum Errand {
 
 pub const RANKS: u64 = 4
 
-/// The queue, and what workers wait on for something to be in it.
-pub linear struct Scale { priv queue: std.sync.Mutex<Queue>, priv ready: std.sync.Semaphore, workers: u64 }
-
-pub fn Scale.new() -> Scale needs { Disk } {
-    let folders: Vec<Vec<Waiting>> = []
-    let finds: Vec<std.VecDeque<u64>> = []
+pub fn Queue.new() -> Queue {
+    let q = Queue { folders: [], finds: [] }
     for _ in 0..RANKS {
-        folders.push([])
-        finds.push(std.VecDeque.new<u64>())
+        q.folders.push([])
+        q.finds.push(std.VecDeque.new<u64>())
     }
-    // The fast cores and no more: beyond them, more time goes in waiting for each other than is gained.
-    Scale { queue: std.sync.Mutex.new(Queue { folders, finds }), ready: std.sync.Semaphore.new(0), workers: std.num.clamp(Disk.fast_cores(), 2, 4) }
+    q
 }
 
-pub fn Scale.add(s: Scale, w: Wish) {
-    s.queue.with { mut q => {
-        q.finds[w.rank].push_back(q.counts.len())
-        q.counts.push(Count { wish: w.clone(), linked: Set.new<u64>() })
-        q.open += 1
+/// As many workers as fast cores, four at most: beyond them, more time goes in waiting for each other
+/// than is gained.
+pub fn worker_count() -> u64 needs { Disk } { std.num.clamp(Disk.fast_cores(), 2, 4) }
+
+/// The queue, shared by those who add to it and those who work. `ready` has a permit for each thing in it.
+pub fn add_wish(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, w: Wish) {
+    q.with { mut all => {
+        all.finds[w.rank].push_back(all.counts.len())
+        all.counts.push(Count { wish: w.clone(), linked: Set.new<u64>() })
+        all.open += 1
     } }
-    s.ready.release(1)
+    ready.release(1)
 }
 
-/// Nothing else will be added: workers go home when all is measured.
-pub fn Scale.close(s: Scale) {
-    let over = s.queue.with { mut q => {
-        q.closed = true
-        q.open == 0
+/// Nothing else will be added: the workers, `workers` of them, go home when all is measured.
+pub fn close_queue(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64) {
+    let over = q.with { mut all => {
+        all.closed = true
+        all.open == 0
     } }
-    if over { s.ready.release(s.workers) }
+    if over { ready.release(workers) }
 }
 
-pub fn Scale.put_away(move s: Scale) {
-    let Scale { queue, .. } = move s
-    let _ = std.sync.Mutex.into_inner(move queue)
-}
-
-/// What one of `s.workers` workers does, until the queue is closed and empty. `told` is called with
+/// What each worker does, until the queue is closed and empty. `told` is called with
 /// each size.
-pub fn Scale.work(s: Scale, env: Vec<str>, told: |Line| -> () from {}) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Disk } {
+pub fn work(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, told: |Line| -> () from {}) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Disk } {
     let buffer = std.bytes.Bytes.zeroed(BUFFER)
     while true {
-        s.ready.acquire(1)
+        ready.acquire(1)
         let now = std.sys.Clock.now()
-        let errand = s.queue.with { mut q => next(mut q, now) }
+        let errand = q.with { mut all => next(mut all, now) }
         let size = match errand {
-            .Begin { count, id, path } => begin(s, env, count, id, path, mut buffer)
+            .Begin { count, id, path } => begin(q, ready, workers, env, count, id, path, mut buffer)
             .Read { count, dev, at } => {
                 let gone = false
                 let f = Disk.read_folder(dev, at, mut buffer, mut gone)
                 // A folder that went away while we were looking isn't one that couldn't be read.
-                s.add_up(count, f ?? Folder { partial: !gone })
+                add_up(q, ready, workers, count, f ?? Folder { partial: !gone })
             }
-            .Skip { count } => s.add_up(count, Folder {})
+            .Skip { count } => add_up(q, ready, workers, count, Folder {})
             .GoHome => break
         }
         if size is .Some(line) { told(line) }
@@ -130,25 +125,25 @@ priv fn next(mut q: Queue, now: u64) -> Errand {
 }
 
 /// Adds what a folder held to its find, and gives the size of the find when that was the last.
-priv fn Scale.add_up(s: Scale, count: u64, f: Folder) -> Option<Line> {
-    let (size, more) = s.queue.with { mut q => {
-        let rank = q.counts[count].wish.rank
+priv fn add_up(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, count: u64, f: Folder) -> Option<Line> {
+    let (size, more) = q.with { mut all => {
+        let rank = all.counts[count].wish.rank
         let line: Option<Line> = .None
-        let late = q.counts[count].late
-        for at in f.folders { if !late { q.folders[rank].push(Waiting { count, at }) } }
+        let late = all.counts[count].late
+        for at in f.folders { if !late { all.folders[rank].push(Waiting { count, at }) } }
         let fresh = if late { 0u64 } else { f.folders.len() }
         {
             let bytes = f.bytes
-            for l in f.linked { if q.counts[count].linked.insert(l.inode) { bytes += l.bytes } }
-            q.counts[count].bytes += bytes
-            if f.partial { q.counts[count].partial = true }
-            q.counts[count].left = q.counts[count].left + fresh - 1
-            if q.counts[count].left == 0 { line = .Some(size_of(q.counts[count])) }
+            for l in f.linked { if all.counts[count].linked.insert(l.inode) { bytes += l.bytes } }
+            all.counts[count].bytes += bytes
+            if f.partial { all.counts[count].partial = true }
+            all.counts[count].left = all.counts[count].left + fresh - 1
+            if all.counts[count].left == 0 { line = .Some(size_of(all.counts[count])) }
         }
         (line, fresh)
     } }
-    if more > 0 { s.ready.release(more) }
-    if size is .Some(line) { s.done(count, line) } else { .None }
+    if more > 0 { ready.release(more) }
+    if size is .Some(line) { done(q, ready, workers, count, line) } else { .None }
 }
 
 priv fn size_of(c: Count) -> Line {
@@ -156,39 +151,41 @@ priv fn size_of(c: Count) -> Line {
 }
 
 /// Counts a find as measured, and sends the workers home when it was the last of all.
-priv fn Scale.done(s: Scale, count: u64, size: Line) -> Option<Line> {
-    let over = s.queue.with { mut q => {
-        q.counts[count].linked = Set.new<u64>()
-        q.open -= 1
-        q.closed && q.open == 0
+priv fn done(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, count: u64, size: Line) -> Option<Line> {
+    let over = q.with { mut all => {
+        all.counts[count].linked = Set.new<u64>()
+        all.open -= 1
+        all.closed && all.open == 0
     } }
-    if over { s.ready.release(s.workers) }
+    if over { ready.release(workers) }
     .Some(size.clone())
 }
 
 /// Begins a find: a file is measured at once, a folder has its first entries put in the queue.
-priv fn begin(s: Scale, env: Vec<str>, count: u64, id: str, path: str, mut buffer: std.bytes.Bytes) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
+priv fn begin(q: std.sync.Mutex<Queue>, ready: std.sync.Semaphore, workers: u64, env: Vec<str>, count: u64, id: str, path: str, mut buffer: std.bytes.Bytes) -> Option<Line> needs { std.sys.Process, std.sys.Fs, Disk } {
     let spot: Option<Spot> = if leads_far(path) { .None } else { Disk.look_up(path) }
     if spot is .Some(p) {
-        if !p.is_folder { return s.done(count, size_line(id, p.bytes, "")) }
+        if !p.is_folder { return done(q, ready, workers, count, size_line(id, p.bytes, "")) }
         let gone = false
         if Disk.read_folder(p.dev, Place { inode: p.inode, entries: std.u64.MAX }, mut buffer, mut gone) is .Some(f) {
-            s.queue.with { mut q => q.counts[count].dev = p.dev }
-            return s.add_up(count, f)
+            q.with { mut all => all.counts[count].dev = p.dev }
+            return add_up(q, ready, workers, count, f)
         }
     }
     // A disk that isn't of this Mac, or whose folders don't open by number, or a closed folder: `du`
     // takes longer, but it can be stopped, and it knows what couldn't be read.
-    s.done(count, ask_du(env, id, path))
+    done(q, ready, workers, count, ask_du(env, id, path))
 }
 
 /// The size of one folder, or why it couldn't be measured. A partial size comes with its reason too.
 pub fn measure(env: Vec<str>, id: str, path: str) -> Line needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk } {
-    let s = Scale.new()
-    s.add(Wish { id: id.clone(), path: path.clone(), rank: 0 })
-    s.close()
+    let workers = worker_count()
+    let q = std.sync.Mutex.new(Queue.new())
+    let ready = std.sync.Semaphore.new(0)
+    add_wish(q, ready, Wish { id: id.clone(), path: path.clone(), rank: 0 })
+    close_queue(q, ready, workers)
     let size = std.sync.Mutex.new(size_line(id, 0, "Couldn't be measured"))
-    std.tasks.for_n_unordered(s.workers, s.workers) { _ => s.work(env) { l => size.with { mut kept => kept = l.clone() } } }
-    s.put_away()
+    std.tasks.for_n_unordered(workers, workers) { _ => work(q, ready, workers, env) { l => size.with { mut kept => kept = l.clone() } } }
+    let _ = std.sync.Mutex.into_inner(move q)
     std.sync.Mutex.into_inner(move size)
 }

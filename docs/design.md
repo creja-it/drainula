@@ -21,7 +21,7 @@ Not in 0.1: cleaning on its own, uninstalling apps, Docker volumes, anything tha
 | Folder | What belongs there |
 |---|---|
 | `src/core` | Decisions. Reads what the system's tools printed, judges, edits the configuration. No effects, tested. |
-| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `xcrun simctl`, `sqlite3`, and asks macOS itself for sizes and paths (`disk.blood`, the only file with calls to C). |
+| `src/mac` | Asks the Mac: runs `ps`, `lsof`, `launchctl`, `git`, `xcrun simctl`, `sqlite3`, and asks macOS itself for folders, sizes, paths and free space (`disk.blood`, the only file with calls to C). |
 | `src/app` | The command line. |
 | `window` | The app's window, a package and a program of its own. It starts the command line and reads its answers. |
 
@@ -54,9 +54,12 @@ Never show the command line: only the kind and the folder it works in.
 
 Found by walking `look.folders` and the folders agents use (`~/.t3/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`,
 those that exist), five levels deep, never into `node_modules`, `.git`, `build` and the like, then `git worktree list --porcelain`
-of each repository found. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
+of each repository found that has a `worktrees` folder: git keeps one there for each worktree. A main checkout is never a find. A `.git` file that points into `/modules/` is a submodule, not a worktree.
 Every git call runs with `GIT_OPTIONAL_LOCKS=0` and a time limit. Paths from git, `lsof`, T3 Code and the configuration are compared as the disk itself spells them: links followed, and with the case and the accents they have there, as `lsof` prints them (as `pwd -P` does; `realpath` keeps the caller's case).
 Its git folder is the one its `.git` file points to: `HEAD`, `index`, `logs/HEAD` and the halfway files are there.
+Where the commits of all worktrees of a repository are is asked to git once, with one `git log` of what no remote has; when it fails, or one of them isn't in the answer, each worktree is asked by itself. `git status` is asked for each, always.
+`lsof` is asked twice: what everybody has open, for the folders in use, and where the programs that may be finds work, which is quick. Drainula and the programs it started don't count.
+A folder of `look.folders`, or a worktree, on a disk that isn't of this Mac and doesn't answer in 5 seconds is left out, with a `warning`.
 
 **`stays` wins over `look`, wherever it comes in the list.** A step that gives `look` is remembered and the others are still checked; only then the first `look` counts. The first `stays` ends it:
 
@@ -153,7 +156,8 @@ Exit codes: 0 done, 1 refused or partly done, 2 misused.
 | `done` | The end. Without it the scan was cut short. |
 
 An `id` starts with its kind: `running:PID:START` (its start in seconds since 1970, so that a reused pid is another id), `running:sim:UDID`, `worktree:PATH`, `cache:NAME` or `cache:NAME:PATH`.
-Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told: under 50 MB they aren't finds.
+Finds are told first and measured afterwards, those that can go before the others, so the window fills at once. Only `project-builds` are measured before they're told, while the others are looked for: under 50 MB they aren't finds, and git isn't even asked.
+Questions that don't depend on each other are asked together, and a find is told as soon as it's judged. Programs come first, then caches, worktrees, simulators and `project-builds`; within worktrees and `project-builds`, and among sizes, the order changes from one scan to the next.
 A scan needs a valid configuration, or what the owner keeps would be unknown: otherwise it prints one refusal, as below, and exits 1.
 
 With `--json` the other commands print one object: `{"ok":false,"error":"..."}` when refused, or `"ok":true` with

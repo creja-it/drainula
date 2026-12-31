@@ -70,6 +70,7 @@ git init -q "$W/nested-clone/clones/x"
 cp -R "$W/copied" "$W/a-copy"
 # Git is told not to look at some files: what changed there must be seen all the same.
 git -C "$W/assumed" update-index --assume-unchanged a.txt; echo mine > "$W/assumed/a.txt"
+git -C "$W/assumed" update-index --index-version 4; git -C "$W/pushed" update-index --index-version 4
 git -C "$W/skipped" update-index --skip-worktree lib/a.g.dart; echo mine > "$W/skipped/lib/a.g.dart"
 git -C "$W/hidden-same" update-index --assume-unchanged a.txt; git -C "$W/hidden-same" update-index --skip-worktree pubspec.lock
 git -C "$W/hidden-mode" update-index --assume-unchanged a.txt; chmod +x "$W/hidden-mode/a.txt"

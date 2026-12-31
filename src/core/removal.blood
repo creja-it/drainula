@@ -11,7 +11,7 @@ pub const FAILED: str = "failed"
 /// It wasn't tried.
 pub const NOT_TOUCHED: str = "refused"
 /// Its turn never came: the owner stopped the cleaning.
-pub const LEFT: str = "left"
+pub const NO_TURN: str = "left"
 /// What `--dry-run` says of what would go.
 pub const WOULD: str = "would"
 /// Only in the history: a worktree that was made again.

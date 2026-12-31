@@ -137,6 +137,8 @@ pub fn is_too_wide(real: str, home: str, projects: Vec<str>) -> bool {
 
 pub struct CacheFacts {
     pub kept: bool = false
+    /// Nobody could say where it really is, so nobody can say who's using it either.
+    pub lost: bool = false
     /// It's a link that leads to more than a cache.
     pub too_wide: bool = false
     /// The app that owns it and is open, or "".
@@ -150,6 +152,7 @@ pub struct CacheFacts {
 
 pub fn judge_cache(verdict: Verdict, by_builds: bool, f: CacheFacts) -> Judgement {
     if f.kept { return stays("Your configuration keeps it") }
+    if f.lost { return stays("What it leads to isn't there, or doesn't answer: its disk may not be connected") }
     if f.too_wide { return stays("It's a link to a folder that holds more than a cache") }
     if !f.open_app.is_empty() { return stays("${f.open_app} is open") }
     if f.in_use { return stays("A program is using it") }

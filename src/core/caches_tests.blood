@@ -32,6 +32,7 @@ test "a link may lead too far" {
     for wide in ["/", "/Users/x", "/Users", "/Volumes/ext", "/Users/x/dev", "/Volumes/ext/dev"] { assert is_too_wide(wide, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
     for ok in ["/Volumes/ext/caches", "/Users/x/Library/Caches/a", "/Users/x/dev/mine/cache"] { assert !is_too_wide(ok, home, ["/Users/x/dev", "/Volumes/ext/dev/mine"]) }
     assert judge_cache(.Goes, false, CacheFacts { too_wide: true }).verdict == .Stays
+    assert judge_cache(.Goes, false, CacheFacts { lost: true }).verdict == .Stays && judge_cache(.Look, false, CacheFacts { lost: true, known: false }).verdict == .Stays
 }
 
 test "projects" {

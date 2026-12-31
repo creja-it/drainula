@@ -1,5 +1,6 @@
 /// What is going on around the finds: programs, open files, launchd's jobs, T3 Code's threads. Asked
-/// once, and then every find is judged against it.
+/// once, and then every find is judged against it. `.None` is always a question that failed or that
+/// wasn't asked, never an answer.
 namespace drainula
 
 pub struct Around {

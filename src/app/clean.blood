@@ -70,7 +70,7 @@ priv fn clean_all(order: Order, home: str, history: Option<std.os.Fd>, signals: 
         if !stop && try { std.sys.Signals.try_recv(signals)? is .Some(_) } catch { std.sys.IoError { .. } => true } { stop = true }
         if stop || !v.heard {
             v.spotless = false
-            v.say(id_line(LEFT, w.id, "You stopped before its turn"))
+            v.say(id_line(NO_TURN, w.id, "You stopped before its turn"))
             continue
         }
         v.say(id_line(STARTED, w.id, ""))

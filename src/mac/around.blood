@@ -47,8 +47,8 @@ pub fn settle(home_path: str, config: Config) -> Around needs { std.sys.Process,
     Around { home: home.clone(), env: env.clone(), far: far.clone(), config: config.clone(), keep: keep_patterns(env, far, home, config.keep_folders), looks, warnings, now: std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND, folders: Map.new<u64, str>() }
 }
 
-/// What is running, and what the programs that may be finds are doing.
-pub struct Running { pub user: u64 = 0, pub programs: Option<Vec<Program>> = .None, pub jobs: Option<Vec<u64>> = .None, pub folders: Map<u64, str>, pub talks: Option<Vec<Connection>> = .None }
+/// What is running, and what the programs that may be finds are doing: `may_be_finds` when there are any.
+pub struct Running { pub user: u64 = 0, pub programs: Option<Vec<Program>> = .None, pub jobs: Option<Vec<u64>> = .None, pub folders: Map<u64, str>, pub talks: Option<Vec<Connection>> = .None, pub may_be_finds: bool = false }
 
 pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Tasks } {
     let me = std.sys.Process.pid().to_u64()
@@ -69,7 +69,8 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     let pids: Vec<str> = []
     for pid in candidates(programs, r.user, if r.jobs is .Some(j) { j.clone() } else { [] }) { pids.push("$pid") }
     r.programs = .Some(move programs)
-    if pids.is_empty() { return r }
+    r.may_be_finds = !pids.is_empty()
+    if !r.may_be_finds { return r }
     // `lsof` takes long to tell what everybody has open, and a moment to tell where a few are working.
     r.folders = read_folders(ask(a.env, "/", "lsof", ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30).out)
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
@@ -87,7 +88,7 @@ pub fn ask_open(a: Around) -> Vec<str> needs { std.sys.Process } {
 }
 
 pub fn know_running(mut a: Around, move r: Running) {
-    let Running { user, programs: all, jobs, folders, talks } = move r
+    let Running { user, programs: all, jobs, folders, talks, may_be_finds } = move r
     a.user = user
     a.jobs = move jobs
     a.folders = move folders
@@ -96,7 +97,7 @@ pub fn know_running(mut a: Around, move r: Running) {
     if a.programs is .Some(programs) { a.building = .Some(is_building(programs)) } else { a.warnings.push("ps couldn't say what is running") }
     if a.jobs is .None { a.warnings.push("launchctl couldn't say which programs are its own") }
     // Without a program that may be a find nobody needs to know.
-    if a.talks is .None && a.programs is .Some(programs) && !candidates(programs, a.user, if a.jobs is .Some(j) { j.clone() } else { [] }).is_empty() { a.warnings.push("lsof couldn't say which programs talk to each other") }
+    if a.talks is .None && may_be_finds { a.warnings.push("lsof couldn't say which programs talk to each other") }
 }
 
 pub fn know_open(mut a: Around, move open: Vec<str>) {

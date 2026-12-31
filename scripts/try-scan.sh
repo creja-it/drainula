@@ -182,6 +182,10 @@ start mcp "$T" "$PY" "$T/files-mcp.py" --token=hunter2
 start young "$T" "$PY" "$T/files-mcp.py" --young
 start kept "$T" "$PY" "$T/files-mcp.py" --word-to-keep
 start listener "$T" "$PY" "$T/quiet.py" listen "$T/port"
+# What they're given names a server and a browser, and they're neither.
+mkdir "$T/chromium"; cp "$T/quiet.py" "$T/chromium/crawl.py"
+start sync "$T" "$PY" "$T/quiet.py" --config mcp.yaml
+start crawl "$T" "$PY" "$T/chromium/crawl.py" --headless
 start server "$T" "$PY" -m http.server 0 --bind 127.0.0.1
 mkdir "$T/leaving"; start leaving "$T/leaving" "$PY" "$T/files-mcp.py"
 # Runs from inside a cache, and waits for a standard input that never comes.
@@ -193,7 +197,7 @@ sleep 0.5; rmdir "$T/leaving"
 
 cat > "$SHIMS/ps" <<P
 #!/bin/bash
-/bin/ps "\$@" | awk -v old="\$(cat "$T"/pid-{mcp,kept,talker,server,leaving} | tr '\n' ' ')" '
+/bin/ps "\$@" | awk -v old="\$(cat "$T"/pid-{mcp,kept,talker,server,leaving,sync,crawl} | tr '\n' ' ')" '
   BEGIN { split(old, o, " "); for (i in o) is[o[i]] = 1 }
   \$1 in is { sub(/[A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [0-9]+/, "Thu Jan  1 00:00:05 2026") } { print }'
 P
@@ -338,7 +342,7 @@ pid = lambda n: open(f"{T}/pid-{n}").read().strip()
 def program(n): return next((l for i, l in f.items() if i.startswith(f"running:{pid(n)}:")), None)
 for n, verdict, why in [("mcp", "goes", "started it is gone"), ("leaving", "goes", "folder it works in is gone"), ("young", "stays", "less than 6 hours"), ("kept", "stays", "configuration"), ("talker", "look", "talking"), ("server", "look", "page")]:
     l = program(n); check(l and l["verdict"] == verdict and why in l["why"] and l["bytes"] > 0, f"program {n}: wanted {verdict}, got {l and (l['verdict'], l['why'], l['bytes'])}")
-check(program("busy") is None, "a program of no known kind isn't a find")
+check(all(program(n) is None for n in ["busy", "sync", "crawl"]), "a program of no known kind isn't a find")
 check(program("mcp")["id"].endswith(":1767225605"), "the start is in seconds since 1970, in UTC")
 sim = f.get("running:sim:AAAA-1"); check(sim and sim["verdict"] in ("look", "stays") and sim["name"] == "A phone", "a booted simulator")
 told = [i for i, l in enumerate(lines) if l["t"] == "found"]; measuring = next(i for i, l in enumerate(lines) if l["why"] == "Measuring")

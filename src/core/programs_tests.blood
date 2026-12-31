@@ -77,6 +77,38 @@ test "what only looks like one is left alone" {
     for c in ["", "vim /a/mcp.md", "tail -f /l/claude.log", "node /p/mcp-site/server.js", "node /p/mcp/node_modules/.bin/eslint", "/bin/zsh -l", "git clone x/mcp", "log show", "rg mcp", "/usr/bin/ssh-agent -l"] { assert kind(c) is .None }
 }
 
+test "a server is what runs, not what it's told" {
+    for c in [
+        "python3 sync.py --config mcp.yaml", "python3 /a/sync.py /a/mcp.yaml", "node worker.js /tmp/mcp-cache.db", "node /p/node_modules/foo/dist/server.js mcp", "npm run mcp-docs",
+        "python3 -c import mcp", "node -e require('mcp')", "node --what mcp server.js", "bash deploy.sh foo-mcp", "node /a/mcpherson.js", "node /p/node_modules/@mcp-corp/site/server.js", "docker run mcp/git", "/opt/mcp tools/run", "node /a/mcp tools/server.js",
+    ] { assert kind(c) is .None }
+    for c in [
+        "node --no-warnings /o/bin/mcp-searxng", "npm exec mcp-remote@0.16.6 https://a/mcp --header A:b", "npx -y @upstash/context7-mcp", "uv --directory /p run mcp-server-git", "uvx --from git+https://a/b mcp-git",
+        "python3 -m mcp_server_git", "/usr/bin/env FOO=1 node /a/files-mcp.js", "/bin/sh -c npx -y foo-mcp", "bun run /a/mcp.ts", "deno run -A npm:@a/mcp", "java -Xmx1g -jar /a/github-mcp.jar", "node /p/node_modules/.bin/mcp-remote https://a",
+    ] { assert kind(c) == .Some(.Mcp) }
+}
+
+test "a headless browser is a browser" {
+    for c in [
+        "python3 /p/headless/crawl.py --headless", "node /p/chromatic/server.js --headless", "/usr/bin/python3 /c/chromium/run.py --headless=new", "node /p/node_modules/.bin/next dev --headless", "claude /p/webkit --headless",
+        "/opt/bin/firefox-sync --headless", "/usr/bin/tail -f /l/headless_shell --headless", "vim a/Chromium.app/Contents/MacOS/Chromium --headless", "/Applications/Chromatic.app/Contents/MacOS/Chromatic --headless",
+    ] { assert !(kind(c) == .Some(.Browser)) }
+    for c in [
+        "/c/ms-playwright/chromium-1/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --headless --x=1", "/c/ms-playwright/webkit-2/Playwright.app/Contents/MacOS/Playwright --inspector-pipe --headless",
+        "/c/ms-playwright/firefox-1/firefox/Nightly.app/Contents/MacOS/firefox -no-remote -headless", "/c/chrome-headless-shell --no-sandbox", "/usr/local/bin/chromium --headless=new",
+    ] { assert kind(c) == .Some(.Browser) }
+}
+
+test "what may go is known by the program itself" {
+    for c in [
+        "vim org.gradle.launcher.daemon.bootstrap.GradleDaemon", "java -cp /a.jar com.example.Watch org.gradle.launcher.daemon.bootstrap.GradleDaemon", "grep -r org.jetbrains.kotlin.daemon.KotlinCompileDaemon /p",
+        "node /a/log.js stream", "python3 /a/log.py stream", "node /a/flutter.js run", "python3 flutter.py attach", "python3 tsserver.py", "node esbuild.js --service=1", "node a.js esbuild --service", "node a.js tsserver.js", "python3 a.py log stream", "dart /a/server.dart language-server", "node --odd x.js tsserver.js",
+    ] { assert kind(c) is .None }
+    assert kind("python3 claude.py mcp serve") != .Some(.Mcp) && kind("vim claude mcp serve") is .None
+    assert kind("/h/jdk/bin/java --add-opens java.base/java.util=ALL-UNNAMED -Xmx2g -cp /g.jar:/h.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon --daemon-x") == .Some(.Daemon)
+    assert kind("/bin/sh /sdk/bin/flutter run") == .Some(.FlutterRun) && kind("log stream --style compact") == .Some(.LogStream)
+}
+
 test "builds" {
     for c in ["/usr/bin/xcodebuild -scheme A", "dart /f/flutter_tools.snapshot build ios", "java -cp x org.gradle.wrapper.GradleWrapperMain assembleDebug", "node /p/node_modules/.bin/next build", "npm install", "node /o/bin/pnpm install --frozen-lockfile", "cargo build"] { assert is_build(c) }
     for c in ["dart /f/flutter_tools.snapshot daemon", "npm run dev", "npm exec foo-mcp", "node /p/node_modules/.bin/next dev", "java org.gradle.launcher.daemon.bootstrap.GradleDaemon", "vim cargo.md"] { assert !is_build(c) }

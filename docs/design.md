@@ -36,6 +36,8 @@ A program is a find when all of these hold: its parent is `launchd` (pid 1); nei
 group is the pid of a job in `launchctl list`; and it's a known kind. A program with a living parent is somebody's.
 What runs from inside an app (`.app/Contents/`) is the app's own and never a find, except headless browsers, Gradle and Kotlin daemons
 (they run on Android Studio's Java) and scripts run by a Python that comes as a bundle.
+The kind is read from what runs (the executable, the script or the package behind `node`, `npx`, `uv run` and the like), never from its arguments or the folders on the way; `mcp` has to be a word of its own in that name.
+When an option may hide which it is, it's no known kind.
 In this order: `keep.programs` matches → `stays`; younger than `wait.program_hours` → `stays`; then the table.
 A program that `goes` but has a TCP connection open with one outside its own family is only a `look`: somebody may be talking to it.
 So is one that would go when `launchctl` or `lsof` couldn't answer.

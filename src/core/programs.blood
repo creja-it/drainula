@@ -481,8 +481,17 @@ pub fn is_build(command: str) -> bool {
     false
 }
 
+/// Whether an app is open, or another edition of it: `Xcode-beta.app` and `Android Studio Preview.app`
+/// use the same folders.
 pub fn is_app_open(programs: Vec<Program>, app: str) -> bool {
-    for p in programs { if p.command.contains("/$app.app/Contents/MacOS/") { return true } }
+    let wanted = fold(app)
+    for p in programs {
+        let parts = fold(p.command).split(".app/contents/macos/")
+        for i in 0..parts.len() - 1 {
+            let name = last_name(parts[i])
+            if name == wanted || name.starts_with("$wanted ") || name.starts_with("$wanted-") { return true }
+        }
+    }
     false
 }
 

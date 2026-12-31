@@ -197,6 +197,8 @@ pub struct State {
     still: bool = false
     /// What the keyboard is on, when that has to be seen.
     ring: Option<ui.Rect> = .None
+    /// The list it's in, when only a part of the control is in it: the rest is under the header or the foot.
+    ring_in: Option<ui.Rect> = .None
     ring_on: ui.Id = ui.NO_KEY
     /// Where it was on the control before, and how many times it moved to another one.
     ring_was: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -215,6 +217,8 @@ pub struct Hint {
     due: bool = false
     /// Where the control is; until then nothing is shown.
     at: Option<ui.Rect> = .None
+    /// The control is out of sight: there's nothing to wait for until it's back.
+    away: bool = false
 }
 
 pub enum Msg {

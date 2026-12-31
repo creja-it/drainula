@@ -205,7 +205,8 @@ pub fn slider(mut v: ui.View<Msg>, key: str, label: str, now: f32, spec: ui.kit.
         figure(mut v, "value", shown, BONE)
         v.stack("bar", ui.Box { w: .Fixed { pt: spec.width }, h: .Fixed { pt: 22.0 } }) { mut v =>
             let style = v.style(bare())
-            v.button_box("grab", label, .Fill, .Fill, style, send(ui.kit.slider_step_by(now, 1, spec)))
+            // For macOS it's a button, whatever it's said to be: how to change it has to be in its name.
+            v.button_box("grab", "$label, changed with the left and right arrows", .Fill, .Fill, style, send(ui.kit.slider_step_by(now, 1, spec)))
             v.describe(0, shown)
             v.on_drag { e =>
                 if e.kind is .Cancel { return .None }

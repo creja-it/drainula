@@ -2,13 +2,17 @@
 namespace drainula.window
 
 /// Where the keyboard goes when the question comes up: to the answer that does nothing.
-pub fn first_answer() -> ui.Id { paper_id().child("answers").child("no").child("press") }
+pub fn first_answer() -> ui.Id { answer_id("no") }
+/// And once it has begun.
+pub fn stop_button() -> ui.Id { answer_id("stop") }
 
 pub fn sheet(s: State, mut v: ui.View<Msg>) {
     // Closed, it's gone at once: only the shade takes its time to lift.
     let shade = v.style(ui.Style { overlay: true, bg: .Some(PAPER.with_alpha(0.78)), fade_enter: true, fade_exit: true, snap_children: true, transition: .Curve(motion.SWIFT.enter) })
     v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
         if !s.drain.running() { v.key(.Escape, ui.Mods {}, .Close) }
+        // What is behind a sheet hears no key.
+        if !scrolls(s).is_none() { for (key, pages) in TURNS { v.key(key, ui.Mods {}, .Turn(pages)) } }
         v.col("middle", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
             let paper = v.style(ui.Style { overlay: true, bg: .Some(PANEL), pad: ui.Insets.all(PAD.to_f32()), animate: true, transition: .Curve(ENTER.enter) })
             v.col("paper", ui.Box { w: .Fixed { pt: WIDE.to_f32() }, gap: 16.0, style: paper }) { mut v =>
@@ -75,8 +79,7 @@ priv fn amount(s: State, mut v: ui.View<Msg>) {
     // Kept here also before the end: a stamp comes down only if it was up.
     let down = turning(mut v, "landed", d.over && some, LAND)
     v.row("amount", ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
-        rolled(mut v, "big", big, 32.0, ui.FACE_BOLD, BONE)
-        v.describe_heading()
+        rolled(mut v, "big", big, 32.0, ui.FACE_BOLD, BONE, true)
         if !d.over { words(mut v, "so-far", if only_programs { "quit so far" } else if memory.count > 0 { "drained so far, and ${kind_count(.Running, memory.count)} quit" } else { "drained so far" }, 13.5, DIM) }
         else if some { stamp(mut v, "stamp", if only_programs { "QUIT" } else { "DRAINED" }, 15.0, INK, LIT, 5, down) }
         if !d.over && d.at < d.items.len() { rolled(mut v, "count", "${d.at + 1} of ${d.items.len()}", 12.5, ui.FACE_MONO, DIM) }

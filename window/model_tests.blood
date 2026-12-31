@@ -300,6 +300,11 @@ test "a part of a size is at least that, and only no size at all isn't measured"
     assert !s.drain.items[0].least
 }
 
+test "a line that isn't text is counted, and spoils no other" {
+    let bytes: Vec<u8> = [111u8, 107, 10, 255, 254, 10, 10, 104, 105]
+    assert lines_in(bytes) == ["ok", "?", "hi"]
+}
+
 test "nothing is drained without being asked, nor with nothing ticked" {
     let s = some_finds()
     s.change(.Drain)

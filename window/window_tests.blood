@@ -286,6 +286,63 @@ test "a long list goes by pages, and to its ends" {
     assert std.f32.abs(w.scroll_of(list) - one) < 1.0
 }
 
+test "the keys that scroll reach a sheet too" {
+    let s = some_finds()
+    s.sheet = .Details
+    for i in 0..40 { s.now.warnings.push("git didn't answer about $i") }
+    let w = opened()
+    for _ in 0..2 { show(mut w, s) }
+    let last = w.focused()
+    key(mut w, mut s, mut last, .PageDown)
+    let one = w.scroll_of(scrolls(s))
+    assert one > 100.0
+    key(mut w, mut s, mut last, .End)
+    assert w.scroll_of(scrolls(s)) > one
+    key(mut w, mut s, mut last, .Home)
+    assert w.scroll_of(scrolls(s)) == 0.0
+}
+
+test "of a control scrolled out of sight nothing is drawn, and nothing is waited for" {
+    let s = State {}
+    s.start_scan()
+    for i in 0..60 { s.take(found("w$i", "worktree", "goes", 0)) }
+    s.scan_ended(0, "")
+    s.page = .Worktrees
+    let w = opened()
+    for _ in 0..2 { show(mut w, s) }
+    let last = ui.Id.none()
+    for _ in 0..12 { key(mut w, mut s, mut last, .Tab, 50) }
+    let list = scrolls(s)
+    let row = w.focused()
+    let .Some(view) = w.rect_of(list) else { assert false; return }
+    let _ = notice(w, mut s)
+    assert s.now.finds.any({ f => row_id(list, f.id) == row }) && s.ring is .Some(_) && s.hint.waits()
+    // By hand, a little at a time: under the header, and then further.
+    let hidden: u64 = 0
+    for _ in 0..40 {
+        let _ = w.eph.scroll_by(list, 20.0, 9000.0, w.now_ns)
+        show(mut w, s)
+        let _ = notice(w, mut s)
+        let .Some(at) = w.rect_of(row) else { hidden += 1; continue }
+        let middle = at.y + at.h / 2.0
+        if middle < view.y { hidden += 1 }
+        assert (s.ring is .Some(_)) == (middle >= view.y && middle <= view.y + view.h)
+        assert s.ring is .None || (s.ring_in is .Some(_)) == (at.y < view.y || at.y + at.h > view.y + view.h)
+    }
+    assert hidden > 5
+    s.change(.Hinted)
+    assert !notice(w, mut s) && !s.hint.waits()
+}
+
+test "a number is a heading, and is read in the row it is in" {
+    let s = some_finds()
+    let w = opened()
+    for _ in 0..2 { show(mut w, s) }
+    assert w.a11y.speak(page_id().child("tonight").child("numbers").child("rows").child("Heavy caches")).contains("8.0 GB")
+    let big = page_id().child("tonight").child("numbers").child("head").child("big").child("heard")
+    assert w.a11y.node(big) is .Some(n) && n.role is .Heading
+}
+
 test "the pointer is felt by a row and by a button, and holding it down doesn't press yet" {
     let s = some_finds()
     s.page = .Worktrees

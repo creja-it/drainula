@@ -71,7 +71,7 @@ priv fn aim(w: ui.Scene<Msg>, mut s: State, list: ui.Id, now: ui.Id, pages: i64)
     } else {
         let .Some(at) = w.rect_of(now) else { return }
         // In the header or in the foot: there's nothing to follow. A row may be there too, but under them.
-        let row = match kind_of(s.page) { .Some(kind) => s.listed(kind).find_index({ id => row_id(list, id) == now }) is .Some(_), .None => false }
+        let row = s.now.finds.any { f => row_id(list, f.id) == now }
         if !row && (at.y + at.h <= view.y || at.y >= view.y + view.h) { return }
         let room = std.num.clamp((view.h - at.h) / 2.0, 0.0, AHEAD)
         let above = at.y - room - view.y
@@ -168,7 +168,6 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
     }
     let list = scrolls(s)
     for f in s.now.finds { if row_id(list, f.id) == id { return about(s, f) } }
-    for p in s.past { if row_id(list, "past-${p.n}") == id { return at_home(p.place, s.home) } }
     ""
 }
 

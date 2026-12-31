@@ -14,7 +14,9 @@ pub enum GitFile {
 
 /// Reads the `.git` file of `folder`.
 pub fn read_git_file(text: str, folder: str) -> GitFile {
-    let line = text.trim_end()
+    // Only what ends the line, as git does: the name of a folder may well end with a space.
+    let line = text.clone()
+    while line.ends_with("\n") || line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
     if !line.starts_with("gitdir: ") { return .Unreadable }
     let dir = std.path.normalize(std.path.join(folder, line[8..].clone()))
     let slashed = "$dir/"

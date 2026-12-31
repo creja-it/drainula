@@ -43,6 +43,10 @@ for n in pushed unpushed locked merging rebasing bisecting generated lockfile tr
   assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
+# Git's own folder for it ends with a space too, as older gits call it.
+wt "space at the end " space-at-the-end; S="$DEV/api/.git/worktrees"
+g=$(sed 's/^gitdir: //' "$W/space at the end /.git"); [ "$g" = "$S/space at the end " ] || mv "$g" "$S/space at the end "
+printf 'gitdir: %s\n' "$S/space at the end " > "$W/space at the end /.git"
 wt dev-foo dev/foo; lonely "$W/dev-foo"
 lonely "$W/unpushed"
 wt merged; lonely "$W/merged"; git -C "$DEV/api" merge -q merged
@@ -276,7 +280,7 @@ def expect(f, id, verdict, why="", where="whole"):
 lines = load("whole"); f = finds(lines)
 REASONS = "Git ignores .env.local, and the main checkout doesn't have the same; Git was told not to look at a.txt, and there are changes there; Only lockfiles changed: 1"
 trees = {
-    "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"),
+    "pushed": ("goes", "on the remote"), "merged": ("goes", "in main"), "detached": ("goes", "on the remote"), "con spazi è": ("goes", "on the remote"), "space at the end ": ("goes", "on the remote"),
     "generated": ("goes", "on the remote"), "env-same": ("goes", ""), "env-link": ("goes", ""), "env-in-modules": ("goes", ""), "copied": ("goes", ""),
     "unpushed": ("stays", "1 commit is"), "dev-foo": ("stays", "1 commit is"), "detached-lonely": ("stays", "1 commit is"),
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),

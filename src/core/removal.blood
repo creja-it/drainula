@@ -20,46 +20,72 @@ pub const RESTORED: str = "restored"
 @derive(Eq, Show)
 pub struct Choice {
     pub id: str
-    /// Somebody saw why it needs a look, and chose it.
-    pub looked: bool
+    /// The reason to look that somebody saw, and in spite of which they chose it.
+    pub seen: Option<str>
 }
 
 @derive(Eq, Show)
 pub struct Order { pub chosen: Vec<Choice>, pub dry: bool }
 
-/// Reads `ID... [--looked ID]... [--dry-run]`. `.None` when it's anything else: an option nobody
+/// Reads `ID... [--looked ID WHY]... [--dry-run]`. `.None` when it's anything else: an option nobody
 /// knows may be a mistyped `--dry-run`.
 pub fn read_order(args: Vec<str>) -> Option<Order> {
     let o = Order { chosen: [], dry: false }
-    let looked = false
-    for a in args {
-        if looked && a.starts_with("-") { return .None }
-        if a == "--dry-run" { o.dry = true }
-        else if a == "--looked" { looked = true }
-        else if a.starts_with("-") || a.is_empty() { return .None }
-        else {
-            let known = false
-            for w in mut o.chosen {
-                if w.id == a {
-                    known = true
-                    if looked { w.looked = true }
-                }
-            }
-            if !known { o.chosen.push(Choice { id: a.clone(), looked }) }
-            looked = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--dry-run" {
+            o.dry = true
+            continue
         }
+        let seen: Option<str> = .None
+        if a == "--looked" {
+            if i + 2 > args.len() { return .None }
+            a = args[i].clone()
+            // No reason begins like an option: it was forgotten.
+            if args[i + 1].is_empty() || args[i + 1].starts_with("-") { return .None }
+            seen = .Some(args[i + 1].clone())
+            i += 2
+        }
+        if a.starts_with("-") || a.is_empty() { return .None }
+        let known = false
+        for w in mut o.chosen {
+            if w.id == a {
+                known = true
+                if seen is .Some(_) { w.seen = seen.clone() }
+            }
+        }
+        if !known { o.chosen.push(Choice { id: a, seen }) }
     }
-    if looked || o.chosen.is_empty() { return .None }
+    if o.chosen.is_empty() { return .None }
     .Some(o)
 }
 
-/// Why a find isn't touched, or "" when it may go. `verdict` is the one it has now.
-pub fn refusal(l: Line, looked: bool) -> str {
+/// What comes before the reason to look, when nobody saw it and when they saw another.
+pub const LOOK_FIRST: str = "Look first: "
+pub const LOOK_AGAIN: str = "Look again, it isn't the reason you saw: "
+
+/// Why a find isn't touched, or "" when it may go. `verdict` is the one it has now. Who looked agreed
+/// to the reason they saw, and to no other.
+pub fn refusal(l: Line, seen: Option<str>) -> str {
     match l.verdict {
         "goes" => ""
-        "look" => if looked { "" } else { "Look first: ${l.why}" }
+        "look" => match seen {
+            .Some(why) => if why == l.why { "" } else { "$LOOK_AGAIN${l.why}" }
+            .None => "$LOOK_FIRST${l.why}"
+        }
         _ => if l.why.is_empty() { "It stays" } else { l.why.clone() }
     }
+}
+
+/// The command that removes a find that needs a look, to copy once the reason was read.
+pub fn command_for(id: str, why: str) -> str { "drainula clean --looked ${shell_word(id)} ${shell_word(why)}" }
+
+/// The same, from the line that refused it; "" when it was refused for something else.
+pub fn command_after(l: Line) -> str {
+    for before in [LOOK_FIRST, LOOK_AGAIN] { if l.why.starts_with(before) { return command_for(l.id, l.why[before.len()..].clone()) } }
+    ""
 }
 
 pub const NOT_A_FIND: str = "The scan doesn't find it now"
@@ -93,6 +119,8 @@ pub struct Record {
     pub commit: str
     /// The reference that keeps the commit from git's own cleanup.
     pub kept_by: str
+    /// Those that keep the commits the worktree had left behind and nothing else holds.
+    pub aside: Vec<str> = []
     /// Where it is in the Trash.
     pub trash: str
 }

@@ -548,8 +548,8 @@ priv fn State.item_ended(mut s: State, code: i64, said: str, printed: str) {
             }
             "started" => begun = true
             "partly" => { partly = true; s.drain.items[at].came = line.bytes }
-            // "Look first: …" or "Look again, …: …". Something that needs a look can be refused for the rest too.
-            "refused" => if line.verdict == "look" && line.why.starts_with("Look ") { s.ask_again(at) }
+            // What needs a look can be refused for the rest too.
+            "refused" => if line.why.starts_with(drainula.LOOK_FIRST) || line.why.starts_with(drainula.LOOK_AGAIN) { s.ask_again(at) }
             "left" => why = "Drainula was stopped before its turn, so it wasn't touched."
             "warning" => notes.push(line.why.clone())
             _ => {}

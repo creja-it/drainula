@@ -24,7 +24,7 @@ pub fn minutes_text(minutes: i64) -> str { if minutes % 60 == 0 { hours_text(min
 
 /// Memory is counted more than once by the system, so it's never more than "about". `least` when some of it
 /// couldn't be measured.
-pub fn size_about(memory: bool, bytes: u64, least: bool = false) -> str { "${if bytes == 0 { "" } else if least { "at least " } else if memory { "about " } else { "" }}${drainula.size_text(bytes)}" }
+priv fn size_about(memory: bool, bytes: u64, least: bool = false) -> str { "${if bytes == 0 { "" } else if least { "at least " } else if memory { "about " } else { "" }}${drainula.size_text(bytes)}" }
 
 /// How much a sum is.
 pub fn sum_text(sum: Sum, memory: bool) -> str {

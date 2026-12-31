@@ -54,6 +54,11 @@ pub fn Tool.facts(t: Tool) -> ToolFacts {
     }
 }
 
+pub fn is_version_id(id: str) -> bool {
+    for t in TOOLS { if id.starts_with("cache:${t.facts().name}:") { return true } }
+    false
+}
+
 /// What the name of a version's folder says. `numbers` is empty when it has none to compare: a
 /// channel, a commit, somebody's own build.
 @derive(Eq, Show)

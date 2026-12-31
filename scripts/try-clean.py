@@ -475,13 +475,13 @@ def caches():
     write(f"{small}/build/x")
     outside = {p: (os.lstat(p).st_ino, read(p)) for p in (precious, f"{other}/next to it", f"{inside}/theirs", f"{whole}/theirs")}
 
-    gradle = f"cache:gradle:{h.home}/.gradle/caches"
+    gradle = "cache:gradle"
     builder = start(h, f"{h.root}", "flutter_tools.snapshot build", script="flutter_tools.snapshot", args=["build", "apk"])
     h.expect(h.clean(gradle, "cache:npm", code=1), gradle, "refused", "build is running")
     stop(builder)
     user = start(h, f"{L}/Caches/ms-playwright", "quiet")
     refused = {
-        "cache:playwright": "program", "cache:cocoapods": "configuration", "cache:homebrew": "more than a cache", "cache:huggingface": "Look first", f"cache:npm:{npm}": "doesn't find", "cache:gradle": "doesn't find",
+        "cache:playwright": "program", "cache:cocoapods": "configuration", "cache:homebrew": "more than a cache", "cache:huggingface": "Look first", f"cache:npm:{npm}": "doesn't find", f"cache:gradle:{h.home}/.gradle/caches": "doesn't find",
         f"cache:gradle:{h.home}/.gradle": "doesn't find", f"cache:claude-versions:{versions}/2.1.10": "doesn't find", f"cache:claude-versions:{versions}/../versions/2.1.9": "doesn't find", f"cache:project-builds:{small}/build": "doesn't find",
         f"cache:project-builds:{app}": "doesn't find", f"cache:project-builds:{app}/../small/build": "doesn't find",
     }
@@ -685,6 +685,41 @@ def interruptions():
     check(words.returncode == 1 and "gone     api / c" in words.stdout and "refused  worktree:/nowhere" in words.stdout, f"in words: {words.stdout}")
 
 
+# ---- versions of tools ---------------------------------------------------------------------------
+def versions():
+    h = Home("versions")
+    api = h.repository()
+    dists, nodes = f"{h.home}/.gradle/wrapper/dists", f"{h.home}/.nvm/versions/node"
+    G, N = (lambda v: f"cache:gradle-versions:{dists}/gradle-{v}-bin"), (lambda v: f"cache:node-versions:{nodes}/v{v}")
+    for v in ("7.0", "7.1", "7.2", "8.0", "9.0"):
+        write(f"{dists}/gradle-{v}-bin/x/gradle-{v}/lib/a.jar")
+    for v in ("20.1.0", "22.1.0"):
+        write(f"{nodes}/v{v}/bin/node")
+    ask = lambda folder, v: write(f"{folder}/gradle/wrapper/gradle-wrapper.properties", f"distributionUrl=https\\://example.com/gradle-{v}-bin.zip\n")
+    ask(api, "8.0")
+    f = h.scan()
+    for id, verdict in ((G("7.0"), "goes"), (G("7.1"), "goes"), (G("7.2"), "goes"), (G("8.0"), "stays"), (G("9.0"), "stays"), (N("20.1.0"), "look")):
+        check(f.get(id, {}).get("verdict") == verdict, f"scan: {id} {verdict}, got {f.get(id)}")
+
+    # After the scan a project that wasn't there begins to ask for one.
+    ask(f"{h.dev}/new", "7.1")
+    refused = {G("8.0"): "Used by api", G("9.0"): "newest", G("7.1"): "Used by new", N("20.1.0"): "Look first", G("6.0"): "doesn't find", f"cache:gradle-versions:{dists}": "doesn't find", f"cache:gradle-versions:{dists}/../dists/gradle-7.0-bin": "doesn't find", "cache:gradle-versions": "doesn't find"}
+    before = h.picture()
+    ends = h.clean(*refused, code=1, where="versions that stay")
+    for id, why in refused.items():
+        h.expect(ends, id, "refused", why)
+    h.expect(h.clean("--looked", G("7.1"), code=1, where="looked at one in use"), G("7.1"), "refused", "Used by new")
+    same(before, h.picture(), "versions that stay")
+
+    goes = [f"{dists}/gradle-7.0-bin", f"{nodes}/v20.1.0"]
+    before = h.picture(*goes)
+    ends = h.clean(G("7.0"), "--looked", N("20.1.0"), code=0, where="versions that go")
+    for id, path in zip((G("7.0"), N("20.1.0")), goes):
+        h.expect(ends, id, "gone")
+        check(not there(path), f"{path} is gone")
+    same(before, h.picture(*goes), "versions that go")
+
+
 def scenario(f):
     try:
         f()
@@ -693,7 +728,7 @@ def scenario(f):
 
 
 began = time.time()
-threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, programs, interruptions)]
+threads = [threading.Thread(target=scenario, args=(f,)) for f in (worktrees, restoring, caches, versions, programs, interruptions)]
 for t in threads:
     t.start()
 for t in threads:

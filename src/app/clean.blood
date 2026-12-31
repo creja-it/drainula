@@ -115,6 +115,11 @@ priv fn find_now(a: Around, id: str, mut places: Option<Places>) -> Option<Line>
             let path = id[WORKTREE.len() + 1..].clone()
             if p.worktrees.contains(path) { found = look_at_worktree(a, path) }
         }
+    } else if is_version_id(id) {
+        // A project may have begun to ask for it a moment ago, so this walk is never an old one.
+        let walked = walk(a.looks, agent_folders(a))
+        let (worktrees, _) = list_worktrees(a, walked)
+        for l in find_versions(a, walked, worktrees) { if l.id == id { found = .Some(l.clone()) } }
     } else if id.starts_with("cache:") {
         for l in find_caches(a) { if l.id == id { found = .Some(l.clone()) } }
     }

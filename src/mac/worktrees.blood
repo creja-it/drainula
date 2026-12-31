@@ -139,18 +139,27 @@ priv fn worktree_said(dir: str, gitdir: str) -> str {
 /// nobody could tell about are left out.
 priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str, Behind> needs { std.sys.Process, std.sys.Fs } {
     let all: Map<str, Behind> = Map.new<str, Behind>()
-    let paths: Vec<str> = []
-    let named: Vec<Vec<str>> = []
+    let told: Vec<(str, Vec<str>)> = []
     let asked: Set<str> = Set.new<str>()
     for (path, dir) in folders {
         let .Some(names) = named_in(a, common, dir) else { continue }
         for name in names { asked.insert(name.clone()) }
-        paths.push(path.clone())
-        named.push(names.clone())
+        told.push((path.clone(), names.clone()))
     }
-    let text = ""
     let left: Vec<str> = []
     for name in asked.items_view() { left.push(name.clone()) }
+    let .Some(leads) = ask_leads(a, common, left) else { return all }
+    let paths: Vec<str> = []
+    let named: Vec<Vec<str>> = []
+    for (path, names) in told {
+        let commits: Vec<str> = []
+        let sure = true
+        for name in names { if leads.lookup(name) is .Some(commit) { if !commit.is_empty() && !commits.contains(commit) { commits.push(commit.clone()) } } else { sure = false } }
+        if !sure { continue }
+        paths.push(path.clone())
+        named.push(commits)
+    }
+    let text = ""
     for from in 0..(left.len() + AT_ONCE - 1) / AT_ONCE {
         let args: Vec<str> = []
         for word in LEFT { args.push(word.clone()) }
@@ -165,6 +174,21 @@ priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str,
     all
 }
 
+/// The commit each of `names` leads to: a ref of a worktree may be a tag, which `git log` prints under
+/// another name. `.None` when git couldn't say.
+priv fn ask_leads(a: Around, common: str, names: Vec<str>) -> Option<Map<str, str>> needs { std.sys.Process } {
+    let text = ""
+    for from in 0..(names.len() + AT_ONCE - 1) / AT_ONCE {
+        // Git only reads the names of many things from its input.
+        let args: Vec<str> = ["-c", "for n; do printf '%s\\n%s^{commit}\\n' \"$$n\" \"$$n\"; done | \"$$0\" cat-file --batch-check='%(objectname)'", a.git.clone()]
+        for name in names.slice(from * AT_ONCE, std.num.min((from + 1) * AT_ONCE, names.len())) { args.push(name.clone()) }
+        let g = ask(a.env, common, "/bin/sh", args, 60)
+        if !g.ok { return .None }
+        text.push(g.out)
+    }
+    read_leads(text, names)
+}
+
 /// How many commits are named in one question, so that the command line isn't too long.
 priv const AT_ONCE: u64 = 4000
 
@@ -175,7 +199,7 @@ priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { s
     if is_reftable(head) { return named_in_tables(a, dir) }
     let all: Set<str> = Set.new<str>()
     let .Some(origin) = file_text("$dir/ORIG_HEAD") else { return .None }
-    if is_commit_name(origin.trim()) { all.insert(origin.trim()) }
+    if is_commit_name(origin.trim()) { all.insert(origin.trim()) } else if !origin.trim().is_empty() { return .None }
     if !gather("$dir/logs", true, mut all) || !gather("$dir/refs", false, mut all) { return .None }
     let kept: Set<str> = Set.new<str>()
     if head.starts_with("ref: refs/heads/") { for name in read_logged(text_of("$common/logs/${head[5..]}")) { kept.insert(name.clone()) } } else { kept.insert(head) }
@@ -189,9 +213,14 @@ priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { s
 priv fn named_in_tables(a: Around, dir: str) -> Option<Vec<str>> needs { std.sys.Process } {
     let log = a.ask_git(dir, ["log", "--walk-reflogs", "--format=%H", "HEAD"], 30)
     let refs = a.ask_git(dir, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"], 30)
-    if !log.ok || !refs.ok { return .None }
+    // It fails without a word when there's none.
+    let origin = a.ask_git(dir, ["rev-parse", "--verify", "--quiet", "ORIG_HEAD"], 30)
+    let logs = a.ask_git(dir, ["reflog", "list"], 30)
+    if !log.ok || !refs.ok || !logs.ok || (!origin.ok && !(origin.trouble.is_empty() && origin.complaint.trim().is_empty())) { return .None }
+    // Git keeps a log of these only when it's told to, and doesn't print it whole when tags are in it.
+    for name in logs.out.lines() { if name == "ORIG_HEAD" || name.starts_with("refs/worktree/") || name.starts_with("refs/bisect/") || name.starts_with("refs/rewritten/") { return .None } }
     let names: Vec<str> = []
-    for text in [log.out, refs.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
+    for text in [log.out, refs.out, origin.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
     .Some(names)
 }
 
@@ -208,7 +237,10 @@ priv fn gather(folder: str, logs: bool, mut all: Set<str>) -> bool needs { std.s
         for e in entries {
             if e.kind is .Dir { left.push("$at/${e.name}"); continue }
             let .Some(text) = file_text("$at/${e.name}") else { return false }
-            if logs { for name in read_logged(text) { all.insert(name.clone()) } } else if is_commit_name(text.trim()) { all.insert(text.trim()) }
+            if logs { for name in read_logged(text) { all.insert(name.clone()) } }
+            else if is_commit_name(text.trim()) { all.insert(text.trim()) }
+            // One that stands for another ref names nothing itself.
+            else if !text.starts_with("ref: ") { return false }
         }
     }
     true

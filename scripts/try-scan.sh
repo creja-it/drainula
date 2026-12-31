@@ -42,7 +42,7 @@ lonely() { echo "$RANDOM" > "$1/b.txt"; git -C "$1" add b.txt; git -C "$1" commi
 for n in pushed unpushed locked merging rebasing bisecting generated lockfile tracked-build changed new-file \
   env-new env-differs env-same env-only env-link env-in-modules private-key nested-clone fresh fresh-index busy t3-used \
   a-routine-7 kept-by-link broken-head copied t3-asking \
-  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build cloned cloned-4; do wt "$n"; done
+  assumed skipped hidden-same sparse hidden-mode many-reasons amended left-one left-look private-ref pipe outer mounted new-in-build cloned cloned-4 private-tag private-blob; do wt "$n"; done
 wt "con spazi è" "feature/perché"
 wt "busy è" busy-e
 # Git's own folder for it ends with a space too, as older gits call it.
@@ -64,6 +64,9 @@ aside "$W/left-one" left-one; aside "$W/left-look" left-look
 git -C "$DEV/api" worktree add -q --detach "$W/left-detached" origin/main 2>/dev/null
 lonely "$W/left-detached"; git -C "$W/left-detached" tag kept-by-a-tag; git -C "$W/left-detached" reset -q --hard origin/main; lonely "$W/left-detached"; git -C "$W/left-detached" reset -q --hard origin/main
 git -C "$W/private-ref" update-ref refs/worktree/mine "$(git -C "$W/private-ref" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$W/private-tag" tag -a -m x passing "$(git -C "$W/private-tag" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$W/private-tag" update-ref refs/worktree/mine "$(git -C "$W/private-tag" rev-parse passing)"; git -C "$W/private-tag" tag -d passing >/dev/null
+git -C "$W/private-blob" update-ref refs/worktree/mine "$(echo mine | git -C "$W/private-blob" hash-object -w --stdin)"
 # This one is still in the log of its branch, which stays.
 lonely "$W/amended"; git -C "$W/amended" commit -q --amend -m mended; git -C "$W/amended" push -q origin amended
 for n in merging rebasing; do echo mine > "$W/$n/a.txt"; git -C "$W/$n" commit -qam mine; git -C "$W/$n" push -q origin "$n"; done
@@ -131,8 +134,12 @@ git init -q --separate-git-dir "$DEV/apart.git" "$DEV/apart"; git -C "$DEV/apart
 # A repository that keeps its refs in tables: the files in git's folder say nothing.
 git init -q --ref-format=reftable "$DEV/tables"; cd "$DEV/tables"; echo a > a.txt; git add a.txt; git commit -qm one; git checkout -q --detach
 git worktree add -q "$DEV/tables-trees/on-main" main 2>/dev/null
-for n in in-main picking moved-on; do git worktree add -q "$DEV/tables-trees/$n" -b "$n" main 2>/dev/null; done
+for n in in-main picking moved-on before tagged logged; do git worktree add -q "$DEV/tables-trees/$n" -b "$n" main 2>/dev/null; done
 git worktree add -q "$DEV/tables-trees/left" --detach main 2>/dev/null; lonely "$DEV/tables-trees/left"; git -C "$DEV/tables-trees/left" checkout -q --detach main
+git -C "$DEV/tables-trees/before" update-ref ORIG_HEAD "$(git -C "$DEV/tables-trees/before" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$DEV/tables-trees/tagged" tag -a -m x passing "$(git -C "$DEV/tables-trees/tagged" commit-tree -m aside "HEAD^{tree}" -p HEAD)"
+git -C "$DEV/tables-trees/tagged" update-ref refs/worktree/mine "$(git -C "$DEV/tables-trees/tagged" rev-parse passing)"; git -C "$DEV/tables-trees/tagged" tag -d passing >/dev/null
+git -C "$DEV/tables-trees/logged" -c core.logAllRefUpdates=always update-ref refs/worktree/mine HEAD
 lonely "$DEV/tables-trees/moved-on"; git -C "$DEV/tables-trees/picking" cherry-pick main >/dev/null 2>&1 || true
 
 # ---- build folders ------------------------------------------------------------------------------
@@ -320,7 +327,7 @@ trees = {
     "locked": ("stays", "locked"), "on-main": ("stays", "main branch"), "merging": ("stays", "A merge"), "rebasing": ("stays", "A rebase"), "bisecting": ("stays", "A bisect"),
     "changed": ("stays", "1 file has"), "new-file": ("stays", "1 file has"), "env-new": ("stays", "1 file has"), "tracked-build": ("stays", "1 file has"), "cloned": ("stays", "submodules"), "cloned-4": ("stays", "submodules"), "new-in-build": ("stays", "1 file has"),
     "lockfile": ("look", "lockfiles"), "env-differs": ("look", ".env"), "env-only": ("look", ".env.local"), "private-key": ("look", "private/deep/a.pem"), "nested-clone": ("look", "clones/x"), "pipe": ("look", "ignores private/.env"), "outer": ("stays", "worktree is inside it: " + W + "outer/node_modules/inner"), "outer/node_modules/inner": ("stays", "locked"), "mounted": ("stays", "disk is mounted inside it: " + W + "mounted/node_modules/disk"),
-    "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"),
+    "left-one": ("goes", "on the remote, but 2 commits it left behind are nowhere else"), "left-detached": ("goes", "but 1 commit it left behind is"), "private-ref": ("goes", "but 1 commit it left behind is"), "private-tag": ("goes", "but 1 commit it left behind is"), "private-blob": ("stays", "left commits behind"),
     "amended": ("goes", "Every commit is on the remote"), "left-look": ("look", "lockfiles changed: pubspec.lock; 2 commits it left behind are"),
     "many-reasons": ("look", REASONS), "assumed": ("look", "a.txt"), "skipped": ("look", "lib/a.g.dart"), "hidden-mode": ("look", "a.txt"), "hidden-same": ("goes", ""), "sparse": ("goes", ""),
     "fresh": ("stays", "Touched"), "fresh-index": ("stays", "Touched"), "orphan": ("look", "gone"), "orphan-fresh": ("stays", "Touched"),
@@ -334,11 +341,12 @@ for path, verdict, why in [
     ("bare/subs", "stays", "file"), ("bare/subs/worktrees/lib", None, ""), ("apart/worktrees/lib", None, ""), ("apart", None, ""),
     ("tables-trees/on-main", "stays", "main branch"), ("tables-trees/in-main", "goes", "in main"), ("tables-trees/moved-on", "stays", "1 commit is"),
     ("tables-trees/picking", "stays", "A cherry-pick"), ("tables-trees/left", "goes", "but 1 commit it left behind is"),
+    ("tables-trees/before", "goes", "but 1 commit it left behind is"), ("tables-trees/tagged", "goes", "but 1 commit it left behind is"), ("tables-trees/logged", "stays", "left commits behind"),
     ("app-outer/build/wt", "stays", ""), ("disk/in-main", "goes", "in main"),
     ("api", None, ""), ("super", None, ""), ("super/libs/sub", None, ""), ("super-trees/with-sub/libs/sub", None, ""), ("bare", None, ""), ("modules/solo", None, ""),
 ]: expect(f, "worktree:" + D + path, verdict, why)
 expect(f, "worktree:" + T + "/side", "stays", "Touched")
-check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 14, "whole: no other worktree")
+check(len([i for i in f if i.startswith("worktree:")]) == len(trees) + 17, "whole: no other worktree")
 check(f["worktree:" + W + "con spazi è"]["name"] == "api / feature/perché", "whole: the name says repository and branch")
 check(f["worktree:" + D + "tables-trees/in-main"]["name"] == "tables / in-main", "whole: the branch is in the tables")
 

@@ -6,6 +6,8 @@ namespace drainula
 pub struct Around {
     pub home: str
     pub env: Vec<str>
+    /// The git to start, as `find_git` said.
+    pub git: str = "git"
     /// Where disks that aren't of this Mac are mounted, as `Disk.far_folders` said at the start.
     pub far: Vec<str>
     pub config: Config
@@ -159,6 +161,9 @@ pub fn t3_folders(env: Vec<str>, home: str) -> Option<Vec<str>> needs { std.sys.
 priv fn ask_t3(env: Vec<str>, address: str) -> Answer needs { std.sys.Process } {
     ask(env, "/", "/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-bail", "-json", "-cmd", ".timeout 3000", address.clone(), T3_QUERY], 20)
 }
+
+/// Asks git, which works in `folder`.
+pub fn Around.ask_git(a: Around, folder: str, args: [str], seconds: u64) -> Answer needs { std.sys.Process } { ask_this_git(a.git, a.env, folder, args, seconds) }
 
 /// Where the folder or the file at `path` really is, as the disk spells it.
 pub fn real_path_of(a: Around, path: str) -> str needs { std.sys.Process, std.sys.Fs, Disk } { find_path(a.env, a.far, path) ?? path.clone() }

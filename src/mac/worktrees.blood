@@ -54,7 +54,7 @@ priv fn ask_repository(a: Around, common: str) -> Trees needs { std.sys.Process,
     if is_there(common) is .Some(yes) && !yes { return t }
     // Git keeps a folder here for each worktree but the main checkout: without any, there's nothing to ask.
     if is_there("$common/worktrees") is .Some(yes) && !yes { return t }
-    let g = ask_git(a.env, common, ["worktree", "list", "--porcelain", "-z"], 20)
+    let g = a.ask_git(common, ["worktree", "list", "--porcelain", "-z"], 20)
     if !g.ok {
         t.failed = repository_name(common)
         return t
@@ -76,7 +76,7 @@ priv fn ask_pasts(a: Around, common: str, heads: Vec<(str, str)>) -> Option<Vec<
     for word in LOG { args.push(word.clone()) }
     for (_, head) in heads { args.push(head.clone()); names.push(head.clone()) }
     for word in ALL_BUT_REMOTES { args.push(word.clone()) }
-    let log = ask_git(a.env, common, args, 30)
+    let log = a.ask_git(common, args, 30)
     if log.ok { read_pasts(log.out, names) } else { .None }
 }
 
@@ -120,7 +120,7 @@ priv fn ask_behind(a: Around, common: str, folders: Vec<(str, str)>) -> Map<str,
         for word in LEFT { args.push(word.clone()) }
         for name in left.slice(from * AT_ONCE, std.num.min((from + 1) * AT_ONCE, left.len())) { args.push(name.clone()) }
         for word in ALL_SHARED { args.push(word.clone()) }
-        let log = ask_git(a.env, common, args, 60)
+        let log = a.ask_git(common, args, 60)
         if !log.ok { return all }
         text.push(log.out)
     }
@@ -151,8 +151,8 @@ priv fn named_in(a: Around, common: str, dir: str) -> Option<Vec<str>> needs { s
 
 /// The same for a repository that keeps its refs and logs in tables, which only git can read.
 priv fn named_in_tables(a: Around, dir: str) -> Option<Vec<str>> needs { std.sys.Process } {
-    let log = ask_git(a.env, dir, ["log", "--walk-reflogs", "--format=%H", "HEAD"], 30)
-    let refs = ask_git(a.env, dir, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"], 30)
+    let log = a.ask_git(dir, ["log", "--walk-reflogs", "--format=%H", "HEAD"], 30)
+    let refs = a.ask_git(dir, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"], 30)
     if !log.ok || !refs.ok { return .None }
     let names: Vec<str> = []
     for text in [log.out, refs.out] { for line in text.lines() { if is_commit_name(line) && !names.contains(line) { names.push(line.clone()) } } }
@@ -226,7 +226,7 @@ pub fn worktree_facts(a: Around, path: str, known: Option<Heard>) -> Option<Work
     for (file, what) in HALFWAY { if !(is_there("$dir/$file") is .Some(yes) && !yes) { o.halfway = what.clone() } }
     if !gone && o.halfway.is_empty() && is_reftable(text_of("$dir/HEAD")) {
         // Two of those files are in the tables too.
-        for (file, what) in HALFWAY { if file.ends_with("_HEAD") && ask_git(a.env, path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
+        for (file, what) in HALFWAY { if file.ends_with("_HEAD") && a.ask_git(path, ["rev-parse", "--verify", "--quiet", file.clone()], 20).ok { o.halfway = what.clone() } }
     }
     let inside: Option<Inside> = if stays_outside(o) is .Some(_) || o.repository_gone { .None } else { .Some(ask_inside(a, path, dir, common, known ?? Heard {})) }
     let name = "${repository_name(common)} / ${if branch.is_empty() { last_name(path) } else { branch }}"
@@ -240,7 +240,7 @@ pub fn branch_of(a: Around, path: str, dir: str) -> Option<str> needs { std.sys.
     if head.trim().is_empty() { return .None }
     if !is_reftable(head) { return .Some(read_branch(head)) }
     // On no branch it answers `HEAD`. `symbolic-ref` would only fail, as when it doesn't work.
-    let g = ask_git(a.env, path, ["rev-parse", "--symbolic-full-name", "HEAD"], 20)
+    let g = a.ask_git(path, ["rev-parse", "--symbolic-full-name", "HEAD"], 20)
     let name = g.out.trim()
     if g.ok && name == "HEAD" { return .Some("") }
     if g.ok && name.starts_with("refs/heads/") { .Some(name[11..].clone()) } else { .None }
@@ -277,7 +277,7 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) ->
     g.unpushed = past.unpushed
     g.merged = past.merged.clone()
     if g.unpushed is .Some(n) && n > 0 && g.merged.is_empty() { return g }
-    let status = ask_git(a.env, path, ["status", "--porcelain", "-z", "--no-renames", "-uall", "--ignored=matching"], 60)
+    let status = a.ask_git(path, ["status", "--porcelain", "-z", "--no-renames", "-uall", "--ignored=matching"], 60)
     if !status.ok { return g }
     let c = read_status(status.out)
     if c.theirs == 0 {
@@ -293,18 +293,18 @@ priv fn ask_inside(a: Around, path: str, dir: str, common: str, known: Heard) ->
 /// Where the commits of one worktree are.
 priv fn ask_past(a: Around, path: str) -> Past needs { std.sys.Process } {
     let past = Past { unpushed: .None }
-    let count = ask_git(a.env, path, ["rev-list", "--count", "HEAD", "--not", "--remotes"], 30)
+    let count = a.ask_git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes"], 30)
     if count.ok { past.unpushed = number(count.out.trim()) }
     if past.unpushed is .Some(n) && n > 0 {
         let args: Vec<str> = ["for-each-ref", "--format=%(refname)", "--contains=HEAD"]
         for r in MAIN_BRANCHES { args.push(r.clone()) }
-        let refs = ask_git(a.env, path, args, 30)
+        let refs = a.ask_git(path, args, 30)
         if refs.ok { past.merged = main_among(refs.out) }
         if past.merged.is_empty() {
             // Those already in a main branch aren't only here.
             let own: Vec<str> = ["rev-list", "--count", "HEAD", "--not", "--remotes"]
             for word in ALL_BUT_REMOTES { if word.starts_with("--branches=") { own.push(word.clone()) } }
-            let k = ask_git(a.env, path, own, 30)
+            let k = a.ask_git(path, own, 30)
             if k.ok && number(k.out.trim()) is .Some(some) && some > 0 { past.unpushed = .Some(some) }
         }
     }
@@ -326,7 +326,7 @@ priv const NAMED: u64 = 200
 /// The files git was told not to look at (`assume-unchanged`, `skip-worktree`) that are on disk and
 /// aren't as git knows them. In a sparse checkout they aren't on disk, and nothing is lost with them.
 priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs } {
-    let list = ask_git(a.env, path, ["ls-files", "-v", "-s", "-z"], 30)
+    let list = a.ask_git(path, ["ls-files", "-v", "-s", "-z"], 30)
     if !list.ok { return .None }
     let .Some(all) = read_hidden(list.out) else { return .None }
     let changed: Vec<str> = []
@@ -346,7 +346,7 @@ priv fn hidden_changes(a: Around, path: str) -> Option<Vec<str>> needs { std.sys
         let some = left.slice(at, std.num.min(at + NAMED, left.len()))
         let args: Vec<str> = ["hash-object", "--"]
         for h in some { args.push(h.path.clone()) }
-        let g = ask_git(a.env, path, args, 60)
+        let g = a.ask_git(path, args, 60)
         let hashes = g.out.lines()
         if !g.ok || hashes.len() != some.len() { return .None }
         for i in 0..some.len() { if hashes[i] != some[i].hash { changed.push(some[i].path.clone()) } }

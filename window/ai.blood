@@ -91,8 +91,6 @@ pub const EXAMPLES: [str; 3] = [
     "Keep my Storybook servers and the Hugging Face models."
 ]
 
-pub const YOU_CHOOSE: str = "You choose"
-
 /// In seconds. Most answers take less than half a minute.
 pub const PATIENCE: u64 = 120
 
@@ -100,7 +98,11 @@ pub fn Ai.agent(a: Ai) -> Option<AgentKind> { if a.chosen < a.agents.len() { .So
 pub fn Ai.other(a: Ai) -> Option<u64> { if a.agents.len() == 2 { .Some(1 - a.chosen) } else { .None } }
 pub fn Ai.agent_title(a: Ai) -> str { if a.agent() is .Some(k) { k.title() } else { "Your AI" } }
 pub fn Ai.thinking(a: Ai) -> bool { a.step is .Thinking }
-pub fn Ai.ticked(a: Ai) -> u64 { [0u64 for r in a.rows if r.on].len() }
+pub fn Ai.ticked(a: Ai) -> u64 {
+    let n: u64 = 0
+    for r in a.rows { if r.on { n += 1 } }
+    n
+}
 
 pub fn Ai.found(mut a: Ai, move agents: Vec<Agent>) {
     let was = a.agent()
@@ -197,7 +199,7 @@ pub fn State.ai_answered(mut s: State, code: i64, text: str, said: str) {
 /// Only for what a program said of itself, never for the words of an answer.
 pub fn trouble_in(said: str) -> Trouble {
     let low = std.text.ascii_lower_str(said)
-    for sign in ["not logged in", "/login", "log in", "login", "sign in", "unauthorized", "401", "authenticat", "api key", "token has expired"] { if low.contains(sign) { return .SignedOut } }
+    for sign in ["not logged in", "log in", "login", "sign in", "unauthorized", "401", "authenticat", "api key", "token has expired"] { if low.contains(sign) { return .SignedOut } }
     for sign in ["limit", "quota", "429", "credit", "billing"] { if low.contains(sign) { return .NoQuota } }
     .Stopped
 }
@@ -301,8 +303,7 @@ pub fn edit_words(key: str, op: drainula.Op, value: str, was: u64, home: str) ->
 
 /// What was left out, said like the rest. A wait that doesn't fit has no sentence of its own, nor has what isn't a setting.
 pub fn left_words(l: drainula.LeftOut, home: str) -> str {
-    let lists = ["look.folders", "keep.folders", "keep.programs", "keep.caches"]
-    if l.edit is .Some(e) && lists.find_index({ k => k == e.key }) is .Some(_) && e.values.len() == 1 { return edit_words(e.key, e.op, e.values[0], 0, home) }
+    if l.edit is .Some(e) && drainula.is_one_of(e.key, KEYS) && !is_wait(e.key) && e.values.len() == 1 { return edit_words(e.key, e.op, e.values[0], 0, home) }
     short(at_home(l.what, home), 100)
 }
 
@@ -310,7 +311,7 @@ pub fn left_words(l: drainula.LeftOut, home: str) -> str {
 pub fn left_why(l: drainula.LeftOut) -> str { std.text.split(l.why, "; there are ")[0].clone() }
 
 /// What an edit that loosens stops protecting.
-pub fn loose_words(key: str, value: str, was: u64, home: str) -> str {
+pub fn loose_words(key: str, value: str, home: str) -> str {
     let v = short(at_home(value, home), 60)
     let n = std.num.parse_i64(value) ?? 0
     match key {
@@ -323,10 +324,16 @@ pub fn loose_words(key: str, value: str, was: u64, home: str) -> str {
 }
 
 /// What changed, a line for each thing, and whether it came in or went out.
-pub fn moved_words(m: Moved, home: str) -> Vec<str> {
-    if is_wait(m.key) { return [edit_words(m.key, .Set, m.came[0], std.num.parse_u64(m.went[0]) ?? 0, home) for _ in 0..std.num.min(std.num.min(m.came.len(), m.went.len()), 1)] }
-    let all = [edit_words(m.key, .Add, x, 0, home) for x in m.came]
-    for x in m.went { all.push(edit_words(m.key, .Remove, x, 0, home)) }
+pub fn moved_words(moved: Vec<Moved>, home: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for m in moved {
+        if is_wait(m.key) {
+            if !m.came.is_empty() && !m.went.is_empty() { all.push(edit_words(m.key, .Set, m.came[0], std.num.parse_u64(m.went[0]) ?? 0, home)) }
+            continue
+        }
+        for x in m.came { all.push(edit_words(m.key, .Add, x, 0, home)) }
+        for x in m.went { all.push(edit_words(m.key, .Remove, x, 0, home)) }
+    }
     all
 }
 

@@ -99,8 +99,8 @@ priv fn tell(s: State, mut v: ui.View<Msg>) {
     words(mut v, "sent", sent_words(s), 12.0, DIM)
     v.col("room", ui.Box { h: .Fixed { pt: ROOM } }) { mut v =>
         if s.ai.words.is_empty() {
+            let bare = v.style(ui.Style { hover_bg: .Some(RAISED), pressed_bg: .Some(LINE), ..bare() })
             for i in 0..EXAMPLES.len() {
-                let bare = v.style(ui.Style { hover_bg: .Some(RAISED), pressed_bg: .Some(LINE), ..bare() })
                 v.row("example$i", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, style: bare, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     v.on_click(.Ai(.Say(EXAMPLES[i].clone())))
                     words(mut v, "text", "“${EXAMPLES[i]}”", 12.5, DIM)
@@ -147,7 +147,8 @@ priv fn asked(s: State, question: str, options: Vec<str>, mut v: ui.View<Msg>) {
     v.describe_live_polite()
     for i in 0..options.len() { button(mut v, "option$i", short(options[i], 80), .Plain, .Ai(.Reply(options[i].clone()))) }
     way_out(mut v) { mut v =>
-        button(mut v, "any", "You choose", .Plain, .Ai(.Reply(YOU_CHOOSE.clone())))
+        let any = "You choose"
+        button(mut v, "any", any, .Plain, .Ai(.Reply(any.clone())))
         button(mut v, "back", "Change what I wrote", .Plain, .Ai(.Back))
     }
 }
@@ -223,7 +224,7 @@ priv fn offer_row(s: State, i: u64, mut v: ui.View<Msg>) {
         tick(mut v, r.on, i)
         v.col("what", ui.Box { gap: 4.0 }) { mut v =>
             words(mut v, "title", title, 13.5, if r.on { BONE } else { DIM })
-            if r.offer.loosens { words(mut v, "loose", loose_words(e.key, value, r.offer.was, s.home), 12.0, EMBER) }
+            if r.offer.loosens { words(mut v, "loose", loose_words(e.key, value, s.home), 12.0, EMBER) }
             if !r.offer.why.is_empty() { words(mut v, "why", short(r.offer.why, 240), 12.0, DIM) }
         }
     }
@@ -238,8 +239,7 @@ priv fn not_saved(s: State, why: str, mut v: ui.View<Msg>) {
 }
 
 priv fn saved(s: State, mut v: ui.View<Msg>) {
-    let lines: Vec<str> = []
-    for m in s.ai.moved { for one in moved_words(m, s.home) { lines.push(one.clone()) } }
+    let lines = moved_words(s.ai.moved, s.home)
     stamped(mut v, "SAVED", if lines.is_empty() { "The settings were so already." } else { "From now on:" }, "")
     for i in 0..lines.len() {
         v.row("line$i", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>

@@ -21,7 +21,7 @@ priv fn answered(edits: str) -> State {
 priv const ACME: str = "{\"key\":\"keep.folders\",\"op\":\"add\",\"value\":\"*acme*\",\"why\":\"w\"}"
 priv const HOUR: str = "{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"60\",\"why\":\"w\"}"
 
-priv fn read_as(mut s: State, known: str) { let _ = s.next_errand(); s.errand_ended(0, known, "") }
+priv fn read_as(mut s: State, known: str) { let _ = answer(mut s, 0, known, "") }
 priv fn kept_now(folders: str, minutes: u64) -> str {
     "{\"ok\":true,\"settings\":[{\"key\":\"look.folders\",\"value\":[\"/Users/sam/Developer\"]},{\"key\":\"keep.folders\",\"value\":[$folders]},{\"key\":\"keep.programs\",\"value\":[]},{\"key\":\"keep.caches\",\"value\":[\"npm\"]},{\"key\":\"wait.worktree_minutes\",\"value\":$minutes},{\"key\":\"wait.program_hours\",\"value\":6}]}"
 }
@@ -97,12 +97,9 @@ test "what was saved is told as it was saved, and undone exactly" {
     let s = answered(ACME)
     s.ai_change(.Accept)
     read_as(mut s, kept_now("\"*-routine-*\"", 120))
-    let _ = s.next_errand()
-    s.errand_ended(0, CHANGED, "")
+    let _ = answer(mut s, 0, CHANGED, "")
     assert s.ai.step is .Saved && s.stale
-    let lines: Vec<str> = []
-    for m in s.ai.moved { for x in moved_words(m, "") { lines.push(x.clone()) } }
-    assert lines == ["Always keep folders like *acme*", "Stop keeping the folder old", "Leave worktrees alone for 1 hour, not 2 hours"]
+    assert moved_words(s.ai.moved, "") == ["Always keep folders like *acme*", "Stop keeping the folder old", "Leave worktrees alone for 1 hour, not 2 hours"]
     read_as(mut s, kept_now("\"*-routine-*\"", 120))
     s.ai_change(.Undo)
     let _ = s.next_errand()
@@ -111,8 +108,7 @@ test "what was saved is told as it was saved, and undone exactly" {
     assert s.ai.step is .Saved && s.ai.stuck == "can't write /c"
     s.errands = []
     s.ai_change(.Undo)
-    let _ = s.next_errand()
-    s.errand_ended(0, "{\"ok\":true,\"changes\":[]}", "")
+    let _ = answer(mut s, 0, "{\"ok\":true,\"changes\":[]}", "")
     assert s.ai.step is .Undone
     s.ai_change(.Finish)
     assert s.ai.step is .Tell && s.ai.words.is_empty() && s.ai.agents.len() == 2
@@ -122,15 +118,13 @@ test "what couldn't be saved is still there to be tried again" {
     let s = answered(ACME)
     s.ai_change(.Accept)
     read_as(mut s, kept_now("\"*-routine-*\"", 120))
-    let _ = s.next_errand()
-    s.errand_ended(1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
+    let _ = answer(mut s, 1, "{\"ok\":false,\"error\":\"can't write /c\"}", "")
     assert s.ai.step == AiStep.NotSaved { why: "can't write /c" }
     s.errands = []
     s.ai_change(.Accept)
     assert s.ai.step is .Checking && s.errands.len() == 1
     // The settings themselves can't be read now.
-    let _ = s.next_errand()
-    s.errand_ended(1, "", "no")
+    let _ = answer(mut s, 1, "", "no")
     assert s.ai.step is .NotSaved { .. }
 }
 
@@ -203,8 +197,7 @@ test "every step can be drawn, and the keyboard finds its first control" {
     for s in steps() {
         for (width, height) in [(760.0f32, 560.0f32), (860.0, 640.0)] {
             let w = ui.Scene.open<Msg>(1024, width, height)
-            let sh = ui.FakeShell {}
-            for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+            for _ in 0..2 { show(mut w, s) }
             assert w.rect_of(s.ai.first_control()) is .Some(at) && at.w > 0.0
         }
     }
@@ -213,13 +206,9 @@ test "every step can be drawn, and the keyboard finds its first control" {
 test "a row is switched by pressing it, and with none on nothing can be accepted" {
     let s = answered(ACME)
     let w = ui.Scene.open<Msg>(1024, 860.0, 640.0)
-    let sh = ui.FakeShell {}
-    let row = s.ai.first_control()
-    let accept = ui.key("root").child("page").child("setup").child("rows").child("ai").child("review").child("answers").child("accept").child("press")
-    for id in [row, accept] {
-        for _ in 0..2 { w.invalidate(); let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
-        w.input_with(mut s, .Activate { id }, draw) { mut s, move m, move c => s.change(m); move c }
-    }
+    let accept = answer_id(s.ai, "accept")
+    press(mut w, mut s, s.ai.first_control())
+    press(mut w, mut s, accept)
     assert !s.ai.rows[0].on && s.ai.step is .Review && s.errands.is_empty()
     assert hint_for(s, accept) == "Every change is switched off."
 }

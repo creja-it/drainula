@@ -46,10 +46,6 @@ pub fn find_agents(home: str, path: str) -> Vec<Agent> needs { std.sys.Fs } {
     found
 }
 
-pub fn ask_agent(a: Agent, desk: str, number: u64, request: str) -> Option<Job> needs { std.sys.Fs, std.sys.Process } {
-    start("/bin/sh", desk, number, ["-c", ASK, "sh", "$desk/$number", a.kind.program(), a.path.clone(), drainula.AI_INSTRUCTIONS, drainula.AI_SCHEMA.trim()], request)
-}
-
 /// The talk that is out, and what it has written so far.
 pub struct Talk { job: Job, text: str = "" }
 
@@ -63,7 +59,9 @@ pub fn tend(mut s: State, mut talk: Option<Talk>, desk: str, mut count: u64) nee
     if out is .Some(t) && (request is .Some(_) || !s.ai.thinking()) { hang_up(t); out = .None }
     if request is .Some(text) && s.ai.thinking() {
         count += 1
-        if ask_agent(s.ai.agents[s.ai.chosen], desk, count, text) is .Some(job) { talk = .Some(Talk { job }) }
+        let a = s.ai.agents[s.ai.chosen]
+        let args: Vec<str> = ["-c", ASK, "sh", "$desk/$count", a.kind.program(), a.path.clone(), drainula.AI_INSTRUCTIONS, drainula.AI_SCHEMA.trim()]
+        if start("/bin/sh", desk, count, args, text) is .Some(job) { talk = .Some(Talk { job }) }
         else { s.ai_answered(CANT_RUN, "", "It couldn't be started.") }
         return
     }

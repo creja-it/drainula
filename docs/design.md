@@ -80,7 +80,7 @@ Exactly these folders, never the ones around them: some hold passwords, sign-ins
 | Name | Folder | Verdict |
 |---|---|---|
 | `derived-data` | `~/Library/Developer/Xcode/DerivedData` | `goes` |
-| `gradle` | `~/.gradle/caches`, `~/.gradle/wrapper/dists` | `goes` |
+| `gradle` | `~/.gradle/caches` | `goes` |
 | `coredevice` | `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas` | `goes` |
 | `dart-server` | `~/.dartServer` | `goes` |
 | `npm` | `~/.npm/_cacache` (not `_npx`: MCP servers run from there) | `goes` |
@@ -103,6 +103,27 @@ Those inside a worktree aren't finds: they go with it, and would be counted twic
 `stays` when: `keep.caches` has its name; the app that owns it is open; a program runs from inside it or works in its project; a build is running and builds use it. If `lsof` failed, `look`.
 A cache that is a symlink (moved to another disk) is followed for its size, and emptied without removing the link; `stays` when it leads to the home, the root of a disk, or a folder that holds one of `look.folders`.
 Sizes come from `du -skHx` (the link itself is followed, those inside aren't, and it doesn't leave the disk) with a time limit. One that couldn't be measured says so. When only a part could be read, `bytes` is that part and `why` says it's more.
+
+### Versions of tools
+
+After an update the old version of a tool stays. Each one installed is a find, `cache:NAME:PATH`, judged by who asks for it:
+
+| Name | Folder | Who asks | Unused |
+|---|---|---|---|
+| `blood-versions` | `~/.blood/toolchains/v*` | `toolchain` in `workspace.blood` and `package.blood`; `~/.blood/default` | `look` |
+| `gradle-versions` | `~/.gradle/wrapper/dists/gradle-*` | `distributionUrl` in `gradle/wrapper/gradle-wrapper.properties` | `goes` |
+| `flutter-versions` | `~/fvm/versions/*` | `.fvmrc`, `.fvm/fvm_config.json`; `~/fvm/default` | `look` |
+| `node-versions` | the versions of nvm and fnm | `.nvmrc`, `.node-version`, `engines.node` and `volta.node` in `package.json`; the default of nvm and of fnm | `look` |
+| `python-versions` | the versions of uv and pyenv | `.python-version`, `requires-python`, the `home` of `.venv` and `venv`; the tools of uv, the commands in `~/.local/bin`, the `version` of pyenv | `look` |
+| `rust-versions` | `~/.rustup/toolchains/*` | `rust-toolchain`, `rust-toolchain.toml`; the default and the overrides of rustup | `goes`, `look` if rustup is set not to download |
+| `ndk-versions` | `~/Library/Android/sdk/ndk/*` | `ndkVersion` in the Gradle files | `look` |
+
+`goes` is only for a tool that downloads a missing version by itself, without asking. Blood asks first, and refuses where nobody can answer. uv downloads a Python again, but not the environments built on it.
+The projects are those in `look.folders` and in the folders of the agents, with every worktree, also those that could go. The walk that looks for repositories collects these files too, so it has the same limit: five levels deep. A pin in the home folder counts as well.
+`stays` when: `keep.caches` has its name; a project asks for it; it's the default, or the newest; a program runs from it; another tool is built on it. A range or an alias protects every version that satisfies it.
+A request that can't be understood, a file or a folder that couldn't be read, or a walk cut short may be about any version: those of that tool nothing else keeps are `look`, and `why` says it.
+Links are never finds: they are other names of a version. A Node says how many global npm packages go with it.
+`clean` walks again for each version: a project may have begun to ask for it after the scan.
 
 ## Configuration
 

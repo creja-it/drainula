@@ -164,6 +164,11 @@ test "verdicts on programs" {
     assert judge_program(.Mcp, ProgramFacts { building: true, studio_open: true, ..old }).verdict == .Goes
 }
 
+test "a complaint isn't an answer about connections" {
+    assert is_all_fields("") && is_all_fields("p7\nf3\nn127.0.0.1:80->127.0.0.1:5123\n")
+    assert !is_all_fields("broken\n") && !is_all_fields("p7\nlsof: can't read\n")
+}
+
 test "a kept word is looked for in any case" { assert keeps_program(["Playwright"], "node x/playwright") && !keeps_program([], "x") }
 
 test "simulators" {

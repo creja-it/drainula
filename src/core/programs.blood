@@ -184,6 +184,13 @@ pub fn read_connections(text: str) -> Vec<Connection> {
     all
 }
 
+/// Whether every line is one of the fields that were asked, `p`, `f` and `n`. Anything else is somebody
+/// complaining, `lsof` or whoever couldn't start it.
+pub fn is_all_fields(text: str) -> bool {
+    for line in text.lines() { if !line.is_empty() && !(line.starts_with("p") || line.starts_with("f") || line.starts_with("n")) { return false } }
+    true
+}
+
 /// Whether one of `family` talks with a program that isn't in it, on this Mac or elsewhere.
 pub fn talks_outside(all: Vec<Connection>, family: Set<u64>) -> bool {
     for c in all {

@@ -79,7 +79,7 @@ pub fn ask_running(a: Around) -> Running needs { std.sys.Process, std.tasks.Task
     r.folders = read_folders(ask_lsof_whole(a.env, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fpfn"], 30) ?? "")
     // With nothing to tell it prints nothing and fails, without a complaint: so it's only believed
     // when it has just shown that it works.
-    if r.folders.len() > 0 && !connections.contains("lsof:") { r.talks = .Some(read_connections(connections)) }
+    if r.folders.len() > 0 && is_all_fields(connections) { r.talks = .Some(read_connections(connections)) }
     r
 }
 

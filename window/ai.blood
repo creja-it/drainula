@@ -289,7 +289,7 @@ pub fn State.ai_settings_read(mut s: State, well: bool) {
 
 priv fn State.take_back(mut s: State) {
     let .Some(known) = s.settings else { return }
-    if s.errands.find_index({ e => e is .Apply { .. } }) is .Some(_) { return }
+    if s.errands.any({ e => e is .Apply { .. } }) { return }
     let now = as_config(known)
     let edits = undoing(s.ai.moved, now)
     s.ai.aside = [aside_words(m.key, now.values(m.key)[0]) for m in s.ai.moved if chosen_since(m, now)]

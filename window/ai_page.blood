@@ -215,7 +215,7 @@ priv fn review(s: State, mut v: ui.View<Msg>) {
 /// Lines go to a new one at a space. What has a value too long for that is broken here, so that no end of it
 /// is out of sight.
 priv fn wrapped(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color) {
-    if text.split(" ").find_index({ word => word.len() > ROW_LETTERS }) is .None { words(mut v, key, text, size, color); return }
+    if !text.split(" ").any({ word => word.len() > ROW_LETTERS }) { words(mut v, key, text, size, color); return }
     let lines = broken(text, ROW_LETTERS)
     v.col(key, ui.Box { gap: 1.0 }) { mut v => for i in 0..lines.len() { v.row_ix(i, ui.Box {}) { mut v => words(mut v, "line", lines[i], size, color) } } }
 }

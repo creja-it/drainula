@@ -314,7 +314,7 @@ priv fn without_key(msg: str, key: str) -> str { if msg.starts_with("$key: ") { 
 pub fn write_changes(edits: Vec<Edit>, now: Config) -> str {
     let all: Vec<str> = []
     let seen: Vec<str> = []
-    for k in all_keys() { if edits.find_index({ e => e.key == k.name }) is .Some(_) { seen.push("\"${k.name}\":${shown_value(now, k.name, [])}") } }
+    for k in all_keys() { if edits.any({ e => e.key == k.name }) { seen.push("\"${k.name}\":${shown_value(now, k.name, [])}") } }
     for e in edits {
         let value = if e.values.len() == 1 { std.json.encode(e.values[0]) } else { std.json.encode(e.values) }
         all.push("{\"key\":${std.json.encode(e.key)},\"op\":\"${e.op.word()}\",\"value\":$value}")

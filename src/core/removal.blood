@@ -121,6 +121,12 @@ pub struct Record {
     pub kept_by: str
     /// Those that keep the commits the worktree had left behind and nothing else holds.
     pub aside: Vec<str> = []
+    /// Git's own folder for the worktree, and the path of the worktree as git has it there, which may
+    /// be spelled in another way than `place`.
+    pub entry: str = ""
+    pub listed: str = ""
+    /// The number its disk gave the worktree's folder, which it keeps wherever it's moved on that disk.
+    pub inode: u64 = 0
     /// Where it is in the Trash.
     pub trash: str
 }
@@ -165,6 +171,15 @@ pub fn read_history(text: str) -> History {
     }
     h.next += lost
     h
+}
+
+/// What git means when it doesn't want to remove a worktree, in what it `said`. Not its own words:
+/// they may hold names of files, and they suggest to force it.
+pub fn why_not_removed(said: str) -> str {
+    if said.contains("modified or untracked") { "it says that something in it isn't committed" }
+    else if said.contains("submodules") { "it says that it has submodules" }
+    else if said.contains("locked") { "it says that it's locked" }
+    else { "and didn't say why in a way that Drainula knows" }
 }
 
 /// The disk `path` is on when it isn't the Mac's own: `/Volumes/Name`, or "". When that folder isn't

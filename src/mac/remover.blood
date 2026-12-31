@@ -10,6 +10,8 @@ pub struct Ending {
     pub bytes: u64 = 0
     pub total: u64 = 0
     pub trash: str = ""
+    /// The references that kept its commits were taken away again: it's still there and names them.
+    pub refs_dropped: bool = false
 }
 
 priv fn failed(why: str) -> Ending { Ending { t: FAILED.clone(), why: why.clone() } }
@@ -158,6 +160,9 @@ pub struct Tree {
     pub spare: Vec<Spare> = []
     /// Commits only git's folder for it still names, but for those that come before others of them.
     pub behind: Vec<str> = []
+    /// Where it is as git has it, and which folder.
+    pub listed: str = ""
+    pub inode: u64 = 0
 }
 
 /// Settings on top of `ask_git`'s for what writes: nobody's hooks, large files left as pointers,
@@ -204,22 +209,34 @@ pub fn read_tree(a: Around, path: str) -> Result<Tree, str> needs { std.sys.Proc
     t.spare = spare.clone()
     let .Some(behind) = left_behind(a, path, dir) else { return .Err("Git couldn't say whether it left commits behind that are nowhere else") }
     t.behind = behind.tips.clone()
+    t.listed = worktree_of(dir)
+    let .Some(spot) = Disk.look_up(path) else { return .Err("It couldn't be looked into") }
+    t.inode = spot.inode
     .Ok(t)
 }
 
 priv const FAR_FROM_TRASH: str = "It's on another disk than the Trash: move it there by hand"
 
-/// Takes the lock git itself takes to move `HEAD`: as long as it's there nobody can commit or change
-/// branch in the worktree, and git removes it with the rest. `.None` when git holds it, or when one
-/// was left there by a program that was cut short.
-pub fn hold_still(t: Tree) -> Option<str> needs { std.sys.Fs } {
-    if t.orphan { return .Some("") }
+/// The lock git itself takes to move `HEAD`, or "" when there's no git to do it.
+pub fn lock_of(t: Tree) -> str needs { std.sys.Fs } {
+    if t.orphan { return "" }
     // Where refs are in tables, one lock is for all that is the worktree's own.
-    let lock = if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+    if is_reftable(text_of("${t.dir}/HEAD")) { "${t.dir}/reftable/tables.list.lock" } else { "${t.dir}/HEAD.lock" }
+}
+
+/// Why `lock` can't be taken, or "": git holds it, or a program that was cut short left it there.
+pub fn why_locked(lock: str) -> str needs { std.sys.Fs } {
+    if lock.is_empty() || is_there(lock) is .Some(yes) && !yes { "" } else { "Git is at work in it, or was cut short there and left $lock behind" }
+}
+
+/// Takes it: as long as it's there nobody can commit or change branch in the worktree, and git removes
+/// it with the rest.
+pub fn hold_still(lock: str) -> Option<str> needs { std.sys.Fs } {
+    if lock.is_empty() { return .Some("") }
     try {
         let fd = std.sys.Fs.open(lock, .CreateNew)?
         std.sys.Fs.close_quiet(move fd)
-        .Some(lock)
+        .Some(lock.clone())
     } catch { std.sys.IoError { .. } => .None }
 }
 
@@ -285,7 +302,7 @@ priv fn put_back(a: Around, l: Line, t: Tree) -> (u64, str) needs { std.sys.Proc
 pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> Ending needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Disk, std.os.Libc } {
     if !keep_commits(a, t, r) {
         drop_commits(a, t, r)
-        return failed("Git couldn't set its commits aside")
+        return Ending { refs_dropped: true, ..failed("Git couldn't set its commits aside") }
     }
     // Before anything in it changes: files put back over somebody's new commit would be their loss.
     let trouble = if is_at(a, l, t) { "" } else { MOVED }
@@ -311,11 +328,11 @@ pub fn remove_worktree(a: Around, l: Line, t: Tree, r: Record, size: u64) -> End
                 why: "${if answer.trouble.is_empty() { "Some files couldn't be removed" } else { answer.trouble }}. ${if known { "The rest" } else { "The rest, which git doesn't know any more," }} is where it was"
             }
         }
-        trouble = "Git didn't want to remove it: something changed in it just now"
+        trouble = "Git didn't want to remove it: ${why_not_removed(answer.complaint)}"
     }
     drop_commits(a, t, r)
-    if done == 0 { return failed(trouble) }
-    Ending { t: PARTLY.clone(), total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
+    if done == 0 { return Ending { refs_dropped: true, ..failed(trouble) } }
+    Ending { t: PARTLY.clone(), refs_dropped: true, total: size, why: "$trouble. It's still there, but ${count_text(done, "generated file or lockfile was", "generated files and lockfiles were")} put back as git has them" }
 }
 
 /// Moves a worktree without a repository to the Trash: git can't say what is lost with it.

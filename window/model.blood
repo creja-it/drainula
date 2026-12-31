@@ -169,6 +169,8 @@ pub struct State {
     clock: u64 = 0
     /// Pages to turn, down or up, as soon as the window can.
     turned: i64 = 0
+    /// A list that is on its way to where the keyboard sent it.
+    glide: Option<Glide> = .None
     /// How many times the liquid was stirred, and drops fell in it. Only the change is seen.
     stirs: u64 = 0
     drops: u64 = 0
@@ -214,6 +216,8 @@ pub enum Msg {
     Hinted
     /// Pages down, or up, in what is on screen.
     Turn(i64)
+    /// Time for the list that is on its way to go a little further.
+    Glide
     Beat
     Look
     StopLook
@@ -875,7 +879,7 @@ pub fn State.change(mut s: State, msg: Msg) {
                 if s.slides[i] is .Some(value) { s.errands.push(.Change { op: "set", key: WAITS[i].clone(), value: "$value" }) }
             }
         }
-        .Beat | .Look | .OpenFile | .Show(_) | .Step(_) => {}
+        .Beat | .Look | .OpenFile | .Show(_) | .Step(_) | .Glide => {}
     }
 }
 

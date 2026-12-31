@@ -35,6 +35,8 @@ pub fn main() -> u8 {
                 })
                 shell.on_change({ i => .Front(i.focused) })
                 if s.looking() || s.busy is .Some(_) { shell.every("beat", std.time.millis(BEAT_MS), .Beat) }
+                // Twice for each frame of most displays, so that none is without its step; only while a list is on its way.
+                if s.glide is .Some(_) { shell.every("glide", std.time.millis(8), .Glide) }
                 if s.hint.waits() { shell.every("hint", std.time.millis(HINT_MS), .Hinted) }
             },
             { _w, s, mut v => draw(s, mut v) },

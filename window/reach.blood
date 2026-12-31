@@ -27,6 +27,11 @@ pub fn scrolls(s: State) -> ui.Id {
     }
 }
 
+/// A list on its way: it left `from` at `start` for `to`, and was last put at `put`. In a window where nothing
+/// was moving the clock is an old one, so `start` is known only at the first frame.
+@derive(Copy, Eq, Show) pub struct Glide { list: ui.Id, from: f32, to: f32, put: f32, start: Option<u64> = .None }
+priv const GLIDE_NS: u64 = 160_000_000
+
 /// After every turn of the window. `last` is where the keyboard was: only when it moves something is
 /// scrolled, so that who scrolls away with a mouse isn't pulled back. True when it scrolled.
 pub fn follow(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id) -> bool {
@@ -35,28 +40,51 @@ pub fn follow(mut w: ui.Scene<Msg>, mut s: State, mut last: ui.Id) -> bool {
     let now = w.focused()
     let moved = now != last
     last = now
-    if pages == 0 && (!moved || !w.focus_visible()) { return false }
-    let .Some(range) = w.scroll_range_of(list) else { return false }
-    let .Some(view) = w.rect_of(list) else { return false }
-    let by: f32 = 0.0
-    if pages != 0 { by = pages.to_f32() * std.num.max(view.h - OVERLAP, OVERLAP) }
-    else {
-        let .Some(at) = w.rect_of(now) else { return false }
-        // In the header or in the foot: there's nothing to follow.
-        if at.y + at.h <= view.y || at.y >= view.y + view.h { return false }
-        let room = std.num.clamp((view.h - at.h) / 2.0, 0.0, AHEAD)
-        let above = at.y - room - view.y
-        let below = at.y + at.h + room - (view.y + view.h)
-        if above < 0.0 { by = above } else if below > 0.0 { by = below }
-    }
-    if by == 0.0 || !w.eph.scroll_by(list, by, range.most, w.now_ns) { return false }
+    let aimed = pages != 0 || moved && w.focus_visible()
+    if aimed { aim(w, mut s, list, now, pages) }
+    let .Some(g) = s.glide else { return false }
+    let at = w.eph.scroll_at(list, w.now_ns).x
+    let .Some(range) = w.scroll_range_of(list) else { s.glide = .None; return false }
+    // Another page, or a hand that scrolls: neither is to be fought with.
+    if g.list != list || std.f32.abs(at - g.put) > 1.0 { s.glide = .None; return false }
+    if g.start is .None && !aimed { g.start = .Some(w.now_ns) }
+    let start = g.start ?? w.now_ns
+    let part = if s.still { 1.0 } else { std.num.clamp((w.now_ns - std.num.min(start, w.now_ns)).to_f32() / GLIDE_NS.to_f32(), 0.0, 1.0) }
+    let left = 1.0 - part
+    let put = g.to + (g.from - g.to) * left * left * left
+    if part >= 1.0 { s.glide = .None } else { g.put = put; s.glide = .Some(g) }
+    let _ = w.eph.scroll_by(list, put - at, range.most, w.now_ns)
     w.invalidate()
     true
 }
 
+/// Decides where the list goes: some pages further, or to what the keyboard is on.
+priv fn aim(w: ui.Scene<Msg>, mut s: State, list: ui.Id, now: ui.Id, pages: i64) {
+    let .Some(range) = w.scroll_range_of(list) else { return }
+    let .Some(view) = w.rect_of(list) else { return }
+    let shown = w.eph.scroll_at(list, w.now_ns).x
+    let to = shown
+    if pages != 0 {
+        // From where it was going, or a key held down would lose some of its pages.
+        if s.glide is .Some(g) && g.list == list { to = g.to }
+        to += pages.to_f32() * std.num.max(view.h - OVERLAP, OVERLAP)
+    } else {
+        let .Some(at) = w.rect_of(now) else { return }
+        // In the header or in the foot: there's nothing to follow. A row may be there too, but under them.
+        let row = match kind_of(s.page) { .Some(kind) => s.listed(kind).find_index({ id => row_id(list, id) == now }) is .Some(_), .None => false }
+        if !row && (at.y + at.h <= view.y || at.y >= view.y + view.h) { return }
+        let room = std.num.clamp((view.h - at.h) / 2.0, 0.0, AHEAD)
+        let above = at.y - room - view.y
+        let below = at.y + at.h + room - (view.y + view.h)
+        if above < 0.0 { to += above } else if below > 0.0 { to += below }
+    }
+    to = std.num.clamp(to, 0.0, std.num.max(range.most, 0.0))
+    s.glide = if to == shown { .None } else { .Some(Glide { list, from: shown, to, put: shown }) }
+}
+
 /// Where the arrows take the keyboard from `now`: a row further, or to the first one.
 pub fn State.step_to(s: State, now: ui.Id, rows: i64) -> Option<ui.Id> {
-    let kind = match s.page { .Running => Kind.Running, .Worktrees => Kind.Worktree, .Caches => Kind.Cache, _ => return .None }
+    let .Some(kind) = kind_of(s.page) else { return .None }
     if !(s.sheet is .None) { return .None }
     let list = scrolls(s)
     let all = s.listed(kind)
@@ -126,7 +154,7 @@ pub fn hint_for(s: State, id: ui.Id) -> str {
     if id.is_none() { return "" }
     let page = ui.key("root").child("page")
     let foot = page.child("foot")
-    let only: Option<Kind> = match s.page { .Running => .Some(.Running), .Worktrees => .Some(.Worktree), .Caches => .Some(.Cache), _ => .None }
+    let only = kind_of(s.page)
     if id == foot.child("drain").child("press") { return if s.can_drain(only) { "⌘D" } else { why_not(s, only) } }
     if id == foot.child("look").child("press") { return "⌘R" }
     for i in 0..5 { if id == page.child("header").child(PAGES[i].1) { return "⌘${i + 1}" } }

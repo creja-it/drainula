@@ -233,15 +233,19 @@ priv fn judge(home: str, w: Choice, it: About, last: bool, mut places: Places) -
     } catch { Unsure { msg } => .Err(id_line(NOT_TOUCHED, w.id, msg)) }
 }
 
-/// Why it can't go when a worktree of any repository is inside it, or "".
+/// Why it can't go when a worktree of any repository is inside it, or "". A folder that couldn't be read
+/// is one nobody knows the inside of, and a worktree of another repository may be in it: it's refused,
+/// since what isn't known can't go.
 priv fn guest_in(a: Around, l: Line, thing: Thing) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Disk } {
     let folder = match thing {
         .Worktree { .. } => l.place.clone()
         .Cache { way } => way.real.clone()
         .Program | .Simulator => return ""
     }
-    let guest = worktree_within(a, folder)
-    if guest.is_empty() { "" } else { "A worktree of another repository is inside it: $guest" }
+    match worktree_within(a, folder) {
+        .Ok(guest) => if guest.is_empty() { "" } else { "A worktree of another repository is inside it: $guest" }
+        .Err(shut) => "$shut couldn't be read, so it can't be told whether a worktree of another repository is inside it"
+    }
 }
 
 /// From the judgement to the end, for one thing. What comes back is its last line. A rehearsal goes
@@ -259,23 +263,26 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
     let lock = if thing is .Worktree { tree } { lock_of(tree) } else { "" }
     let held = why_locked(lock)
     if !held.is_empty() { return ending_line(NOT_TOUCHED, l, held, 0, 0) }
+    let rehearsal = history is .None
     let size: u64 = if l.kind == RUNNING { l.bytes } else { 0 }
-    if l.kind == WORKTREE || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && history is .None) {
+    if l.kind == WORKTREE || w.id.starts_with(BUILD_ID) || (l.kind == CACHE && rehearsal) {
         let m = measure(a.env, l.id, l.place)
         if w.id.starts_with(BUILD_ID) && m.why.is_empty() && m.bytes < PROJECT_FLOOR { return id_line(NOT_TOUCHED, w.id, NOT_A_FIND) }
         size = m.bytes
     }
-    let .Some(fd) = history else {
-        let guest = guest_in(a, l, thing)
-        if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
-        let spare: u64 = if thing is .Worktree { tree } { tree.spare.len() } else { 0 }
-        return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
-    }
 
-    // From here on nobody can commit in it.
-    let .Some(taken) = hold_still(lock) else {
+    // From here on nobody can commit in it. A rehearsal takes no lock, but it asks whether one could be
+    // taken: what it refuses is what clean refuses.
+    let taken: str = ""
+    if rehearsal {
         let now = why_locked(lock)
-        return ending_line(NOT_TOUCHED, l, if now.is_empty() { "Git's folder for it can't be written in" } else { now }, 0, size)
+        if !now.is_empty() { return ending_line(NOT_TOUCHED, l, now, 0, size) }
+    } else {
+        let .Some(got) = hold_still(lock) else {
+            let now = why_locked(lock)
+            return ending_line(NOT_TOUCHED, l, if now.is_empty() { "Git's folder for it can't be written in" } else { now }, 0, size)
+        }
+        taken = got
     }
     defer let_go(taken)
     // It was read after the first judgement, and measuring may have taken minutes. Judged and read
@@ -297,6 +304,11 @@ priv fn clean_one(home: str, w: Choice, history: Option<std.os.Fd>, mut next: Op
 
     let guest = guest_in(a, l, thing)
     if !guest.is_empty() { return ending_line(NOT_TOUCHED, l, guest, 0, size) }
+    // A rehearsal stops here, where clean would first write: what it would do, it says.
+    let .Some(fd) = history else {
+        let spare: u64 = if thing is .Worktree { tree } { tree.spare.len() } else { 0 }
+        return ending_line(WOULD, l, if spare == 0 { l.why.clone() } else { "${l.why}. ${count_text(spare, "generated file or lockfile", "generated files and lockfiles")} would be put back first" }, size, size)
+    }
     // Judging may have taken minutes, and who has closed the window in the meantime wants no more.
     v.listen()
     if !v.heard { return ending_line(NO_TURN, l, "Nobody was there to hear about it any more", 0, size) }

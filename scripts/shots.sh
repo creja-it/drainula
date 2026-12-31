@@ -7,8 +7,8 @@ command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
 repo=$PWD
 work=$(mktemp -d /tmp/drainula-shots.XXXXXX)
 trap 'rm -rf "$work"' EXIT
-cp -R package.blood package.lock workspace.blood src window scripts/shots.blood "$work/"
-mv "$work/shots.blood" "$work/window/"
+cp -R package.blood package.lock workspace.blood src window "$work/"
+cp scripts/shots.blood.in "$work/window/shots.blood"
 main="$work/window/main.blood"
 # No window on screen, and a look at each turn of the loop.
 sed -i '' \

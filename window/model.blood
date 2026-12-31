@@ -720,7 +720,10 @@ pub fn State.errand_ended(mut s: State, code: i64, printed: str, said: str) {
 }
 
 /// A change is on its way to the file.
-pub fn State.saving(s: State) -> bool { s.busy is .Some(.Change { .. }) || s.errands.find_index({ e => e is .Change { .. } }) is .Some(_) }
+pub fn State.saving(s: State) -> bool { s.due { e => e is .Change { .. } } }
+
+/// Whether such an errand is under way or waits for its turn.
+priv fn State.due(s: State, which: |Errand| -> bool) -> bool { s.busy is .Some(now) && which(now) || s.errands.any(which) }
 
 /// Whether a cache is kept, as it was just asked: the hand mustn't wait for the file.
 pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
@@ -729,7 +732,7 @@ pub fn State.keeps(s: State, known: Settings, name: str) -> bool {
 }
 
 /// What was removed is being read again.
-pub fn State.reading_past(s: State) -> bool { s.busy is .Some(.History) || s.errands.find_index({ e => e is .History }) is .Some(_) }
+pub fn State.reading_past(s: State) -> bool { s.due { e => e is .History } }
 
 /// Why it went as it did: the last reason among the lines, or else what was complained of.
 priv fn reason(printed: str, said: str) -> str {
@@ -884,6 +887,5 @@ pub fn State.change(mut s: State, msg: Msg) {
 }
 
 priv fn State.read_again(mut s: State) {
-    if s.busy is .Some(.Settings) || s.errands.find_index({ e => e is .Settings }) is .Some(_) { return }
-    s.errands.push(.Settings)
+    if !s.due({ e => e is .Settings }) { s.errands.push(.Settings) }
 }

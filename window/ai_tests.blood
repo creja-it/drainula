@@ -105,6 +105,18 @@ test "settings that changed meanwhile are judged again, and have to be accepted 
     assert s.ai.step is .Saving
 }
 
+test "a yes to protecting less isn't one to protecting much less" {
+    let s = answered("$HOUR")
+    s.ai_change(.Switch(0))
+    assert s.ai.rows[0].on && s.ai.rows[0].offer.loosens
+    s.errands.push(.Settings)
+    read_as(mut s, kept_now("\"*-routine-*\"", 120))
+    assert s.ai.rows[0].on && !s.ai.shifted
+    s.errands.push(.Settings)
+    read_as(mut s, kept_now("\"*-routine-*\"", 10080))
+    assert s.ai.shifted && !s.ai.rows[0].on
+}
+
 test "a switch that would now protect less goes off by itself" {
     let s = answered("{\"key\":\"wait.worktree_minutes\",\"op\":\"set\",\"value\":\"240\",\"why\":\"\"}")
     assert s.ai.rows[0].on

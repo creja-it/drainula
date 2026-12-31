@@ -274,13 +274,15 @@ It can't clean and it can't tick a find: there's nothing in an answer that means
 
 - An edit that `loosens` starts off, and says what it stops protecting.
 - One more folder in `look.folders` protects nothing less, so it starts on, and says that what is found in there could be removed too.
-- A folder with `.` or `..` in its path is refused, and a value is shown whole on its row: what is accepted is what was read.
+- A folder with `.`, `..` or `//` in its path is refused, and a value is shown whole on its row: what is accepted is what was read.
 - Nothing is saved before Accept. The edits go to `config apply` with the settings they were judged on (`seen`), and it refuses them if the file says something else by then. The settings are then read again, and the edits
   judged on the new ones and shown once more: they have to be accepted again. Between the moment `config apply` reads the file and the moment it writes it there are a few milliseconds that nothing guards.
 - What is on is saved in one go. What really changed is shown, from the reply of `config apply`, and Undo takes back what is still as it was left: a wait that somebody chose again since stays, and it's said. A list that wasn't
   in the file stays there empty, and a comment beside a value taken out is lost.
 - It has 2 minutes, and Stop. Closing the window stops it too. It's asked to stop, and killed two seconds later with all it started, by a script that outlives the window; only then its folder goes.
-- Of what it writes 256 KB at most get to the disk, and 32 KB of what it complains of. More isn't an answer.
+- Of what it writes 256 KB at most get to the disk, and 32 KB of what it complains of. More isn't an answer. Codex writes its answer in a file by itself: that one is looked at eight times a second, and Codex is stopped as soon as
+  it's over 256 KB, so more than that can get there.
+- One change with a long list in it brings no more than 24 rows, like many changes: over that it's left out whole, and it's said.
 - A program that ends badly never gave an answer, whatever it wrote before. Of all it complained of, the line shown is the one that says why.
 
 **Where it's looked for.** In the owner's `PATH`, then in the usual places, since an app opened from the Finder gets a short `PATH`: Homebrew, the installers' own folders, and those of nvm (the newest version), volta, mise,

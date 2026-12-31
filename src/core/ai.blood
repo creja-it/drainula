@@ -216,12 +216,14 @@ pub struct JudgedEdits {
 }
 
 /// Judges each of `proposed` alone, on `now`, whose folders are all named: one that doesn't fit doesn't
-/// spoil the others, and any choice among the offers can be made together.
+/// spoil the others, and any choice among the offers can be made together. One that would bring more rows than
+/// anybody reads is left out whole: half a list is another list.
 pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdits {
     let done = JudgedEdits {}
     let text = config_text(now)
     let before: Option<Config> = try { .Some(parse_config(text, home)?) } catch { ConfigError { .. } => .None }
     for p in proposed {
+        let so_far = done.clone()
         let singles = single_edits(now, p.edit, home)
         // A list that can't be set must not come down to what it would have taken out.
         if p.edit.op is .Set && singles.len() > 1 {
@@ -243,6 +245,10 @@ pub fn judge_edits(now: Config, proposed: Vec<Proposed>, home: str) -> JudgedEdi
                 done.offers.push(Offer { edit: e.clone(), why: p.why.clone(), loosens: loosens(now, after), was })
             } catch { ConfigError { msg } => done.left.push(LeftOut { what: edit_text(e), why: without_key(msg, e.key), edit: .Some(e.clone()) }) }
         }
+        if done.offers.len() > AI_EDITS || done.left.len() > so_far.left.len() + AI_EDITS {
+            done = so_far
+            done.left.push(LeftOut { what: "${p.edit.op.word()} ${p.edit.key}, ${count_text(p.edit.values.len(), "value", "values")}", why: "Too many at once" })
+        }
     }
     done
 }
@@ -259,6 +265,7 @@ priv fn check_plain(e: Edit) fails { ConfigError } {
     for v in e.values {
         if v.len() > AI_VALUE { fail ConfigError { msg: "it's too long to be read" } }
         if !e.key.ends_with(".folders") { continue }
+        if v.contains("//") { fail ConfigError { msg: "a folder with // in it isn't the one it seems to be" } }
         for part in v.split("/") { if part == "." || part == ".." { fail ConfigError { msg: "a folder with . or .. in it isn't the one it seems to be" } } }
     }
 }

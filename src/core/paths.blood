@@ -15,10 +15,13 @@ pub fn is_inside(path: str, folder: str) -> bool {
 pub fn last_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
 pub fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
 
-/// `~` and `~/x` with the home written out.
+/// `~` and `~/x` with the home written out. `~//x` is in there too: joined as it is, it'd be `/x`.
 pub fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
-    if path.starts_with("~/") { std.path.join(home, path[2..].clone()) } else { path.clone() }
+    if !path.starts_with("~/") { return path.clone() }
+    let from: u64 = 2
+    while from < path.len() && path.byte(from) == '/' { from += 1 }
+    std.path.join(home, path[from..].clone())
 }
 
 /// The way back: a path under the home folder with `~` for it, however the home was spelled.

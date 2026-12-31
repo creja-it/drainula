@@ -247,7 +247,8 @@ priv fn State.judge(mut s: State) {
     let rows: Vec<AiRow> = []
     for o in judged.offers {
         let on = !o.loosens
-        for r in s.ai.rows { if r.offer.edit == o.edit && r.offer.loosens == o.loosens { on = r.on } }
+        // A yes was for what it took the place of then. A no stays.
+        for r in s.ai.rows { if r.offer.edit == o.edit && r.offer.loosens == o.loosens && (r.offer.was == o.was || !r.on) { on = r.on } }
         rows.push(AiRow { offer: o.clone(), on })
     }
     s.ai.rows = rows

@@ -130,6 +130,19 @@ test "the name of who the owner is stays here, however their home is spelled" {
     assert [o.edit.values[0].clone() for o in j.offers] == ["/users/SAM/Developer", "node /Users/sam/serve"]
 }
 
+test "one change with many values brings no more rows than many changes" {
+    let many: fn(u64) -> Vec<str> = { n => ["p$i" for i in 0..n] }
+    let j = judge_edits(sams(), [Proposed { edit: Edit { key: "keep.folders", op: .Add, values: many(200) } }, idea("keep.caches", .Add, "gradle")], SAM)
+    assert [edit_text(o.edit) for o in j.offers] == ["add keep.caches gradle"]
+    assert j.left.len() == 1 && j.left[0].what == "add keep.folders, 200 values" && j.left[0].why == "Too many at once"
+    assert judge_edits(sams(), [Proposed { edit: Edit { key: "keep.folders", op: .Add, values: many(24) } }], SAM).offers.len() == 24
+    // What is already so takes no row, however long the list.
+    let more = many(40)
+    more.push("new")
+    let k = judge_edits(Config { keep_folders: many(40) }, [Proposed { edit: Edit { key: "keep.folders", op: .Set, values: more } }], SAM)
+    assert k.offers.len() == 1 && k.same == 40
+}
+
 test "a list that can't be set whole takes nothing out" {
     let c = Config { look_folders: .Some(["~/Developer"]), keep_caches: ["npm", "gradle"] }
     for (key, value) in [("look.folders", "/"), ("keep.caches", "photos"), ("look.folders", "~/a/../../b")] {
@@ -144,6 +157,7 @@ test "a folder that isn't the one it seems to be is left out" {
         let j = judge_edits(c, [idea(key, .Add, bad)], SAM)
         assert j.offers.is_empty() && j.left[0].why.contains(". or ..")
     } }
+    assert judge_edits(c, [idea("look.folders", .Add, "~//Volumes/x"), idea("keep.folders", .Add, "~/a//b")], SAM).offers.is_empty()
     assert judge_edits(c, [idea("keep.programs", .Add, std.text.repeat("a", 301))], SAM).offers.is_empty()
     assert judge_edits(c, [idea("look.folders", .Add, "~/a..b/.c"), idea("look.folders", .Remove, "~/old/../x")], SAM).offers.len() == 2
 }
